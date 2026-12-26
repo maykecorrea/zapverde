@@ -2487,6 +2487,44 @@ async function fetchContactAvatar(userId, jid) {
 
 function restoreSavedSessionsOnBoot() {
   const db = loadDB();
+  let healedCount = 0;
+  for (const ws of Object.values(db.workspaces || {})) {
+    for (const conv of (ws.conversations || [])) {
+      if (!conv?.crm) continue;
+      let convChanged = false;
+      if (Array.isArray(conv.crm.pendingChecks)) {
+        const before = conv.crm.pendingChecks.length;
+        conv.crm.pendingChecks = conv.crm.pendingChecks.filter(ch =>
+          !(ch?.status === 'awaiting_owner' && ch.kind !== 'faq' && !ch.isMultiItem && isSuspiciousStockItemLabel(ch.itemName))
+        );
+        if (conv.crm.pendingChecks.length !== before) {
+          healedCount += (before - conv.crm.pendingChecks.length);
+          convChanged = true;
+        }
+      }
+      if (
+        conv.crm.pendingStockCheck?.status === 'awaiting_owner' &&
+        conv.crm.pendingStockCheck.kind !== 'faq' &&
+        !conv.crm.pendingStockCheck.isMultiItem &&
+        isSuspiciousStockItemLabel(conv.crm.pendingStockCheck.itemName)
+      ) {
+        delete conv.crm.pendingStockCheck;
+        healedCount += 1;
+        convChanged = true;
+      }
+      if (convChanged) {
+        const nextActive = Array.isArray(conv.crm.pendingChecks)
+          ? conv.crm.pendingChecks.find(ch => ch?.status === 'awaiting_owner')
+          : null;
+        if (nextActive) conv.crm.pendingStockCheck = nextActive;
+        else if (conv.leadStatus === 'aguardando_resposta') conv.leadStatus = 'morno';
+      }
+    }
+  }
+  if (healedCount > 0) {
+    console.log(`[EternityArcana Boot] ${healedCount} pendência(s) inválida(s) antiga(s) removida(s) automaticamente.`);
+    saveDB(db);
+  }
   const candidates = Object.values(db.workspaces || {}).filter(ws => {
     const folder = path.join(SESSIONS_DIR, String(ws.userId));
     return ws.whatsapp?.mode === 'qrcode' && fs.existsSync(path.join(folder, 'creds.json'));

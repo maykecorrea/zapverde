@@ -11,7 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/css/style.css?v=4">
+  <link rel="stylesheet" href="/css/style.css?v=5">
 </head>
 <body class="antialiased selection:bg-emerald-200 selection:text-emerald-950">
 
@@ -145,8 +145,8 @@
 
     <!-- Top Header Branco + Verde -->
     <header id="app-header" class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-emerald-100 shadow-sm shrink-0">
-      <div class="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
-        <div class="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 max-w-[46%] sm:max-w-none">
+      <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
+        <div class="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
           <img src="/assets/app-icon.jpg?v=2" alt="Eternity Arcana IA" class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover shadow-sm shrink-0">
           <div class="min-w-0">
             <span class="font-extrabold text-slate-900 text-sm sm:text-base tracking-tight block leading-tight truncate">Eternity <span class="text-emerald-600">Arcana</span> <span class="text-[10px] font-extrabold align-middle bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-md">IA</span></span>
@@ -154,7 +154,7 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-1 sm:gap-2 shrink-0">
+        <div class="flex items-center gap-1 sm:gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">
           <!-- Pill Assinatura Stripe (acessível também no mobile <lg) -->
           <button type="button" id="header-billing-btn" title="Assinar Plano Completo (R$ 39,90/mês) ou gerenciar assinatura na Stripe" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer shadow-sm whitespace-nowrap shrink-0">
             <i data-lucide="credit-card" class="w-3.5 h-3.5 shrink-0"></i>
@@ -168,14 +168,14 @@
             <span id="header-bot-pause-label">Bot Ativo</span>
           </button>
 
-          <!-- Atalho Clara no cabeçalho (sempre acessível mesmo no WhatsApp Web) -->
-          <button type="button" id="header-clara-btn" onclick="toggleClaraChat()" title="Falar com a Clara (Assistente & Operadora)" class="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-full text-xs font-extrabold bg-white text-emerald-700 border border-emerald-200 hover:bg-emerald-50 transition cursor-pointer whitespace-nowrap shrink-0">
+          <!-- Atalho Clara no cabeçalho (sempre acessível em todas as abas) -->
+          <button type="button" id="header-clara-btn" onclick="toggleClaraChat()" title="Falar com a Clara (Assistente & Operadora)" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-extrabold bg-white text-emerald-700 border border-emerald-200 hover:bg-emerald-50 transition cursor-pointer whitespace-nowrap shrink-0">
             <img src="/assets/clara-avatar.jpg" alt="Clara" class="w-4 h-4 rounded-full object-cover shrink-0">
-            <span class="hidden md:inline">Clara</span>
+            <span class="hidden sm:inline">Clara</span>
           </button>
 
           <!-- Pill Status WhatsApp (abre chat ao vivo quando conectado!) -->
-          <button type="button" onclick="handleHeaderWaPillClick()" id="header-wa-pill" title="Abrir conversas ao vivo quando conectado ou conectar QR Code" class="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition cursor-pointer whitespace-nowrap max-w-[155px] sm:max-w-[205px] min-w-0 shrink-0">
+          <button type="button" onclick="handleHeaderWaPillClick()" id="header-wa-pill" title="Abrir conversas ao vivo quando conectado ou conectar QR Code" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition cursor-pointer whitespace-nowrap max-w-[155px] sm:max-w-[205px] min-w-0 shrink-0">
             <span id="header-wa-dot" class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>
             <span id="header-wa-label" class="hidden sm:inline truncate">WhatsApp Desconectado</span>
             <span class="sm:hidden">Whats</span>
@@ -207,10 +207,9 @@
               <span>Pedidos</span>
               <span id="nav-orders-badge" class="hidden text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">0</span>
             </button>
-            <button type="button" data-tab="catalog" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <button type="button" data-tab="catalog" title="Produtos, Clientes/Convênio, Fornecedores e Cadastro IA" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
               <i data-lucide="layers" class="w-3.5 h-3.5"></i>
               <span>Cadastros</span>
-              <span id="nav-catalog-badge" class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">0</span>
             </button>
             <button type="button" data-tab="crm" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
               <i data-lucide="calendar-check" class="w-3.5 h-3.5"></i>
@@ -372,98 +371,98 @@
 
         <!-- Métricas Simples (Todas Clicáveis — Abrem Modais Interativos) -->
         <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-          <button type="button" onclick="openKpiModal('messages')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400">
-            <div class="flex items-center justify-between gap-1.5">
-              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
-                <i data-lucide="message-square-check" class="w-4 h-4 text-emerald-600 shrink-0"></i> Respondidas
+          <button type="button" onclick="openKpiModal('messages')" class="group zv-card p-3 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400 min-w-0">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[11px] sm:text-xs font-bold text-slate-500 flex items-center gap-1 min-w-0 leading-tight">
+                <i data-lucide="message-square-check" class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 shrink-0"></i> <span class="truncate">Respondidas</span>
               </span>
-              <span class="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
-                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              <span class="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3 h-3 sm:w-3.5 sm:h-3.5"></i>
               </span>
             </div>
             <p id="stat-messages" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
-            <div class="flex items-center justify-between gap-1 mt-1">
-              <span class="text-[11px] text-emerald-600 font-semibold truncate">Atendimento IA</span>
+            <div class="flex items-center justify-between gap-1 mt-1 min-w-0">
+              <span class="text-[10px] sm:text-[11px] text-emerald-600 font-semibold truncate">Atendimento IA</span>
               <span class="text-[10px] font-extrabold text-slate-400 group-hover:text-emerald-700 shrink-0 transition">Ver →</span>
             </div>
           </button>
 
-          <button type="button" onclick="openKpiModal('audios')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400">
-            <div class="flex items-center justify-between gap-1.5">
-              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
-                <i data-lucide="mic" class="w-4 h-4 text-emerald-600 shrink-0"></i> Áudios Lidos
+          <button type="button" onclick="openKpiModal('audios')" class="group zv-card p-3 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400 min-w-0">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[11px] sm:text-xs font-bold text-slate-500 flex items-center gap-1 min-w-0 leading-tight">
+                <i data-lucide="mic" class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 shrink-0"></i> <span class="truncate">Áudios Lidos</span>
               </span>
-              <span class="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
-                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              <span class="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3 h-3 sm:w-3.5 sm:h-3.5"></i>
               </span>
             </div>
             <p id="stat-audios" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
-            <div class="flex items-center justify-between gap-1 mt-1">
-              <span class="text-[11px] text-emerald-600 font-semibold truncate">Groq Whisper</span>
+            <div class="flex items-center justify-between gap-1 mt-1 min-w-0">
+              <span class="text-[10px] sm:text-[11px] text-emerald-600 font-semibold truncate">Transcritos</span>
               <span class="text-[10px] font-extrabold text-slate-400 group-hover:text-emerald-700 shrink-0 transition">Ver →</span>
             </div>
           </button>
 
-          <button type="button" onclick="openKpiModal('appointments')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400">
-            <div class="flex items-center justify-between gap-1.5">
-              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
-                <i data-lucide="calendar-check" class="w-4 h-4 text-emerald-600 shrink-0"></i> Agendamentos
+          <button type="button" onclick="openKpiModal('appointments')" class="group zv-card p-3 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400 min-w-0">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[11px] sm:text-xs font-bold text-slate-500 flex items-center gap-1 min-w-0 leading-tight">
+                <i data-lucide="calendar-check" class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 shrink-0"></i> <span class="truncate">Agenda</span>
               </span>
-              <span class="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
-                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              <span class="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3 h-3 sm:w-3.5 sm:h-3.5"></i>
               </span>
             </div>
             <p id="stat-appointments" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
-            <div class="flex items-center justify-between gap-1 mt-1">
-              <span class="text-[11px] text-emerald-600 font-semibold truncate">Na agenda</span>
+            <div class="flex items-center justify-between gap-1 mt-1 min-w-0">
+              <span class="text-[10px] sm:text-[11px] text-emerald-600 font-semibold truncate">Horários</span>
               <span class="text-[10px] font-extrabold text-slate-400 group-hover:text-emerald-700 shrink-0 transition">Ver →</span>
             </div>
           </button>
 
-          <button type="button" onclick="openKpiModal('leads')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-orange-400 bg-gradient-to-br from-white via-white to-orange-50/50 focus:outline-none focus:ring-2 focus:ring-orange-400">
-            <div class="flex items-center justify-between gap-1.5">
-              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
-                <i data-lucide="flame" class="w-4 h-4 text-orange-500 shrink-0"></i> Leads Quentes
+          <button type="button" onclick="openKpiModal('leads')" class="group zv-card p-3 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-orange-400 bg-gradient-to-br from-white via-white to-orange-50/50 focus:outline-none focus:ring-2 focus:ring-orange-400 min-w-0">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[11px] sm:text-xs font-bold text-slate-500 flex items-center gap-1 min-w-0 leading-tight">
+                <i data-lucide="flame" class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-orange-500 shrink-0"></i> <span class="truncate">Quentes</span>
               </span>
-              <span class="w-6 h-6 rounded-lg bg-orange-50 text-orange-500 group-hover:bg-orange-500 group-hover:text-white flex items-center justify-center shrink-0 transition">
-                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              <span class="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-orange-50 text-orange-500 group-hover:bg-orange-500 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3 h-3 sm:w-3.5 sm:h-3.5"></i>
               </span>
             </div>
             <p id="stat-leads" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
-            <div class="flex items-center justify-between gap-1 mt-1">
-              <span class="text-[11px] text-orange-600 font-semibold truncate">Prontos p/ fechar</span>
+            <div class="flex items-center justify-between gap-1 mt-1 min-w-0">
+              <span class="text-[10px] sm:text-[11px] text-orange-600 font-semibold truncate">Leads</span>
               <span class="text-[10px] font-extrabold text-orange-500 group-hover:text-orange-700 shrink-0 transition">Abrir →</span>
             </div>
           </button>
 
-          <button type="button" onclick="openKpiModal('orders')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-500 bg-gradient-to-br from-white via-white to-emerald-50/60 focus:outline-none focus:ring-2 focus:ring-emerald-400">
-            <div class="flex items-center justify-between gap-1.5">
-              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
-                <i data-lucide="shopping-bag" class="w-4 h-4 text-emerald-600 shrink-0"></i> Pedidos
+          <button type="button" onclick="openKpiModal('orders')" class="group zv-card p-3 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-500 bg-gradient-to-br from-white via-white to-emerald-50/60 focus:outline-none focus:ring-2 focus:ring-emerald-400 min-w-0">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[11px] sm:text-xs font-bold text-slate-500 flex items-center gap-1 min-w-0 leading-tight">
+                <i data-lucide="shopping-bag" class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 shrink-0"></i> <span class="truncate">Pedidos</span>
               </span>
-              <span class="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
-                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              <span class="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-emerald-100 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3 h-3 sm:w-3.5 sm:h-3.5"></i>
               </span>
             </div>
             <p id="stat-orders" class="text-2xl sm:text-3xl font-extrabold text-emerald-800 mt-1.5">0</p>
-            <div class="flex items-center justify-between gap-1 mt-1">
-              <span class="text-[11px] text-emerald-700 font-semibold truncate">Vendas na fila</span>
+            <div class="flex items-center justify-between gap-1 mt-1 min-w-0">
+              <span class="text-[10px] sm:text-[11px] text-emerald-700 font-semibold truncate">Na fila</span>
               <span class="text-[10px] font-extrabold text-emerald-600 group-hover:text-emerald-800 shrink-0 transition">Abrir →</span>
             </div>
           </button>
 
-          <button type="button" onclick="openKpiModal('recoveries')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400">
-            <div class="flex items-center justify-between gap-1.5">
-              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
-                <i data-lucide="banknote" class="w-4 h-4 text-emerald-600 shrink-0"></i> Pix Recup.
+          <button type="button" onclick="openKpiModal('recoveries')" class="group zv-card p-3 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400 min-w-0">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[11px] sm:text-xs font-bold text-slate-500 flex items-center gap-1 min-w-0 leading-tight">
+                <i data-lucide="banknote" class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 shrink-0"></i> <span class="truncate">Pix Recup.</span>
               </span>
-              <span class="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
-                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              <span class="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3 h-3 sm:w-3.5 sm:h-3.5"></i>
               </span>
             </div>
             <p id="stat-recoveries" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
-            <div class="flex items-center justify-between gap-1 mt-1">
-              <span class="text-[11px] text-emerald-600 font-semibold truncate">Disparos feitos</span>
+            <div class="flex items-center justify-between gap-1 mt-1 min-w-0">
+              <span class="text-[10px] sm:text-[11px] text-emerald-600 font-semibold truncate">Disparos</span>
               <span class="text-[10px] font-extrabold text-slate-400 group-hover:text-emerald-700 shrink-0 transition">Ver →</span>
             </div>
           </button>
@@ -519,7 +518,7 @@
                 </label>
               </div>
               <p class="text-xs text-slate-600 leading-relaxed">
-                Quando o cliente manda áudio longo no WhatsApp, a IA transcreve na hora com Groq Whisper e já responde certo!
+                Quando o cliente manda áudio longo no WhatsApp, a IA transcreve na hora em texto e já responde certo!
               </p>
             </div>
 
@@ -597,8 +596,8 @@
                     <i data-lucide="workflow" class="w-6 h-6"></i>
                   </div>
                   <div>
-                    <h3 class="font-extrabold text-slate-900 text-sm">Sincronia Motor n8n</h3>
-                    <span class="text-[11px] font-bold text-emerald-600">Rodando 24h na VPS</span>
+                    <h3 class="font-extrabold text-slate-900 text-sm">Integrações (n8n)</h3>
+                    <span class="text-[11px] font-bold text-emerald-600">Webhooks automáticos</span>
                   </div>
                 </div>
                 <label class="zv-switch">
@@ -607,7 +606,7 @@
                 </label>
               </div>
               <p class="text-xs text-slate-600 leading-relaxed">
-                Envia cada atendimento, agendamento e recuperação direto para o seu motor n8n sem limite de tarefas!
+                Envia cada atendimento, agendamento e recuperação direto para suas automações externas sem limite de tarefas!
               </p>
             </div>
           </div>
@@ -807,7 +806,7 @@
                   <span class="hidden sm:inline">Produto</span>
                 </button>
                 <textarea id="wa-chat-input" rows="1" placeholder="Digite uma mensagem... (Shift+Enter quebra linha)" class="zv-input py-2.5 flex-1 resize-none leading-snug max-h-32 overflow-y-auto min-h-[44px]"></textarea>
-                <button type="submit" id="btn-wa-chat-send" class="zv-btn-primary w-11 h-11 flex items-center justify-center shrink-0">
+                <button type="submit" id="btn-wa-chat-send" aria-label="Enviar mensagem" title="Enviar mensagem" class="zv-btn-primary w-11 h-11 flex items-center justify-center shrink-0">
                   <i data-lucide="send" class="w-4 h-4"></i>
                 </button>
               </form>
@@ -1870,7 +1869,7 @@
               </button>
               <input type="text" id="sim-input" placeholder="Digite como se fosse um cliente..." class="zv-input py-2.5">
               <button type="button" id="sim-reset-btn" title="Limpar conversa de teste" class="h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-600 text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer transition">Limpar</button>
-              <button type="button" id="sim-send-btn" class="zv-btn-primary w-11 h-11 flex items-center justify-center shrink-0">
+              <button type="button" id="sim-send-btn" aria-label="Enviar mensagem" title="Enviar mensagem" class="zv-btn-primary w-11 h-11 flex items-center justify-center shrink-0">
                 <i data-lucide="send" class="w-4 h-4"></i>
               </button>
             </div>
@@ -1920,10 +1919,10 @@
 
           <!-- Clientes / Leads Qualificados pela IA -->
           <div class="lg:col-span-6 zv-card p-5 sm:p-6 space-y-4">
-            <div class="flex items-start justify-between gap-2">
-              <div>
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+              <div class="min-w-0">
                 <h2 class="text-lg font-extrabold text-slate-900 flex items-center gap-2">
-                  <i data-lucide="users" class="w-5 h-5 text-emerald-600"></i>
+                  <i data-lucide="users" class="w-5 h-5 text-emerald-600 shrink-0"></i>
                   <span>Leads em Negociação (Ainda não pediram)</span>
                 </h2>
                 <p class="text-xs text-slate-500">Quem perguntou preço ou tirou dúvida fica aqui. Assim que o cliente fizer um pedido, ele vai automaticamente para a aba <strong>Pedidos</strong>!</p>
@@ -2753,6 +2752,6 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=40"></script>
+  <script src="/js/app.js?v=41"></script>
 </body>
 </html>

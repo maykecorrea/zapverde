@@ -200,7 +200,7 @@ function extractSafeJsonObject(text = '') {
   throw new Error('Não foi possível extrair um JSON válido da resposta da IA.');
 }
 
-async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 2200, jsonMode = false }) {
+async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 1100, jsonMode = false }) {
   const activeKey = resolveGroqKey(apiKey);
   if (!activeKey) {
     throw new Error('Chave da API Groq não configurada no servidor.');
@@ -208,8 +208,8 @@ async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 
 
   let lastErr = null;
   for (const model of GROQ_MODELS) {
-    // qwen/qwen3.8-27b on Groq on_demand has a 1000 OTPM limit — stay safely below it!
-    const effectiveMaxTokens = model.includes('qwen') ? Math.min(maxTokens, 900) : Math.max(maxTokens, 2200);
+    // Keep max_tokens compact so prompt + reserved output fits Groq Free Tier's 8000 TPM limit
+    const effectiveMaxTokens = model.includes('qwen') ? Math.min(maxTokens, 800) : Math.min(Math.max(maxTokens, 900), 1400);
     let useJsonFormat = Boolean(jsonMode);
     let retried429 = false;
     let retriedNoJsonFormat = false;
@@ -254,11 +254,14 @@ async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 
         const errBody = await res.text().catch(() => '');
         lastErr = new Error(`Groq HTTP ${res.status}: ${errBody.slice(0, 180)}`);
 
-        // Backoff once on HTTP 429 before moving to the next model
+        // On HTTP 429, only wait+retry once if Retry-After is short (<=3s); otherwise fail over immediately to next model
         if (res.status === 429 && !retried429) {
-          retried429 = true;
-          await new Promise(resolve => setTimeout(resolve, 1200));
-          continue;
+          const retryAfterSec = parseFloat(res.headers.get('retry-after') || '0');
+          if (Number.isFinite(retryAfterSec) && retryAfterSec <= 3) {
+            retried429 = true;
+            await new Promise(resolve => setTimeout(resolve, Math.max(800, Math.round(retryAfterSec * 1000) || 1200)));
+            continue;
+          }
         }
 
         // On HTTP 400 json_validate_failed, retry without response_format so extractSafeJsonObject handles it
@@ -814,6 +817,7 @@ async function generateAssistantReply({
   // Per-item pre-analysis across current message (and trailing unanswered customer turn on short continuations like "Pra mim")
   const shouldRunItemAnalysis = (
     !openOrderFollowUp &&
+    !retrieval.isFollowUpResolved &&
     !isMetaComplaint &&
     !isCourtesyAck &&
     !['greeting', 'store_info', 'payment_info', 'catalog_overview', 'meta_complaint'].includes(queryIntent)
@@ -1083,7 +1087,7 @@ ${(matchedClient.items || []).length > 0
             merged.push(op);
           }
         }
-        return merged;
+        return merged.slice(0, 20);
       })();
 
   const itemAnalysisBlock = (!isNonCatalogIntent && itemAnalysis?.summaryPromptBlock)
@@ -1261,7 +1265,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando c
       apiKey: workspace.apiKeys?.groqKey,
       messages,
       temperature: 0.3,
-      maxTokens: 2200,
+      maxTokens: 1100,
       jsonMode: true
     });
 

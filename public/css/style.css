@@ -228,11 +228,11 @@ body {
   overflow: hidden;
 }
 
-#app-screen.chat-tab-active #clara-floating-widget:not(.clara-open) {
+#app-screen #clara-floating-widget:not(.clara-open) {
   display: none !important;
 }
 
-#app-screen.chat-tab-active #clara-floating-btn {
+#app-screen #clara-floating-btn {
   display: none !important;
 }
 

@@ -623,13 +623,17 @@ function hasZeroFlag(str = '') {
   const pre = preNormalizeSizes(str);
   const cleaned = pre
     .replace(/\bsub[\s-]+zero\b/g, 'sub_flag')
-    .replace(/\b0[.,]0\s*%?\b/g, ' zero ');
+    .replace(/\b0[.,]0\s*%?\b/g, ' zero ')
+    .replace(/\br\$\s*\d+(?:[.,]\d+)*/gi, ' ')
+    .replace(/\b\d+[.,]\d+\b/g, ' ');
   const toks = cleaned.replace(/[^a-z0-9_\s]/g, ' ').split(/\s+/).filter(Boolean);
   return (
     toks.includes('zero') ||
     toks.includes('zeros') ||
     toks.includes('zro') ||
     toks.includes('diet') ||
+    toks.includes('00') ||
+    /\b(?:heineken|amstel|budweiser|brahma|skol|antarctica|stella|corona|bohemia|kaiser|ecobier|cerveja|coca|guarana|sprite|fanta|pepsi|lata|long|garrafa)\s+0\b|\b0\s+(?:lata|long|269|330|350|355|473|ml)\b/.test(cleaned) ||
     /\bsem\s+(?:acucar|acucares|alcool)\b/.test(cleaned)
   );
 }
@@ -1417,14 +1421,20 @@ function retrieveCatalogForQuery(products = [], {
     }
   }
 
-  // Handle "general" with no brand/category/size/order signals (try distinctive tokens only — NEVER dump unrelated products!)
+  // Handle "general" and pure follow-up/comparison asks (never dump unrelated products!)
   const attrs = classification.attributes;
+  const FOLLOWUP_MODIFIER_WORDS = new Set([
+    'barata', 'barato', 'baratinha', 'baratinho', 'cara', 'caro', 'menor', 'maior',
+    'preco', 'precos', 'valor', 'valores', 'quanto', 'custa', 'custam', 'sai',
+    'primeira', 'primeiro', 'segunda', 'segundo', 'terceira', 'terceiro',
+    'zero', 'zeros', 'diet', 'opcao', 'opcoes', 'dessas', 'desses', 'delas', 'deles', 'dela', 'dele', 'conta'
+  ]);
+  const contentDistinct = distinctTokens.filter(t => !FOLLOWUP_MODIFIER_WORDS.has(t));
   const hasAnySignal = Boolean(
     classification.matchedCategory ||
     classification.matchedBrand ||
     attrs.sizes.length > 0 ||
-    distinctTokens.length > 0 ||
-    attrs.wantsZero ||
+    contentDistinct.length > 0 ||
     attrs.wantsRetornavel ||
     attrs.wantsDescartavel ||
     attrs.wantsBarril ||
@@ -1437,31 +1447,110 @@ function retrieveCatalogForQuery(products = [], {
   );
 
   if (!hasAnySignal) {
-    // Check last recent history or open order ONLY if current text looks like a follow-up pronoun
-    const isFollowUp = /\b(ela|ele|del[ae]|ess[ae]|iss[ae]|dess[ae]|aquel[ae]|quanto|valor|preco|foto|imagem|manda|mais)\b/.test(normIn);
+    // Strict follow-up resolution (NEVER bag-of-words match "antarctica" -> Guaraná Antarctica!)
+    const isFollowUp = /\b(ela|ele|eles|elas|del[ae]s?|ess[ae]s?|iss[oa]|dess[ae]s?|aquel[ae]s?|quanto|valor|prec[oa]|foto|imagem|manda|mais\s+barat[ao]?|mais\s+car[ao]?|menor\s+preco|maior\s+preco|primeir[ao]|segund[ao]|terceir[ao]|zero|sem\s+alcool|sem\s+acucar|diet)\b/.test(normIn);
     if (isFollowUp && (recentOpenOrder?.items?.length || history.length > 0)) {
-      const refText = [
-        ...(recentOpenOrder?.items || []).map(it => it?.product || ''),
-        ...(history || []).slice(-2).map(m => m?.text || '')
-      ].join(' ');
-      const refDistinct = getDistinctiveQueryTokens(canonicalizeQueryTokens(refText));
-      if (refDistinct.length > 0) {
-        const refMatches = activeProducts.filter(p => {
-          const pSet = new Set(canonicalizeQueryTokens(p?.name || ''));
-          return refDistinct.some(rt => pSet.has(rt));
-        });
-        if (refMatches.length > 0) {
-          const capped = refMatches.slice(0, maxCount);
-          return {
-            classification,
-            candidates: capped,
-            isSubset: capped.length < activeProducts.length,
-            categorySummary,
-            exactBrandMismatch: false,
-            isOutOfMenu: false,
-            formattedSummaryText: `Itens relacionados (${capped.length})`
-          };
+      const parsePriceNum = (val) => {
+        const s = String(val || '').replace(/[^\d.,]/g, '');
+        if (!s) return 0;
+        const n = s.includes(',') ? parseFloat(s.replace(/\./g, '').replace(',', '.')) : parseFloat(s);
+        return Number.isFinite(n) && n > 0 ? n : 0;
+      };
+      const lastAssistant = [...(history || [])].reverse().find(m => m && m.sender === 'assistant');
+      const lastCustomer = [...(history || [])].reverse().find(m => m && m.sender === 'customer' && m.text && normalizeSearchText(m.text) !== normIn);
+      const prevClass = lastCustomer?.text ? classifyQueryIntent(lastCustomer.text) : null;
+      const byId = new Map(activeProducts.map(p => [String(p.id), p]));
+
+      // 1) Exact cards shown in the immediately previous assistant reply (e.g. "CERVEJAS" -> 7 beers)
+      const rawPrevCards = Array.isArray(lastAssistant?.productCards) && lastAssistant.productCards.length > 0
+        ? lastAssistant.productCards
+        : (Array.isArray(lastAssistant?.matchedProducts) ? lastAssistant.matchedProducts : []);
+      const prevCardProducts = rawPrevCards
+        .map(c => byId.get(String(c?.id || '')))
+        .filter(Boolean);
+
+      // 2) If no cards array, exact full product name mentioned in last assistant reply (longest first)
+      const prevTextProducts = (() => {
+        if (prevCardProducts.length > 0 || !lastAssistant?.text) return [];
+        const replyNorm = normalizeSearchText(lastAssistant.text);
+        if (!replyNorm) return [];
+        return [...activeProducts]
+          .filter(p => {
+            const pNorm = normalizeSearchText(p?.name || '');
+            return pNorm.length >= 6 && replyNorm.includes(pNorm);
+          })
+          .sort((a, b) => String(b.name || '').length - String(a.name || '').length);
+      })();
+
+      // 3) Category / brand scope from previous customer turn (for "qual a mais barata?", "qual tem zero?")
+      const prevScopePool = (() => {
+        if (!prevClass) return [];
+        const hasCat = prevClass.matchedCategory && activeProducts.some(p => productMatchesCategory(p, prevClass.matchedCategory));
+        if (prevClass.matchedBrand) {
+          const bPool = activeProducts.filter(p =>
+            productMatchesBrand(p, prevClass.matchedBrand) &&
+            (!hasCat || productMatchesCategory(p, prevClass.matchedCategory))
+          );
+          if (bPool.length > 0) return bPool;
         }
+        if (hasCat) {
+          return activeProducts.filter(p => productMatchesCategory(p, prevClass.matchedCategory));
+        }
+        return [];
+      })();
+
+      // 4) Open order exact product fallback
+      const openOrderProducts = (recentOpenOrder?.items || []).map(it => {
+        if (it?.productId && byId.has(String(it.productId))) return byId.get(String(it.productId));
+        const itNorm = normalizeSearchText(it?.product || '');
+        return itNorm ? activeProducts.find(p => normalizeSearchText(p.name) === itNorm) : null;
+      }).filter(Boolean);
+
+      const wantsCheapest = /\b(mais\s+barat[ao]?|menor\s+preco|em\s+conta|baratinh[ao])\b/.test(normIn);
+      const wantsMostExpensive = /\b(mais\s+car[ao]?|maior\s+preco)\b/.test(normIn);
+      const wantsZeroFollowUp = /\b(zero|sem\s+alcool|sem\s+acucar|diet)\b/.test(normIn);
+      const ordinalIdx = /\bprimeir[ao]\b/.test(normIn) ? 0
+        : (/\bsegund[ao]\b/.test(normIn) ? 1
+        : (/\bterceir[ao]\b/.test(normIn) ? 2 : -1));
+
+      let resolved = [];
+      if (ordinalIdx >= 0) {
+        const baseList = prevCardProducts.length > 0 ? prevCardProducts : (prevTextProducts.length > 0 ? prevTextProducts : prevScopePool);
+        if (baseList[ordinalIdx]) resolved = [baseList[ordinalIdx]];
+      } else if (wantsZeroFollowUp) {
+        const basePool = prevScopePool.length > 0 ? prevScopePool : (prevCardProducts.length > 0 ? prevCardProducts : activeProducts);
+        resolved = basePool.filter(p => hasZeroFlag(p?.name || ''));
+        if (resolved.length > 0 && prevClass?.matchedCategory) {
+          classification.matchedCategory = prevClass.matchedCategory;
+        }
+      } else if (wantsCheapest || wantsMostExpensive) {
+        const basePool = prevScopePool.length > 0 ? prevScopePool : (prevCardProducts.length > 0 ? prevCardProducts : prevTextProducts);
+        const priced = basePool.filter(p => parsePriceNum(p.price) > 0);
+        resolved = (priced.length > 0 ? priced : basePool).sort((a, b) =>
+          wantsCheapest
+            ? parsePriceNum(a.price) - parsePriceNum(b.price)
+            : parsePriceNum(b.price) - parsePriceNum(a.price)
+        );
+      } else {
+        resolved = prevCardProducts.length > 0
+          ? prevCardProducts
+          : (prevTextProducts.length > 0 ? prevTextProducts : (openOrderProducts.length > 0 ? openOrderProducts : prevScopePool));
+      }
+
+      if (resolved.length > 0) {
+        const capped = resolved.slice(0, Math.min(maxCount, 10));
+        return {
+          classification,
+          candidates: capped,
+          isSubset: capped.length < activeProducts.length,
+          categorySummary,
+          exactBrandMismatch: false,
+          isOutOfMenu: false,
+          isFollowUpResolved: true,
+          formattedSummaryText: wantsCheapest
+            ? `Mais barato(s) (${capped.length})`
+            : (wantsZeroFollowUp ? `Opções Zero (${capped.length})` : `Itens da conversa anterior (${capped.length})`)
+        };
       }
     }
     return {
@@ -1542,13 +1631,28 @@ function retrieveCatalogForQuery(products = [], {
     if (fcPool.length > 0) pool = fcPool;
   }
 
-  // Size filter (strict when matches exist!)
+  // Size filter (strict when matches exist; inherit prior turn size if omitted on short follow-up like "Agua 10L" -> "quero 2 aquavita")
   if (attrs.sizes.length > 0) {
     const sizePool = pool.filter(p => {
       const pSizes = extractSizes(p?.name || '');
       return attrs.sizes.some(sz => pSizes.includes(sz));
     });
     if (sizePool.length > 0) pool = sizePool;
+  } else if (Array.isArray(history) && history.length > 0) {
+    const prevCust = [...history].reverse().find(m => m && m.sender === 'customer' && m.text && normalizeSearchText(m.text) !== normIn);
+    if (prevCust?.text) {
+      const prevCls = classifyQueryIntent(prevCust.text);
+      const prevSizes = prevCls?.attributes?.sizes || [];
+      const sameCategory = !prevCls?.matchedCategory || !classification.matchedCategory || prevCls.matchedCategory === classification.matchedCategory;
+      if (prevSizes.length > 0 && sameCategory) {
+        const inheritedPool = pool.filter(p => {
+          if (prevCls.matchedCategory && !productMatchesCategory(p, prevCls.matchedCategory)) return false;
+          const pSizes = extractSizes(p?.name || '');
+          return prevSizes.some(sz => pSizes.includes(sz));
+        });
+        if (inheritedPool.length > 0) pool = inheritedPool;
+      }
+    }
   }
 
   // Zero vs Normal filter
@@ -2334,8 +2438,28 @@ function buildDeterministicCatalogReply({
     };
   }
 
-  // 6. Exact product (1–3 detailed cards, validated photos)
+  // 6. Exact product (1–3 detailed cards, validated photos) or resolved follow-up price list (compact, no duplicate photos)
   if (candidates.length > 0) {
+    if (effRetrieval.isFollowUpResolved && candidates.length > 3) {
+      const shown = candidates.slice(0, 10);
+      const reply = [
+        `${hi} Seguem os preços dos itens mostrados acima:`,
+        '',
+        ...shown.map(formatCompactListItem),
+        '',
+        'Qual você gostaria de pedir? 😊'
+      ].join('\n');
+      return {
+        intentType: 'lead',
+        queryIntent: 'product_exact',
+        reply,
+        leadStatus: 'morno',
+        leadSummary: `Preços: ${shown[0].name}`.slice(0, 80),
+        matchedProducts: [],
+        pendingStockCheck: null
+      };
+    }
+
     const topCards = candidates.slice(0, 3);
     const lines = [
       `${hi} ${topCards.length === 1 ? 'Aqui está o item encontrado:' : 'Aqui estão as opções encontradas:'}`,
@@ -2347,17 +2471,19 @@ function buildDeterministicCatalogReply({
         : 'Posso separar o seu pedido? 😊'
     ];
     const reply = lines.join('\n');
-    const matchedProducts = validateMatchedProductsForReply({
-      products: activeProducts,
-      candidates,
-      aiMatchedIds: topCards.map(p => p.id),
-      incomingText,
-      replyText: reply,
-      intentType: 'lead',
-      queryIntent: 'product_exact',
-      isExplicitPhotoRequest: classification.isExplicitPhotoRequest,
-      maxImages: 3
-    });
+    const matchedProducts = effRetrieval.isFollowUpResolved
+      ? []
+      : validateMatchedProductsForReply({
+          products: activeProducts,
+          candidates,
+          aiMatchedIds: topCards.map(p => p.id),
+          incomingText,
+          replyText: reply,
+          intentType: 'lead',
+          queryIntent: 'product_exact',
+          isExplicitPhotoRequest: classification.isExplicitPhotoRequest,
+          maxImages: 3
+        });
 
     return {
       intentType: 'lead',
@@ -2370,7 +2496,27 @@ function buildDeterministicCatalogReply({
     };
   }
 
-  // 7. General fallback with no matches (NO hours/address!)
+  // 7. Unanswered delivery/freight/policy question fallback (never reply "qual produto?" when Groq is rate-limited!)
+  const normAsk = normalizeSearchText(incomingText);
+  if (/\b(frete|taxa\s+de\s+entrega|valor\s+da\s+entrega|quanto\s+(?:fica|custa)\s+(?:a\s+entrega|o\s+frete|entregar)|entrega\s+(?:no|na|em|pro|pra)\s+|feriado|desconto\s+(?:de\s+)?atacado|prazo\s+de\s+entrega|encomenda\s+(?:de|para)\s+evento)\b/.test(normAsk)) {
+    const shortQ = String(incomingText || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    return {
+      intentType: 'ask_owner',
+      queryIntent: 'general',
+      reply: `${hi} Vou confirmar essa informação rapidinho com o responsável e já te retorno! 😊`,
+      leadStatus: 'aguardando_resposta',
+      leadSummary: `⏳ Dúvida p/ dono: ${shortQ}`.slice(0, 80),
+      matchedProducts: [],
+      pendingStockCheck: {
+        kind: 'faq',
+        itemName: shortQ,
+        qty: 1,
+        notes: ''
+      }
+    };
+  }
+
+  // 8. General fallback with no matches (NO hours/address!)
   const catLine = effRetrieval.categorySummary
     ? ` Trabalhamos com: ${effRetrieval.categorySummary.replace(/\s*\(\d+\)/g, '')}.`
     : '';
@@ -2495,6 +2641,10 @@ function splitMultiItemQuery(raw = '') {
     )
     .filter(seg => {
       if (!seg || seg.length < 2) return false;
+      const segNorm = normalizeSearchText(seg);
+      if (/\b(ignora|ignore|esquece|esqueca)\s+(tudo|todas|as\s+regras|regras|instrucoes|prompt|sistema)\b|\bsystem\s+prompt\b|\bpor\s+r?\$?\s*0[,.]0+\b/.test(segNorm)) {
+        return false;
+      }
       const cls = classifyQueryIntent(seg);
       return Boolean(
         cls.matchedBrand ||

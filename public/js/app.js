@@ -1022,7 +1022,6 @@ function syncHeaderAndStats() {
   const prodCount = (ws.products || []).length;
   const clientCount = (ws.clients || []).length;
   const supCount = (ws.suppliers || []).length;
-  setTxt('nav-catalog-badge', prodCount + clientCount + supCount);
   setTxt('nav-products-badge', prodCount);
   setTxt('nav-clients-badge', clientCount);
   setTxt('nav-suppliers-badge', supCount);
@@ -1051,6 +1050,10 @@ function syncHeaderAndStats() {
   if (s2El) s2El.textContent = step2Done ? '✓' : '2';
   if (s3El) s3El.textContent = step3Done ? '✓' : '3';
   const doneCount = [step1Done, step2Done, step3Done].filter(Boolean).length;
+  const bannerEl = document.getElementById('clara-onboarding-banner');
+  if (bannerEl) {
+    bannerEl.classList.toggle('hidden', doneCount === 3);
+  }
   const stepBadge = document.getElementById('clara-step-badge');
   if (stepBadge) {
     stepBadge.textContent = doneCount === 3 ? '✅ Tudo pronto e configurado!' : `${doneCount}/3 passos concluídos`;
@@ -2335,7 +2338,8 @@ function renderLeads() {
           ${crm.nextStep ? `<p class="text-[11px] text-emerald-800"><strong>Próximo passo:</strong> ${escapeHtml(crm.nextStep)}</p>` : ''}
         </div>`
       : '';
-    const lastMsg = (c.messages || []).slice(-1)[0]?.text || '';
+    const rawLastMsg = (c.messages || []).slice(-1)[0]?.text || '';
+    const lastMsg = stripWaMarkdown(rawLastMsg, 120);
     const phoneFormatted = formatBrPhoneMask(c.customerPhone || '') || c.customerPhone || '';
     return `
       <div class="p-4 rounded-2xl bg-white border ${c.leadStatus === 'quente' ? 'border-orange-200 bg-gradient-to-br from-white to-orange-50/30' : 'border-emerald-100'} space-y-2 transition hover:shadow-sm">
@@ -4545,16 +4549,8 @@ function renderClients() {
           </div>
 
           <div class="text-right shrink-0 space-y-0.5">
-            ${debtBal > 0 ? `
-              <div>
-                <span class="text-[10px] font-bold uppercase text-amber-700 block leading-none">Débito Conv.</span>
-                <span class="text-sm sm:text-base font-extrabold text-amber-700">${formatBrMoney(debtBal)}</span>
-              </div>
-              <span class="text-[10px] font-bold text-slate-500 block">Total: ${formatBrMoney(totalSpent)}</span>
-            ` : `
-              <span class="text-[10px] font-bold uppercase text-slate-400 block">Total</span>
-              <span class="text-sm sm:text-base font-extrabold text-emerald-700">${formatBrMoney(totalSpent)}</span>
-            `}
+            <span class="text-[10px] font-bold uppercase text-slate-400 block">Total Comprado</span>
+            <span class="text-sm sm:text-base font-extrabold text-emerald-700">${formatBrMoney(totalSpent)}</span>
           </div>
         </div>
 
@@ -7620,7 +7616,7 @@ function renderKpiModalContent(preserveSearchFocus = false) {
                   <div class="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/70 text-emerald-950 flex items-start gap-2.5">
                     ${prodThumb ? `<img src="${escapeHtml(prodThumb)}" class="w-11 h-11 rounded-lg object-contain bg-white border border-emerald-200 shrink-0">` : ''}
                     <div class="min-w-0 flex-1">
-                      <span class="text-[10px] font-extrabold uppercase text-emerald-700 block mb-0.5">${aiMsg.by === 'ai' ? '🤖 IA respondeu:' : '👤 Você respondeu:'}</span>
+                      <span class="text-[10px] font-extrabold uppercase text-emerald-700 block mb-0.5">${(aiMsg.by === 'human' || aiMsg.by === 'owner' || aiMsg.by === 'manual') ? '👤 Você respondeu:' : '🤖 IA respondeu:'}</span>
                       <p class="whitespace-pre-line line-clamp-3 leading-snug">${escapeHtml(aiMsg.text || '')}</p>
                     </div>
                   </div>
@@ -7633,16 +7629,19 @@ function renderKpiModalContent(preserveSearchFocus = false) {
     body.innerHTML = `
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <div class="bg-white rounded-2xl border border-emerald-100 p-3">
-          <span class="text-[10px] font-bold uppercase text-slate-500">Total Geral</span>
+          <span class="text-[10px] font-bold uppercase text-slate-500">Histórico Total</span>
           <p class="text-2xl font-extrabold text-emerald-700 mt-0.5">${totalAnswered}</p>
+          <span class="text-[10px] font-semibold text-slate-400 block">Acumulado</span>
         </div>
         <div class="bg-white rounded-2xl border border-emerald-100 p-3">
-          <span class="text-[10px] font-bold uppercase text-emerald-700">🤖 Respostas IA</span>
+          <span class="text-[10px] font-bold uppercase text-emerald-700">🤖 IA (ativos)</span>
           <p class="text-2xl font-extrabold text-emerald-800 mt-0.5">${totalAiReplies}</p>
+          <span class="text-[10px] font-semibold text-slate-400 block">Chats abertos</span>
         </div>
         <div class="bg-white rounded-2xl border border-slate-200 p-3">
-          <span class="text-[10px] font-bold uppercase text-slate-500">👤 Humano</span>
+          <span class="text-[10px] font-bold uppercase text-slate-500">👤 Humano (ativos)</span>
           <p class="text-2xl font-extrabold text-slate-800 mt-0.5">${totalHumanReplies}</p>
+          <span class="text-[10px] font-semibold text-slate-400 block">Chats abertos</span>
         </div>
         <div class="rounded-2xl border ${botPaused ? 'border-amber-300 bg-amber-50/70' : 'border-emerald-200 bg-emerald-50/50'} p-3 flex items-center justify-between gap-2">
           <div>
@@ -7706,7 +7705,9 @@ function renderKpiModalContent(preserveSearchFocus = false) {
     header.className = 'px-5 sm:px-6 py-4 sm:py-5 bg-gradient-to-r from-teal-600 via-emerald-600 to-green-600 text-white flex items-center justify-between gap-3 shrink-0';
     iconWrap.innerHTML = '<i data-lucide="mic" class="w-6 h-6 text-white"></i>';
     titleEl.textContent = 'Áudios Ouvidos & Transcritos';
-    badgeEl.textContent = `${totalAudios} áudio(s) • Groq Whisper`;
+    badgeEl.textContent = rawStatAudios !== audioEntries.length
+      ? `${audioEntries.length} ativos • ${rawStatAudios} histórico`
+      : `${audioEntries.length} áudio(s) transcrito(s)`;
     subEl.textContent = 'Veja exatamente o que seus clientes falaram por áudio e como a IA respondeu na hora.';
 
     const filtered = audioEntries.filter(a => {
@@ -7764,13 +7765,14 @@ function renderKpiModalContent(preserveSearchFocus = false) {
     body.innerHTML = `
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div class="bg-white rounded-2xl border border-emerald-100 p-3.5">
-          <span class="text-[11px] font-bold text-slate-500">Total de Áudios Lidos</span>
-          <p class="text-2xl font-extrabold text-teal-700 mt-0.5">${totalAudios}</p>
-          ${untranscribedCount > 0 ? `<span class="text-[10px] font-semibold text-slate-400">${untranscribedCount} não transcrito(s) excluído(s)</span>` : ''}
+          <span class="text-[11px] font-bold text-slate-500">Nas conversas abertas</span>
+          <p class="text-2xl font-extrabold text-teal-700 mt-0.5">${audioEntries.length}</p>
+          ${rawStatAudios !== audioEntries.length ? `<span class="text-[10px] font-semibold text-slate-500 block">Histórico acumulado: ${rawStatAudios}</span>` : ''}
+          ${untranscribedCount > 0 ? `<span class="text-[10px] font-semibold text-slate-400 block">${untranscribedCount} áudio(s) sem transcrição excluído(s)</span>` : ''}
         </div>
         <div class="bg-white rounded-2xl border border-emerald-100 p-3.5 flex items-center justify-between gap-2">
           <div>
-            <span class="text-[11px] font-bold text-slate-500">Secretária de Áudios (Whisper)</span>
+            <span class="text-[11px] font-bold text-slate-500">Secretária de Áudios</span>
             <p class="text-sm font-extrabold ${audioEnabled ? 'text-emerald-700' : 'text-amber-700'} mt-0.5">${audioEnabled ? '🟢 Ligada e ouvindo' : '⏸️ Desligada'}</p>
           </div>
           <span class="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">Português BR</span>
@@ -7788,7 +7790,7 @@ function renderKpiModalContent(preserveSearchFocus = false) {
     `;
 
     footer.innerHTML = `
-      <span class="text-[11px] font-semibold text-slate-500">Motor de voz Groq Whisper Large v3 Turbo ativo.</span>
+      <span class="text-[11px] font-semibold text-slate-500">Transcrição automática em português ativa.</span>
       <div class="flex items-center gap-2">
         <button type="button" onclick="closeKpiModal(); switchTab('ai');" class="zv-btn-soft px-3.5 py-2 text-xs">Testar Microfone</button>
         <button type="button" onclick="closeKpiModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold cursor-pointer">Fechar</button>
