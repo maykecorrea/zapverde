@@ -819,13 +819,12 @@ async function processIncomingMessage({
 async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult) {
   const sentIds = [];
   const isSuppressedIntent = MEDIA_SUPPRESSED_INTENTS.has(aiResult?.intentType) || Boolean(aiResult?.createdOrder);
-  const isBroadListWithoutPhotoRequest =
-    (aiResult?.queryIntent === 'category_list' || aiResult?.queryIntent === 'brand_list') &&
-    !aiResult?.isExplicitPhotoRequest;
   const matched = Array.isArray(aiResult?.matchedProducts) ? aiResult.matchedProducts : [];
+  const isGroupedList = aiResult?.queryIntent === 'category_list' || aiResult?.queryIntent === 'brand_list';
+  const maxMediaCount = isGroupedList ? 10 : 3;
 
-  // Suppress media on non-lead intents, orders, broad lists (without explicit photo request), or empty matches
-  if (isSuppressedIntent || isBroadListWithoutPhotoRequest || matched.length === 0) {
+  // Suppress media on non-lead intents, orders, or empty matches
+  if (isSuppressedIntent || matched.length === 0) {
     const textInfo = await sock.sendMessage(remoteJid, { text: replyText });
     if (textInfo?.key?.id) {
       rememberSentWaId(textInfo.key.id);
@@ -859,16 +858,17 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult)
     }
   }
 
-  // Case 2: Multiple products OR no photo -> send the organized list text first...
+  // Case 2: Multiple / grouped products -> send the grouped text summary first...
   const textInfo = await sock.sendMessage(remoteJid, { text: replyText });
   if (textInfo?.key?.id) {
     rememberSentWaId(textInfo.key.id);
     sentIds.push(textInfo.key.id);
   }
 
-  // ...then automatically send the photo(s) of any matched products that have images (exact order, up to 3)
-  for (const item of withExistingFiles.slice(0, 3)) {
+  // ...then send each product's photo + caption underneath strictly in grouped brand/size order!
+  for (const item of withExistingFiles.slice(0, maxMediaCount)) {
     try {
+      await new Promise(r => setTimeout(r, 300));
       const imgInfo = await sock.sendMessage(remoteJid, {
         image: fs.readFileSync(item.filePath),
         caption: formatProductCardCaption(item.product)

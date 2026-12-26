@@ -500,13 +500,15 @@ async function generateAssistantReply({
       })
     : null;
 
-  // Always run strict catalog retrieval first
+  // Always run strict catalog retrieval first (wider window for grouped category/brand lists so no brand is missed!)
+  const preClass = classifyQueryIntent(incomingText);
+  const retrievalMax = ['category_list', 'brand_list'].includes(preClass.intent) ? 150 : 35;
   const retrieval = retrieveCatalogForQuery(products, {
     incomingText,
     history,
     recentOpenOrder,
     pendingStockCheck,
-    maxCount: 35
+    maxCount: retrievalMax
   });
   const classification = retrieval.classification;
   const queryIntent = classification.intent;
@@ -538,6 +540,40 @@ async function generateAssistantReply({
       detectedAppointment: null,
       detectedProductInterest: null,
       model: 'learned_memory'
+    };
+  }
+
+  // Short-circuit deterministically on broad category/brand lists (0 Groq tokens, NEVER shuffled by LLM, ALWAYS grouped by brand & sorted by size with matching photo+caption cards!)
+  if (
+    ['category_list', 'brand_list'].includes(queryIntent) &&
+    !retrieval.isOutOfMenu &&
+    retrieval.candidates.length > 0 &&
+    !openOrderFollowUp &&
+    !isOwnerConfirmedItem
+  ) {
+    const det = buildDeterministicCatalogReply({
+      products,
+      retrieval,
+      customerName,
+      business: biz,
+      whatsapp: workspace.whatsapp || {},
+      incomingText
+    });
+    return {
+      intentType: det.intentType,
+      queryIntent: det.queryIntent,
+      isExplicitPhotoRequest: true,
+      reply: det.reply,
+      leadStatus: det.leadStatus,
+      leadSummary: det.leadSummary,
+      matchedProducts: det.matchedProducts,
+      pendingStockCheck: null,
+      detectedOrder: null,
+      detectedAppointment: null,
+      detectedProductInterest: det.matchedProducts[0]
+        ? { productName: det.matchedProducts[0].name, price: det.matchedProducts[0].price }
+        : null,
+      model: 'deterministic_grouped'
     };
   }
 

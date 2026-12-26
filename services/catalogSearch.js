@@ -1626,6 +1626,132 @@ function productSatisfiesQueryConstraints(product, classification, matchedBrands
   return true;
 }
 
+function detectDisplayBrand(product) {
+  const raw = String(product?.name || '');
+  const norm = normalizeSearchText(raw);
+  // Check multi-word brands first! ("guarana antarctica" BEFORE "antarctica"!)
+  if (/guarana\s+(antarct|antart|anatart|antárt)/.test(norm)) return 'Guaraná Antarctica';
+  if (/\bcoca\s*cola\b/.test(norm)) return 'Coca-Cola';
+  if (/\bfanta\b/.test(norm)) return 'Fanta';
+  if (/\bheineken\b/.test(norm)) return 'Heineken';
+  if (/\bskol\b/.test(norm)) return 'Skol';
+  if (/\bbrahma\b/.test(norm)) return 'Brahma';
+  if (/\bamstel\b/.test(norm)) return 'Amstel';
+  if (/\beco\s*bier\b/.test(norm)) return 'Ecobier';
+  if (/\bkaiser\b/.test(norm)) return 'Kaiser';
+  if (/\b(antarct|antart|anatart|antárt)/.test(norm)) return 'Antarctica';
+  if (/\bacqua\s*vita\b|\baquavita\b/.test(norm)) return 'Acqua Vita';
+  if (/\bacqua\s*tuba\b|\baquatuba\b/.test(norm)) return 'Aquátuba';
+  if (/\bacqua\s*nova\b/.test(norm)) return 'Acqua Nova';
+  if (/\bcrystal\b/.test(norm)) return 'Crystal';
+  if (/\bibira\b/.test(norm)) return 'Ibirá';
+  if (/\blevity\b/.test(norm)) return 'Levity';
+  if (/\blevissima\b/.test(norm)) return 'Levíssima';
+  if (/\bminalba\b/.test(norm)) return 'Minalba';
+  if (/\bminalice\b/.test(norm)) return 'Minalice';
+  if (/\bpetra\b/.test(norm)) return 'Petra';
+  if (/\bvanagua\b/.test(norm)) return 'Vanágua';
+  if (/\bliquig/.test(norm)) return 'Liquigás';
+  if (/\bultrag/.test(norm)) return 'Ultragaz';
+  if (/\bcopag/.test(norm)) return 'Copagas';
+  if (/\bconsig/.test(norm)) return 'Consigaz';
+  const first = raw.trim().split(/\s+/)[0] || 'Outros';
+  return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
+}
+
+function extractSortableSizeMl(name = '') {
+  const s = String(name || '').toLowerCase().replace(',', '.');
+  const kgM = s.match(/(\d+(?:\.\d+)?)\s*kg\b/);
+  if (kgM) return Math.round(parseFloat(kgM[1]) * 1000);
+  const mlM = s.match(/(\d+(?:\.\d+)?)\s*ml\b/);
+  if (mlM) return Math.round(parseFloat(mlM[1]));
+  const lM = s.match(/(\d+(?:\.\d+)?)\s*(?:l|lt|lts|litro|litros)\b/);
+  if (lM) return Math.round(parseFloat(lM[1]) * 1000);
+  return 999999;
+}
+
+function sortProductsGroupedByBrand(list = []) {
+  return [...list].sort((a, b) => {
+    const ba = detectDisplayBrand(a);
+    const bb = detectDisplayBrand(b);
+    const brandCmp = ba.localeCompare(bb, 'pt-BR');
+    if (brandCmp !== 0) return brandCmp;
+
+    const na = normalizeSearchText(a.name || '');
+    const nb = normalizeSearchText(b.name || '');
+
+    // Keep Normal before Zero / Sem Açúcar / Sem Álcool
+    const za = (hasZeroFlag(a.name || '') || /\bsem\s+(acucar|alcool|alcol)\b/.test(na)) ? 1 : 0;
+    const zb = (hasZeroFlag(b.name || '') || /\bsem\s+(acucar|alcool|alcol)\b/.test(nb)) ? 1 : 0;
+    if (za !== zb) return za - zb;
+
+    // Non-retornável before Retornável
+    const ra = hasRetornavelFlag(a.name || '') ? 1 : 0;
+    const rb = hasRetornavelFlag(b.name || '') ? 1 : 0;
+    if (ra !== rb) return ra - rb;
+
+    // Single unit before Pack / Caixa / Fardo
+    const pa = /\b(pack|caixa|cx|fardo)\b/.test(na) ? 1 : 0;
+    const pb = /\b(pack|caixa|cx|fardo)\b/.test(nb) ? 1 : 0;
+    if (pa !== pb) return pa - pb;
+
+    // Size ascending (200ml -> 350ml -> 600ml -> 1L -> 2L -> 3L)
+    const sa = extractSortableSizeMl(a.name || '');
+    const sb = extractSortableSizeMl(b.name || '');
+    if (sa !== sb) return sa - sb;
+
+    return String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR');
+  });
+}
+
+function selectOrderedShowcaseProducts(candidates = [], { queryIntent = 'category_list', maxTotal = 9 } = {}) {
+  const sorted = sortProductsGroupedByBrand(candidates.filter(p => p && p.active !== false));
+  if (sorted.length === 0) return [];
+
+  const groups = new Map();
+  for (const p of sorted) {
+    const brand = detectDisplayBrand(p);
+    if (!groups.has(brand)) groups.set(brand, []);
+    groups.get(brand).push(p);
+  }
+
+  const brandNames = Array.from(groups.keys());
+  const isSingleBrand = brandNames.length === 1 || queryIntent === 'brand_list';
+  const perBrandMax = isSingleBrand
+    ? Math.min(maxTotal, 9)
+    : Math.max(1, Math.min(3, Math.floor(maxTotal / brandNames.length)));
+
+  const showcase = [];
+  for (const brand of brandNames) {
+    if (showcase.length >= maxTotal) break;
+    const items = groups.get(brand);
+    const chosen = [];
+    const seenSizeKey = new Set();
+
+    // First pass: prefer distinct sizes WITH photo (normal/non-retornável/unit already sorted first!)
+    for (const p of items) {
+      if (chosen.length >= perBrandMax || showcase.length + chosen.length >= maxTotal) break;
+      const sz = extractSortableSizeMl(p.name || '');
+      const variantTag = hasZeroFlag(p.name || '') ? 'Z' : (hasRetornavelFlag(p.name || '') ? 'R' : 'N');
+      const key = `${sz}_${variantTag}`;
+      if (p.imageUrl && !seenSizeKey.has(key)) {
+        seenSizeKey.add(key);
+        chosen.push(p);
+      }
+    }
+    // Second pass: fill remaining slots if needed
+    for (const p of items) {
+      if (chosen.length >= perBrandMax || showcase.length + chosen.length >= maxTotal) break;
+      if (!chosen.some(c => c.id === p.id)) {
+        chosen.push(p);
+      }
+    }
+    // Keep chosen items within this brand strictly ordered!
+    showcase.push(...sortProductsGroupedByBrand(chosen));
+  }
+  return showcase;
+}
+
 function validateMatchedProductsForReply({
   products = [],
   candidates = [],
@@ -1646,9 +1772,13 @@ function validateMatchedProductsForReply({
   const effectiveQueryIntent = queryIntent || classification.intent;
   const effectiveExplicitPhoto = Boolean(isExplicitPhotoRequest || classification.isExplicitPhotoRequest);
 
-  // Option A: clean text list with 0 spam photos for broad category/brand queries unless explicitly requested
-  if (['category_list', 'brand_list'].includes(effectiveQueryIntent) && !effectiveExplicitPhoto) {
-    return [];
+  // Broad category/brand lists: return ordered grouped showcase with photos (up to 10 max)
+  if (['category_list', 'brand_list'].includes(effectiveQueryIntent)) {
+    const listCap = Math.max(1, Math.min(10, Number.isFinite(Number(maxImages)) && Number(maxImages) > 3 ? Number(maxImages) : 9));
+    const pool = Array.isArray(candidates) && candidates.length > 0
+      ? candidates.filter(p => p && p.active !== false)
+      : [];
+    return selectOrderedShowcaseProducts(pool, { queryIntent: effectiveQueryIntent, maxTotal: listCap }).map(toProductCard);
   }
 
   if (classification.isOutOfMenuCandidate) {
@@ -1876,34 +2006,36 @@ function buildDeterministicCatalogReply({
     };
   }
 
-  // 5. Category / Brand list (clean organized list up to 10 options; 0 photos unless explicit)
+  // 5. Category / Brand list (ALWAYS grouped by brand, sorted by size, WITH image+caption cards in exact order!)
   if (['category_list', 'brand_list'].includes(classification.intent) && candidates.length > 0) {
     const label = classification.matchedBrand || classification.matchedCategory || 'produtos';
-    const topItems = candidates.slice(0, 10);
-    const remaining = candidates.length - topItems.length;
-    const lines = [
-      `${hi} Temos estas opções de *${label}*:`,
-      '',
-      ...topItems.map(formatCompactListItem)
-    ];
-    if (remaining > 0) {
-      lines.push('', `_...e mais ${remaining} opção(ões) disponível(is)!_`);
+    const maxCards = classification.intent === 'brand_list' ? 9 : 10;
+    const showcase = selectOrderedShowcaseProducts(candidates, {
+      queryIntent: classification.intent,
+      maxTotal: maxCards
+    });
+
+    // Group showcase items strictly by brand so every brand appears together in ascending size order!
+    const grouped = new Map();
+    for (const p of showcase) {
+      const brand = detectDisplayBrand(p);
+      if (!grouped.has(brand)) grouped.set(brand, []);
+      grouped.get(brand).push(p);
     }
-    lines.push('', 'Qual tamanho ou opção você prefere? 😊');
+
+    const lines = [`${hi} Seguem nossas opções de *${label}*, organizadas por marca:`];
+    for (const [brand, items] of grouped.entries()) {
+      lines.push('', `*${brand}*`);
+      for (const p of items) {
+        lines.push(formatCompactListItem(p));
+      }
+    }
+    const remaining = candidates.length - showcase.length;
+    if (remaining > 0) {
+      lines.push('', `_...e mais ${remaining} opção(ões) disponível(is) dessas marcas!_`);
+    }
+    lines.push('', 'Vou mandar a foto de cada item em ordem logo abaixo! Qual você quer? 😊');
     const reply = lines.join('\n');
-    const matchedProducts = classification.isExplicitPhotoRequest
-      ? validateMatchedProductsForReply({
-          products: activeProducts,
-          candidates,
-          aiMatchedIds: [],
-          incomingText,
-          replyText: reply,
-          intentType: 'lead',
-          queryIntent: classification.intent,
-          isExplicitPhotoRequest: true,
-          maxImages: 3
-        })
-      : [];
 
     return {
       intentType: 'lead',
@@ -1911,7 +2043,7 @@ function buildDeterministicCatalogReply({
       reply,
       leadStatus: 'morno',
       leadSummary: `Consultou opções de ${label}`.slice(0, 80),
-      matchedProducts,
+      matchedProducts: showcase.map(toProductCard),
       pendingStockCheck: null
     };
   }
@@ -1974,6 +2106,10 @@ module.exports = {
   retrieveCatalogForQuery,
   validateMatchedProductsForReply,
   buildDeterministicCatalogReply,
+  detectDisplayBrand,
+  sortProductsGroupedByBrand,
+  selectOrderedShowcaseProducts,
+  extractSortableSizeMl,
   extractSizes,
   isInternalCodeOnlyDesc,
   formatProductCardCaption,
