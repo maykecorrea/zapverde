@@ -164,15 +164,31 @@ function buildBrazilPhoneCandidates(raw = '') {
 function isPhoneIgnored(ws, rawPhoneOrJid = '') {
   const list = Array.isArray(ws?.ignoredPhones) ? ws.ignoredPhones : [];
   if (list.length === 0) return false;
-  const incomingCandidates = buildBrazilPhoneCandidates(rawPhoneOrJid);
-  if (incomingCandidates.length === 0) return false;
-  const incomingTail = incomingCandidates[0].slice(-8);
+  const raw = String(rawPhoneOrJid || '').trim();
+  if (!raw) return false;
+
+  // Resolve @lid -> real phone JID so ignored numbers can NEVER slip past via WhatsApp LID!
+  const candidateStrings = new Set([raw]);
+  if (raw.endsWith('@lid')) {
+    const mappedPn = resolveLidToPn(raw, ws);
+    if (mappedPn) candidateStrings.add(mappedPn);
+  }
+  const allIncomingDigits = [];
+  for (const s of candidateStrings) {
+    if (s.endsWith('@lid')) continue;
+    for (const c of buildBrazilPhoneCandidates(s)) {
+      allIncomingDigits.push(c);
+    }
+  }
+  if (allIncomingDigits.length === 0) return false;
+  const incomingTails = new Set(allIncomingDigits.map(d => d.slice(-8)).filter(t => t.length === 8));
 
   return list.some(item => {
     const storedPhone = typeof item === 'string' ? item : (item?.phone || '');
     const storedCandidates = buildBrazilPhoneCandidates(storedPhone);
-    if (storedCandidates.some(sc => incomingCandidates.includes(sc))) return true;
-    if (incomingTail.length === 8 && storedCandidates[0] && storedCandidates[0].slice(-8) === incomingTail) return true;
+    if (storedCandidates.some(sc => allIncomingDigits.includes(sc))) return true;
+    const storedTail = storedCandidates[0]?.slice(-8) || '';
+    if (storedTail.length === 8 && incomingTails.has(storedTail)) return true;
     return false;
   });
 }
@@ -499,7 +515,14 @@ async function processIncomingMessage({
   // Only auto-reply if Beta/Subscription is active, NOT ignored, bot is NOT globally paused, global AI Attendant is enabled, AND this chat is NOT manually paused
   const accessUser = (db.users || []).find(u => u.id === userId) || null;
   const trialBlocked = !isSimulation && computeAccessStatus(ws, accessUser).blocked;
-  const phoneIsIgnored = !isSimulation && (isPhoneIgnored(ws, conv.customerPhone || customerPhone || customerJid) || isPhoneIgnored(ws, customerJid));
+  const phoneIsIgnored = !isSimulation && [
+    conv.customerPhone,
+    customerPhone,
+    conv.jid,
+    customerJid,
+    conv.lid,
+    customerLid
+  ].some(ref => ref && isPhoneIgnored(ws, ref));
   if (trialBlocked || phoneIsIgnored || (!isSimulation && ws.botPaused) || !ws.automations?.aiAttendant?.enabled || conv.aiPaused) {
     saveDB(db);
     return null;
