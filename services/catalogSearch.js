@@ -44,12 +44,23 @@ const MULTI_WORD_CANONICAL_RULES = [
   [/\b0[.,]0\s*%?\b/g, 'zero'],
   [/\bsem[\s-]+acucar(?:es)?\b/g, 'sem acucar'],
   [/\bsem[\s-]+alcool\b/g, 'sem alcool'],
-  [/\bc\/[\s-]*gas\b/g, 'com gas'],
-  [/\bs\/[\s-]*gas\b/g, 'sem gas'],
+  [/\bc\/[\s-]*g(?:a[sz])?\b/g, 'com gas'],
+  [/\bs\/[\s-]*g(?:a[sz])?\b/g, 'sem gas'],
+  [/\b(?:com|c)\s+ga[sz]\b/g, 'com gas'],
+  [/\b(?:sem|s)\s+ga[sz]\b/g, 'sem gas'],
+  [/\bs\/[\s-]*acucar(?:es)?\b/g, 'sem acucar'],
+  [/\bs\/[\s-]*alco+l\b/g, 'sem alcool'],
   [/\brefri(?:gerantes?)?\b/g, 'refrigerante'],
   [/\bguarana\s+antartica\b/g, 'guarana antarctica'],
   [/\b(?:acqua|aqua|acua|agua)[\s-]+vitas?\b/g, 'aquavita'],
   [/\b(?:acqua|aqua|acua|agua)[\s-]+tubas?\b/g, 'aquatuba'],
+  [/\b(?:acqua|aqua|acua|agua)[\s-]+novas?\b/g, 'acquanova'],
+  [/\bvan[\s-]+aguas?\b/g, 'vanagua'],
+  [/\bultra[\s-]+ga[sz]\b/g, 'ultragaz'],
+  [/\bliqui[\s-]+ga[sz]\b/g, 'liquigas'],
+  [/\bcopa[\s-]+ga[sz]\b/g, 'copagas'],
+  [/\bconsi[\s-]+ga[sz]\b/g, 'consigaz'],
+  [/\bsanta[\s-]+in[ei][sz]\b/g, 'santa ines'],
   [/\bagua\s+de\s+coco\b/g, 'agua de coco'],
   [/\bgelo\s+de\s+coco\b/g, 'gelo de coco'],
   [/\bskol\s+beats\b/g, 'skol beats']
@@ -203,10 +214,29 @@ const TOKEN_CANON_MAP = {
   aguinhas: 'agua',
   cristal: 'crystal',
   krystal: 'crystal',
+  crystals: 'crystal',
+  crysta: 'crystal',
+  crystais: 'crystal',
   levisma: 'levissima',
+  levissimas: 'levissima',
+  levisima: 'levissima',
+  levissma: 'levissima',
+  levisim: 'levissima',
   bonafon: 'bonafont',
+  bonafonts: 'bonafont',
+  bonafonte: 'bonafont',
+  bonafnt: 'bonafont',
+  bonafonnt: 'bonafont',
   acua: 'acqua',
   minerais: 'mineral',
+  mineal: 'mineral',
+  minreal: 'mineral',
+  minerla: 'mineral',
+  alcol: 'alcool',
+  alcoois: 'alcool',
+  beeats: 'beats',
+  slek: 'sleek',
+  hoertela: 'hortela',
   galoes: 'galao',
   galaos: 'galao',
   gal: 'galao',
@@ -407,11 +437,70 @@ const TOKEN_CANON_MAP = {
   acquavitas: 'aquavita',
   acuavita: 'aquavita',
   aquavta: 'aquavita',
+  aquavit: 'aquavita',
+  acqvita: 'aquavita',
   acquatuba: 'aquatuba',
   acquatubas: 'aquatuba',
   aquatubas: 'aquatuba',
   acuatuba: 'aquatuba',
-  aguatuba: 'aquatuba'
+  aguatuba: 'aquatuba',
+  aquatub: 'aquatuba',
+  acqutuba: 'aquatuba',
+  acquanova: 'acquanova',
+  acquanovas: 'acquanova',
+  aquanova: 'acquanova',
+  indaia: 'indaia',
+  indai: 'indaia',
+  indaias: 'indaia',
+  indaya: 'indaia',
+  saboraki: 'saboraki',
+  saborakis: 'saboraki',
+  saboraqui: 'saboraki',
+  saborak: 'saboraki',
+  saboraky: 'saboraki',
+  levity: 'levity',
+  levitys: 'levity',
+  leviti: 'levity',
+  levit: 'levity',
+  levitty: 'levity',
+  petropolitana: 'petropolitana',
+  petropolitanas: 'petropolitana',
+  petropolitna: 'petropolitana',
+  petropolita: 'petropolitana',
+  petropolit: 'petropolitana',
+  minalba: 'minalba',
+  minalbas: 'minalba',
+  minalbe: 'minalba',
+  minalb: 'minalba',
+  minalva: 'minalba',
+  minalice: 'minalice',
+  minalices: 'minalice',
+  minalic: 'minalice',
+  yanni: 'yanni',
+  yannis: 'yanni',
+  yani: 'yanni',
+  yany: 'yanni',
+  ianni: 'yanni',
+  yann: 'yanni',
+  vanagua: 'vanagua',
+  vanaguas: 'vanagua',
+  vanagu: 'vanagua',
+  vanag: 'vanagua',
+  vanagau: 'vanagua',
+  vanagwa: 'vanagua',
+  ibira: 'ibira',
+  ibiras: 'ibira',
+  ibiraa: 'ibira',
+  aragua: 'aragua',
+  araguas: 'aragua',
+  pompeia: 'pompeia',
+  pompeias: 'pompeia',
+  talisma: 'talisma',
+  talismas: 'talisma',
+  acquissima: 'acquissima',
+  acquissimas: 'acquissima',
+  aquissima: 'acquissima',
+  acquisima: 'acquissima'
 };
 
 function preNormalizeSizes(raw = '') {
@@ -476,6 +565,85 @@ function extractSizes(raw = '') {
   return matches;
 }
 
+const EXTRA_TYPO_SAFE_WORDS = [
+  'natural', 'acucar', 'alcool', 'retornavel', 'descartavel', 'garrafa', 'garrafao',
+  'litrao', 'latao', 'acqua', 'mineral', 'cerveja', 'refrigerante', 'fanta',
+  'guarana', 'antarctica', 'heineken', 'amstel', 'brahma', 'kaiser', 'ecobier',
+  'aquavita', 'aquatuba', 'acquanova', 'levity', 'levissima', 'petropolitana',
+  'minalba', 'minalice', 'indaia', 'crystal', 'saboraki', 'bonafont', 'vanagua',
+  'ibira', 'aragua', 'pompeia', 'talisma', 'acquissima', 'yanni', 'liquigas',
+  'ultragaz', 'copagas', 'consigaz', 'laranja', 'melancia', 'tangerina', 'maracuja',
+  'abacaxi', 'vermelhas', 'limao', 'espresso', 'misterio', 'malzbier', 'subzero',
+  'pilsen', 'lager', 'chopp', 'barril', 'botijao', 'galao', 'ultra', 'ultimate',
+  'duplo', 'malte', 'sleek', 'romarinho', 'palito', 'plastico', 'vidro', 'unidade',
+  'litro', 'caixa', 'fardo', 'engradado', 'hortela', 'brazilian', 'economico',
+  'mickey', 'friends', 'rosalia', 'edition', 'beetlejuice', 'tropical'
+];
+
+let _typoSafeVocabCache = null;
+function getTypoSafeVocab() {
+  if (_typoSafeVocabCache) return _typoSafeVocabCache;
+  const map = new Map();
+  const addEntry = (word, canon) => {
+    if (!word || !canon || word.length < 5 || word.includes(' ') || canon.includes(' ')) return;
+    if (KNOWN_OUT_OF_MENU_SINGLE.has(word) || KNOWN_OUT_OF_MENU_SINGLE.has(canon)) return;
+    if (!map.has(word)) map.set(word, canon);
+  };
+  for (const w of EXTRA_TYPO_SAFE_WORDS) {
+    addEntry(w, TOKEN_CANON_MAP[w] || w);
+  }
+  for (const [k, v] of Object.entries(TOKEN_CANON_MAP)) {
+    if (k.length >= 5 && !k.includes(' ') && !v.includes(' ')) {
+      addEntry(k, v);
+    }
+  }
+  const byLen = new Map();
+  for (const [w, canon] of map.entries()) {
+    if (!byLen.has(w.length)) byLen.set(w.length, []);
+    byLen.get(w.length).push([w, canon]);
+  }
+  _typoSafeVocabCache = { exactSet: new Set(map.keys()), byLen };
+  return _typoSafeVocabCache;
+}
+
+function isAdjacentTransposition(a, b) {
+  if (a.length !== b.length || a.length < 5 || a === b) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (i >= a.length - 1) return false;
+  if (a[i] !== b[i + 1] || a[i + 1] !== b[i]) return false;
+  for (let j = i + 2; j < a.length; j++) {
+    if (a[j] !== b[j]) return false;
+  }
+  return true;
+}
+
+function resolveTranspositionTypo(tok) {
+  if (!tok || tok.length < 5 || !/^[a-z]+$/.test(tok)) return null;
+  if (
+    STOP_WORDS_PT.has(tok) ||
+    GENERIC_DRINK_WORDS.has(tok) ||
+    NON_PRODUCT_AVAIL_WORDS.has(tok) ||
+    KNOWN_OUT_OF_MENU_SINGLE.has(tok) ||
+    FLAVOR_TOKENS.has(tok) ||
+    VARIANT_COLOR_TOKENS.has(tok)
+  ) {
+    return null;
+  }
+  const { exactSet, byLen } = getTypoSafeVocab();
+  if (exactSet.has(tok)) return null;
+  const bucket = byLen.get(tok.length);
+  if (!bucket) return null;
+  let matchedCanon = null;
+  for (const [word, canon] of bucket) {
+    if (isAdjacentTransposition(tok, word)) {
+      if (matchedCanon === null) matchedCanon = canon;
+      else if (matchedCanon !== canon) return null; // ambiguous
+    }
+  }
+  return matchedCanon;
+}
+
 function canonicalizeQueryTokens(str = '') {
   let s = preNormalizeSizes(str);
   for (const [pattern, replacement] of MULTI_WORD_CANONICAL_RULES) {
@@ -490,23 +658,38 @@ function canonicalizeQueryTokens(str = '') {
     .trim();
 
   if (!s) return [];
-  const out = [];
+  const rawOut = [];
   for (const rawTok of s.split(' ')) {
     if (!rawTok) continue;
     // Normalize trailing zero on decimal sizes like "1.50l" -> "1.5l"
     if (/^\d+\.\d+(ml|l|kg|g)$/.test(rawTok)) {
       const m = rawTok.match(/^(\d+\.\d+)(ml|l|kg|g)$/);
-      out.push(`${parseFloat(m[1])}${m[2]}`);
+      rawOut.push(`${parseFloat(m[1])}${m[2]}`);
       continue;
     }
-    const mapped = TOKEN_CANON_MAP[rawTok] || rawTok;
+    const mapped = TOKEN_CANON_MAP[rawTok] || resolveTranspositionTypo(rawTok) || rawTok;
     if (mapped.includes(' ')) {
-      out.push(...mapped.split(' ').filter(Boolean));
+      rawOut.push(...mapped.split(' ').filter(Boolean));
     } else {
-      out.push(mapped);
+      rawOut.push(mapped);
     }
   }
-  return out;
+  // Post-token multi-word merge (catches typos like "aqcua vita" -> "acqua vita" -> "aquavita")
+  const merged = [];
+  for (let i = 0; i < rawOut.length; i++) {
+    const a = rawOut[i];
+    const b = rawOut[i + 1];
+    if (a === 'acqua' && b === 'vita') { merged.push('aquavita'); i++; continue; }
+    if (a === 'acqua' && b === 'tuba') { merged.push('aquatuba'); i++; continue; }
+    if (a === 'acqua' && b === 'nova') { merged.push('acquanova'); i++; continue; }
+    if (a === 'van' && b === 'agua') { merged.push('vanagua'); i++; continue; }
+    if (a === 'ultra' && b === 'gas') { merged.push('ultragaz'); i++; continue; }
+    if (a === 'liqui' && b === 'gas') { merged.push('liquigas'); i++; continue; }
+    if (a === 'copa' && b === 'gas') { merged.push('copagas'); i++; continue; }
+    if (a === 'consi' && b === 'gas') { merged.push('consigaz'); i++; continue; }
+    merged.push(a);
+  }
+  return merged;
 }
 
 const KNOWN_OUT_OF_MENU_MULTI = [
@@ -563,6 +746,25 @@ const KNOWN_DRINK_BRANDS = [
   { key: 'Kaiser', category: 'Cerveja', test: (toks) => toks.includes('kaiser') },
   { key: 'Aquavita', category: 'Água', test: (toks) => toks.includes('aquavita') },
   { key: 'Aquátuba', category: 'Água', test: (toks) => toks.includes('aquatuba') },
+  { key: 'Acqua Nova', category: 'Água', test: (toks) => toks.includes('acquanova') },
+  { key: 'Vanágua', category: 'Água', test: (toks) => toks.includes('vanagua') },
+  { key: 'Ibirá', category: 'Água', test: (toks) => toks.includes('ibira') },
+  { key: 'Levity', category: 'Água', test: (toks) => toks.includes('levity') },
+  { key: 'Levíssima', category: 'Água', test: (toks) => toks.includes('levissima') },
+  { key: 'Minalba', category: 'Água', test: (toks) => toks.includes('minalba') },
+  { key: 'Minalice', category: 'Água', test: (toks) => toks.includes('minalice') },
+  { key: 'Indaiá', category: 'Água', test: (toks) => toks.includes('indaia') },
+  { key: 'Crystal', category: 'Água', test: (toks) => toks.includes('crystal') },
+  { key: 'Saboraki', category: 'Água', test: (toks) => toks.includes('saboraki') },
+  { key: 'Bonafont', category: 'Água', test: (toks) => toks.includes('bonafont') },
+  { key: 'Petropolitana', category: 'Água', test: (toks) => toks.includes('petropolitana') },
+  { key: 'Yanni', category: 'Água', test: (toks) => toks.includes('yanni') },
+  { key: 'Santa Inês', category: 'Água', test: (_, joined) => joined.includes('santa ines') },
+  { key: 'Araguá', category: 'Água', test: (toks) => toks.includes('aragua') },
+  { key: 'Pompéia', category: 'Água', test: (toks) => toks.includes('pompeia') },
+  { key: 'Talismã', category: 'Água', test: (toks) => toks.includes('talisma') },
+  { key: 'Acquíssima', category: 'Água', test: (toks) => toks.includes('acquissima') },
+  { key: 'Brazilian Best', category: 'Água', test: (_, joined) => joined.includes('brazilian best') },
   { key: 'Liquigás', category: 'Gás', test: (toks) => toks.includes('liquigas') },
   { key: 'Ultragaz', category: 'Gás', test: (toks) => toks.includes('ultragaz') }
 ];
@@ -758,8 +960,17 @@ function isMetaOrComplaintMessage(raw = '') {
   if (/\b(vc|voce|vcs|tu|ele|robo|bot|ia|sistema|atendente)\s+(n|nao|num)\s+(tem|me\s+responde|responde|sabe|consegue|entend|acess|funciona|manda|envia|mostra)\b/.test(norm)) {
     return true;
   }
-  // Meta-complaints / unanswered-question cues
+  // Meta-complaints / unanswered-question / omission cues
   if (/\b(te\s+fiz\s+uma\s+pergunta|fiz\s+uma\s+pergunta|fiz\s+pergunta|nao\s+respondeu|n\s+respondeu|nao\s+me\s+respondeu|n\s+me\s+respondeu|nao\s+entendeu|n\s+entendeu|nao\s+entendi|n\s+entendi|sem\s+acesso|nao\s+tem\s+acesso|n\s+tem\s+acesso|responde\s+direito|para\s+de\s+repetir|voce\s+errou|vc\s+errou|ta\s+bugado|bugado|bugando|ta\s+errado|que\s+absurdo|nao\s+e\s+isso|n\s+e\s+isso|nao\s+perguntei\s+isso|eu\s+perguntei|vc\s+nao\s+ta\s+vendo|vc\s+n\s+ta\s+vendo|fala\s+comigo|me\s+responde|cade\s+a\s+resposta|e\s+ai\s+vai\s+responder|ta\s+funcionando|ta\s+ai)\b/.test(norm)) {
+    return true;
+  }
+  // Missing/unbundled item complaints ("pq vc n me mando td junto", "faltou", "ta faltando", "cade a", "nao veio", "veio faltando", "mando separado")
+  if (
+    /\b(?:pq|por\s*que|porque)\b(?:\s+[a-z0-9]+){0,4}\s+\b(?:n|nao|num)\b(?:\s+[a-z0-9]+){0,3}\s+\b(?:mando|mandou|envio|enviou|mostro|mostrou|responde|respondeu|coloco|colocou|incluiu|listou)\b/.test(norm) ||
+    /\b(?:mando|mandou|envio|enviou)\s+(?:(?:tudo|td)\s+junto|separado)\b/.test(norm) ||
+    /\b(?:faltou|ta\s+faltando|esta\s+faltando|ficou\s+faltando|veio\s+faltando|nao\s+veio|n\s+veio|num\s+veio)\b/.test(norm) ||
+    /\b(?:cade|kd)\s+(?:a|o|as|os)\b/.test(norm)
+  ) {
     return true;
   }
   // "tem como me ajudar?" / "tem como repetir?"
@@ -796,20 +1007,37 @@ function hasZeroFlag(str = '') {
     .replace(/\br\$\s*\d+(?:[.,]\d+)*/gi, ' ')
     .replace(/\b\d+[.,]\d+\b/g, ' ');
   const toks = cleaned.replace(/[^a-z0-9_\s]/g, ' ').split(/\s+/).filter(Boolean);
-  return (
+  if (
     toks.includes('zero') ||
     toks.includes('zeros') ||
     toks.includes('zro') ||
     toks.includes('diet') ||
     toks.includes('00') ||
     /\b(?:heineken|amstel|budweiser|brahma|skol|antarctica|stella|corona|bohemia|kaiser|ecobier|cerveja|coca|guarana|sprite|fanta|pepsi|lata|long|garrafa)\s+0\b|\b0\s+(?:lata|long|269|330|350|355|473|ml)\b/.test(cleaned) ||
-    /\bsem\s+(?:acucar|acucares|alcool)\b/.test(cleaned)
-  );
+    /\bsem\s+(?:acucar|acucares|alcool|alcol)\b/.test(cleaned) ||
+    /\bs\s*\/\s*(?:acucar(?:es)?|alco+l)\b/.test(cleaned)
+  ) {
+    return true;
+  }
+  if (toks.includes('sem')) {
+    const canonJoined = canonicalizeQueryTokens(cleaned).join(' ');
+    return /\bsem\s+(?:acucar|alcool)\b/.test(canonJoined);
+  }
+  return false;
 }
 
 function hasRetornavelFlag(str = '') {
   const norm = normalizeSearchText(str);
-  return /\b(retornavel|retornaveis|retonavel|retonaveis|retornav|retornave|retorn|casco|vasilhame|ks)\b/.test(norm);
+  if (/\b(retornavel|retornaveis|retonavel|retonaveis|retornav|retornave|retorn|casco|vasilhame)\b/.test(norm)) {
+    return true;
+  }
+  if (/\bks\b/.test(norm) && !hasDescartavelFlag(norm)) {
+    return true;
+  }
+  if (/[a-z]{7,}/.test(norm) && /\b[a-z]*r[a-z]*t[a-z]*v[a-z]*l\b|\bret[a-z]{4,}\b|\bter[a-z]{4,}\b/.test(norm)) {
+    return canonicalizeQueryTokens(norm).includes('retornavel');
+  }
+  return false;
 }
 
 function hasDescartavelFlag(str = '') {
@@ -845,12 +1073,12 @@ function hasVidroFlag(str = '') {
 
 function hasComGasFlag(str = '') {
   const pre = preNormalizeSizes(str);
-  return /\bcom\s+gas\b/.test(pre);
+  return /\b(?:com\s+ga[sz]|c\s*\/\s*g(?:a[sz])?|c\s+ga[sz])\b/.test(pre);
 }
 
 function hasSemGasFlag(str = '') {
   const pre = preNormalizeSizes(str);
-  return /\bsem\s+gas\b/.test(pre);
+  return /\b(?:sem\s+ga[sz]|s\s*\/\s*g(?:a[sz])?|s\s+ga[sz])\b/.test(pre);
 }
 
 function extractCleanItemName(raw = '', fallback = '') {
@@ -928,14 +1156,14 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   let matchedCategory = null;
   const hasRefrigeranteCat = tokenSet.has('refrigerante');
   const hasCervejaCat = tokenSet.has('cerveja') || tokenSet.has('chopp');
-  const hasAguaCat = tokenSet.has('agua') || tokenSet.has('mineral') || tokenSet.has('galao') || tokenSet.has('aquavita');
+  const hasAguaCat = tokenSet.has('agua') || tokenSet.has('mineral') || tokenSet.has('galao') || tokenSet.has('acqua') || tokenSet.has('aquavita') || tokenSet.has('aquatuba') || tokenSet.has('acquanova');
   const hasGasCat = (
     tokenSet.has('gas') || tokenSet.has('botijao') || tokenSet.has('liquigas') || tokenSet.has('ultragaz')
   ) && !isWaterGasModifier && !hasAguaCat;
 
   if (hasRefrigeranteCat) matchedCategory = 'Refrigerante';
   else if (hasCervejaCat) matchedCategory = 'Cerveja';
-  else if (hasAguaCat) matchedCategory = 'Água';
+  else if (hasAguaCat || isWaterGasModifier) matchedCategory = 'Água';
   else if (hasGasCat) matchedCategory = 'Gás';
 
   // Detect known brand signal (respecting Fanta Guaraná vs Guaraná Antarctica vs Antarctica beer)
@@ -1406,7 +1634,10 @@ function retrieveCatalogForQuery(products = [], {
   // Enrich classification dynamically for non-Top-Beer workspaces (never hijack meta/overview/greetings!)
   const skipDynamicCatalogMatch = ['greeting', 'store_info', 'payment_info', 'catalog_overview', 'meta_complaint'].includes(classification.intent) || classification.isCourtesyAck;
   if (!skipDynamicCatalogMatch && !classification.matchedCategory && activeProducts.length > 0 && !classification.isOutOfMenuCandidate) {
-    const dynCat = inferDynamicCategoryFromProducts(activeProducts, tokens);
+    const dynTokens = (classification.attributes?.wantsComGas || classification.attributes?.wantsSemGas)
+      ? tokens.filter(t => t !== 'gas')
+      : tokens;
+    const dynCat = inferDynamicCategoryFromProducts(activeProducts, dynTokens);
     if (dynCat) {
       classification.matchedCategory = dynCat;
       if (classification.intent === 'general') classification.intent = 'category_list';
@@ -1938,6 +2169,8 @@ function retrieveCatalogForQuery(products = [], {
   }
 
   // Size filter (strict when matches exist; inherit prior turn size if omitted on short follow-up like "Agua 10L" -> "quero 2 aquavita")
+  let inheritedSizes = [];
+  let otherAvailableSizes = [];
   if (attrs.sizes.length > 0) {
     const sizePool = pool.filter(p => {
       const pSizes = extractSizes(p?.name || '');
@@ -1956,12 +2189,27 @@ function retrieveCatalogForQuery(products = [], {
       const prevSizes = prevCls?.attributes?.sizes || [];
       const sameCategory = !prevCls?.matchedCategory || !classification.matchedCategory || prevCls.matchedCategory === classification.matchedCategory;
       if (prevSizes.length > 0 && sameCategory) {
+        const preSizePool = pool;
         const inheritedPool = pool.filter(p => {
           if (prevCls.matchedCategory && !productMatchesCategory(p, prevCls.matchedCategory)) return false;
           const pSizes = extractSizes(p?.name || '');
           return prevSizes.some(sz => pSizes.includes(sz));
         });
-        if (inheritedPool.length > 0) pool = inheritedPool;
+        if (inheritedPool.length > 0) {
+          pool = inheritedPool;
+          inheritedSizes = [...prevSizes];
+          const seenOther = new Map();
+          for (const p of preSizePool) {
+            for (const sz of extractSizes(p?.name || '')) {
+              if (!prevSizes.includes(sz) && !seenOther.has(sz)) {
+                seenOther.set(sz, extractSortableSizeMl(sz));
+              }
+            }
+          }
+          otherAvailableSizes = Array.from(seenOther.entries())
+            .sort((a, b) => a[1] - b[1])
+            .map(([sz]) => sz);
+        }
       }
     }
   }
@@ -2048,6 +2296,8 @@ function retrieveCatalogForQuery(products = [], {
     categorySummary,
     exactBrandMismatch: false,
     isOutOfMenu: false,
+    inheritedSizes,
+    otherAvailableSizes,
     formattedSummaryText
   };
 }
@@ -2089,8 +2339,16 @@ function findCoherentReplyLineIndex(product, replyText = '') {
   const pColors = pToks.filter(t => VARIANT_COLOR_TOKENS.has(t));
   const pDistinct = getDistinctiveQueryTokens(pToks);
 
+  const pIsComGas = hasComGasFlag(product.name);
+  const pIsSemGas = hasSemGasFlag(product.name);
+  const pIsSubzero = pSet.has('subzero');
+  const pIsMalzbier = pSet.has('malzbier');
+  const pIsUltimate = pSet.has('ultimate');
+  const pIsUltra = pSet.has('ultra');
+
   const lines = fullReply.split(/\r?\n/);
   let cursor = 0;
+  let firstFuzzyStart = -1;
 
   for (const line of lines) {
     const lineStart = cursor;
@@ -2114,6 +2372,8 @@ function findCoherentReplyLineIndex(product, replyText = '') {
     const lIsBarril = hasBarrilFlag(line);
     const lIsLatao = hasLataoFlag(line);
     const lIsLata = hasLataOnlyFlag(line);
+    const lIsComGas = hasComGasFlag(line);
+    const lIsSemGas = hasSemGasFlag(line);
     const lFlavors = lToks.filter(t => FLAVOR_TOKENS.has(t));
     const lColors = lToks.filter(t => VARIANT_COLOR_TOKENS.has(t));
 
@@ -2124,6 +2384,14 @@ function findCoherentReplyLineIndex(product, replyText = '') {
     if (lIsLatao && !pIsLatao) continue;
     if (pIsLatao && lIsLata && !lIsLatao) continue;
     if (pIsLata && !pIsLatao && lIsLatao) continue;
+    if (pIsComGas && lIsSemGas) continue;
+    if (pIsSemGas && lIsComGas) continue;
+    if (pIsComGas !== lIsComGas && (pIsComGas || lIsComGas)) continue;
+    if (pIsSemGas !== lIsSemGas && (pIsSemGas || lIsSemGas)) continue;
+    if (pIsSubzero !== lSet.has('subzero')) continue;
+    if (pIsMalzbier !== lSet.has('malzbier')) continue;
+    if (pIsUltimate !== lSet.has('ultimate')) continue;
+    if (pIsUltra !== lSet.has('ultra')) continue;
 
     // STRICT size parity when product has a size
     if (pSizes.length > 0) {
@@ -2143,13 +2411,13 @@ function findCoherentReplyLineIndex(product, replyText = '') {
     if (pColors.length > 0 && !pColors.every(c => lSet.has(c))) continue;
     if (lColors.length > 0 && !lColors.every(c => pSet.has(c))) continue;
 
-    // Exact normalized name containment (now safe because Zero/Ret/Size/Flavor/Color are verified!)
+    // Exact normalized name containment ALWAYS wins over earlier fuzzy token matches!
     if (pNameNorm.length >= 3 && lNorm.includes(pNameNorm)) {
       return lineStart;
     }
 
     // Distinctive tokens match (handles slight abbreviations like "Coca 350ml lata" -> "COCA COLA 350ML LATA")
-    if (pDistinct.length > 0) {
+    if (firstFuzzyStart < 0 && pDistinct.length > 0) {
       const matchedCount = pDistinct.filter(dt => lSet.has(dt)).length;
       // Must match primary brand token (first distinctive token) AND majority of distinctive tokens
       const firstHit = lSet.has(pDistinct[0]);
@@ -2159,13 +2427,13 @@ function findCoherentReplyLineIndex(product, replyText = '') {
           b.test(lToks, lToks.join(' ')) && !b.test(pToks, pToks.join(' '))
         );
         if (!hasOtherBrand) {
-          return lineStart;
+          firstFuzzyStart = lineStart;
         }
       }
     }
   }
 
-  return -1;
+  return firstFuzzyStart;
 }
 
 function getAllMatchedBrands(tokens = [], joined = '') {
@@ -2243,36 +2511,36 @@ function detectDisplayBrand(product) {
   if (/\beco\s*bier\b/.test(norm)) return 'Ecobier';
   if (/\bkaiser\b/.test(norm)) return 'Kaiser';
   if (/\b(antarct|antart|anatart|antárt)/.test(norm)) return 'Antarctica';
-  if (/\bacqua\s*vita\b|\baquavita\b/.test(norm)) return 'Acqua Vita';
-  if (/\bacqua\s*tuba\b|\baquatuba\b/.test(norm)) return 'Aquátuba';
-  if (/\bacqua\s*nova\b/.test(norm)) return 'Acqua Nova';
-  if (/\bcrystal\b/.test(norm)) return 'Crystal';
+  if (/\b(?:acqua|aqua|acua|agua)\s*vita\b|\baquavita\b/.test(norm)) return 'Acqua Vita';
+  if (/\b(?:acqua|aqua|acua|agua)\s*tuba\b|\baquatuba\b/.test(norm)) return 'Aquátuba';
+  if (/\b(?:acqua|aqua|acua|agua)\s*nova\b|\bacquanova\b|\baquanova\b/.test(norm)) return 'Acqua Nova';
+  if (/\b(?:crystal|cristal)\b/.test(norm)) return 'Crystal';
   if (/\bibira\b/.test(norm)) return 'Ibirá';
   if (/\blevity\b/.test(norm)) return 'Levity';
-  if (/\blevissima\b/.test(norm)) return 'Levíssima';
+  if (/\blevissima\b|\blevisma\b|\blevisima\b/.test(norm)) return 'Levíssima';
   if (/\bminalba\b/.test(norm)) return 'Minalba';
   if (/\bminalice\b/.test(norm)) return 'Minalice';
   if (/\bpetra\b/.test(norm)) return 'Petra';
   if (/\bpetropolitana\b/.test(norm)) return 'Petropolitana';
-  if (/\bvanagua\b/.test(norm)) return 'Vanágua';
+  if (/\bvan\s*agua\b/.test(norm)) return 'Vanágua';
   if (/\baragua\b/.test(norm)) return 'Araguá';
-  if (/\bindaia\b/.test(norm)) return 'Indaiá';
+  if (/\bindai(?:a)?\b/.test(norm)) return 'Indaiá';
   if (/\bpompeia\b/.test(norm)) return 'Pompéia';
   if (/\bschin\b/.test(norm)) return 'Schin';
   if (/\btalisma\b/.test(norm)) return 'Talismã';
   if (/\byanni\b/.test(norm)) return 'Yanni';
   if (/\bacquissima\b/.test(norm)) return 'Acquíssima';
-  if (/\bbonafont\b/.test(norm)) return 'Bonafont';
+  if (/\bbonafont\b|\bbonafon\b/.test(norm)) return 'Bonafont';
   if (/\bbrazilian\s+best\b/.test(norm)) return 'Brazilian Best';
-  if (/\bsanta\s+ines\b/.test(norm)) return 'Santa Inês';
+  if (/\b(?:santa|sta)\s+in[ei][sz]\b/.test(norm)) return 'Santa Inês';
   if (/\bsaboraki\b/.test(norm)) return 'Saboraki';
   if (/\bama\b/.test(norm)) return 'Ama';
   if (/\b(bem\s+leve|mais\s+lev|natural\s+leve)\b/.test(norm)) return 'Leve';
   if (/\bsoft\b/.test(norm)) return 'Soft';
-  if (/\bliquig/.test(norm)) return 'Liquigás';
-  if (/\bultrag/.test(norm)) return 'Ultragaz';
-  if (/\bcopag/.test(norm)) return 'Copagas';
-  if (/\bconsig/.test(norm)) return 'Consigaz';
+  if (/\bliquig|\bliqui\s+ga[sz]\b/.test(norm)) return 'Liquigás';
+  if (/\bultrag|\bultra\s+ga[sz]\b/.test(norm)) return 'Ultragaz';
+  if (/\bcopag|\bcopa\s+ga[sz]\b/.test(norm)) return 'Copagas';
+  if (/\bconsig|\bconsi\s+ga[sz]\b/.test(norm)) return 'Consigaz';
   const first = raw.trim().split(/\s+/)[0] || 'Outros';
   return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
 }
@@ -2513,13 +2781,43 @@ function validateMatchedProductsForReply({
   const effectiveQueryIntent = queryIntent || classification.intent;
   const effectiveExplicitPhoto = Boolean(isExplicitPhotoRequest || classification.isExplicitPhotoRequest);
 
-  // Broad category/brand lists: return ordered grouped showcase with photos (up to 10 max)
+  // Broad category/brand lists: return ordered grouped showcase with photos (up to 10 max),
+  // strictly matching replyText appearance order whenever replyText names them!
   if (['category_list', 'brand_list'].includes(effectiveQueryIntent)) {
     const listCap = Math.max(1, Math.min(10, Number.isFinite(Number(maxImages)) && Number(maxImages) > 3 ? Number(maxImages) : 9));
     const pool = Array.isArray(candidates) && candidates.length > 0
       ? candidates.filter(p => p && p.active !== false)
       : [];
-    return selectOrderedShowcaseProducts(pool, { queryIntent: effectiveQueryIntent, maxTotal: listCap }).map(toProductCard);
+    const showcase = selectOrderedShowcaseProducts(pool, { queryIntent: effectiveQueryIntent, maxTotal: listCap });
+    const rawReply = String(replyText || '');
+    if (rawReply.trim()) {
+      const replyLines = rawReply.split(/\r?\n/);
+      const findFallbackLineStart = (product) => {
+        const pNorm = normalizeSearchText(product?.name || '');
+        if (pNorm.length < 3) return -1;
+        let cursor = 0;
+        for (const line of replyLines) {
+          const lineStart = cursor;
+          cursor += line.length + 1;
+          if (normalizeSearchText(line).includes(pNorm)) return lineStart;
+        }
+        return -1;
+      };
+      const indexed = showcase.map((p, origIdx) => {
+        let pos = findCoherentReplyLineIndex(p, rawReply);
+        if (pos < 0) pos = findFallbackLineStart(p);
+        return { p, origIdx, pos };
+      });
+      indexed.sort((a, b) => {
+        const aFound = a.pos >= 0;
+        const bFound = b.pos >= 0;
+        if (aFound !== bFound) return aFound ? -1 : 1;
+        if (aFound && a.pos !== b.pos) return a.pos - b.pos;
+        return a.origIdx - b.origIdx;
+      });
+      return indexed.map(x => toProductCard(x.p));
+    }
+    return showcase.map(toProductCard);
   }
 
   if (classification.isOutOfMenuCandidate) {
@@ -2534,7 +2832,18 @@ function validateMatchedProductsForReply({
     if (!hasRealProduct) return [];
   }
 
-  const cap = Math.max(0, Math.min(3, Number.isFinite(Number(maxImages)) ? Number(maxImages) : 3));
+  const isCategoryMultiVariant = !classification.matchedBrand && Boolean(classification.matchedCategory) && (
+    (classification.attributes?.sizes || []).length > 0 ||
+    classification.attributes?.wantsComGas ||
+    classification.attributes?.wantsSemGas ||
+    classification.attributes?.wantsZero ||
+    classification.attributes?.wantsLata ||
+    classification.attributes?.wantsLatao ||
+    classification.attributes?.wantsVidro ||
+    classification.attributes?.wantsPet
+  );
+  const maxAllowed = isCategoryMultiVariant ? 10 : 3;
+  const cap = Math.max(0, Math.min(maxAllowed, Number.isFinite(Number(maxImages)) ? Number(maxImages) : 3));
   if (cap === 0) return [];
 
   const activeById = new Map();
@@ -2616,12 +2925,128 @@ function validateMatchedProductsForReply({
   return verified.slice(0, cap).map(v => toProductCard(v.prod));
 }
 
-function formatProductCardCaption(product) {
+function hasNoEmojiRule(dontRules = '') {
+  const norm = normalizeSearchText(dontRules);
+  if (!norm) return false;
+  return /\b(?:sem|nao|n|proibido|evite|evitar|nunca)\b(?:\s+[a-z0-9]+){0,3}\s+\b(?:emoj(?:is|i|s)?|emoticons?|figurinhas?)\b/.test(norm);
+}
+
+function stripEmojisText(str = '') {
+  return String(str || '')
+    .replace(/\p{Extended_Pictographic}\uFE0F?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*/gu, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+(\n|$)/g, '$1')
+    .replace(/(\n|^)[ \t]+/g, '$1')
+    .trim();
+}
+
+function formatSizeLabel(sz = '') {
+  const s = String(sz || '').trim().toLowerCase();
+  const m = s.match(/^(\d+(?:\.\d+)?)(ml|l|kg|g)$/);
+  if (!m) return s;
+  const num = m[1].replace('.', ',');
+  const unit = m[2] === 'l' ? 'L' : m[2];
+  return `${num}${unit}`;
+}
+
+function formatOtherSizesNote(otherSizes = []) {
+  const labels = (Array.isArray(otherSizes) ? otherSizes : [])
+    .map(formatSizeLabel)
+    .filter(Boolean);
+  if (labels.length === 0) return '';
+  if (labels.length === 1) return `Também temos em outro tamanho: ${labels[0]}.`;
+  return `Também temos em outros tamanhos: ${labels.slice(0, -1).join(', ')} e ${labels[labels.length - 1]}.`;
+}
+
+function formatMoneyPtBr(num) {
+  return `R$ ${Number(num || 0).toFixed(2).replace('.', ',')}`;
+}
+
+function buildCategoryFilterLabel(classification = {}, incomingText = '') {
+  const parts = [];
+  if (classification.matchedCategory) parts.push(classification.matchedCategory);
+  const attrs = classification.attributes || {};
+  if (Array.isArray(attrs.sizes) && attrs.sizes.length > 0) {
+    parts.push(attrs.sizes.map(formatSizeLabel).join('/'));
+  }
+  const normIn = normalizeSearchText(incomingText);
+  if (/\blong\s+neck\b/.test(normIn)) parts.push('long neck');
+  else if (attrs.wantsLatao) parts.push('latão');
+  else if (attrs.wantsLata) parts.push('lata');
+  if (attrs.wantsComGas) parts.push('com gás');
+  if (attrs.wantsSemGas) parts.push('sem gás');
+  if (attrs.wantsZero) parts.push('zero');
+  if (attrs.wantsRetornavel) parts.push('retornável');
+  if (attrs.wantsDescartavel) parts.push('descartável');
+  if (attrs.wantsBarril) parts.push('barril');
+  return parts.join(' ').trim() || 'produtos';
+}
+
+function formatOrderCategorySummary(dedupedCandidates = [], { category = '', requestedQty = '' } = {}) {
+  const bucketDefs = category === 'Água'
+    ? [
+        { key: '20l', label: '20L', match: (ml) => ml === 20000 },
+        { key: '10l', label: '10L', match: (ml) => ml === 10000 },
+        { key: '5-7l', label: '5L a 7L', match: (ml) => ml >= 5000 && ml <= 7000 },
+        { key: '1.5-2l', label: '1,5L a 2L', match: (ml) => ml >= 1500 && ml <= 2000 },
+        { key: 'small', label: '310ml a 510ml', match: (ml) => ml > 0 && ml < 1000 },
+        { key: 'other', label: 'Outros', match: () => true }
+      ]
+    : [
+        { key: '1l+', label: '1L ou mais', match: (ml) => ml >= 1000 && ml < 999999 },
+        { key: '600ml', label: '600ml', match: (ml) => ml >= 560 && ml <= 650 },
+        { key: '473-550ml', label: '473ml a 550ml', match: (ml) => ml >= 470 && ml <= 555 },
+        { key: '200-355ml', label: '200ml a 355ml', match: (ml) => ml > 0 && ml < 470 },
+        { key: 'other', label: 'Outros', match: () => true }
+      ];
+
+  const buckets = new Map();
+  for (const p of dedupedCandidates) {
+    const ml = extractSortableSizeMl(p?.name || '');
+    const def = bucketDefs.find(b => b.match(ml)) || bucketDefs[bucketDefs.length - 1];
+    if (!buckets.has(def.key)) buckets.set(def.key, { label: def.label, items: [] });
+    buckets.get(def.key).items.push(p);
+  }
+
+  const lines = [];
+  for (const def of bucketDefs) {
+    const bucket = buckets.get(def.key);
+    if (!bucket || bucket.items.length === 0) continue;
+    const prices = bucket.items.map(p => parseMoneyVal(p.price)).filter(n => n > 0).sort((a, b) => a - b);
+    const priceDesc = prices.length === 0
+      ? 'sob consulta'
+      : (prices.length === 1 || prices[0] === prices[prices.length - 1]
+          ? formatMoneyPtBr(prices[0])
+          : (bucket.items.length > 6
+              ? `a partir de ${formatMoneyPtBr(prices[0])}`
+              : `de ${formatMoneyPtBr(prices[0])} a ${formatMoneyPtBr(prices[prices.length - 1])}`));
+    const brands = [];
+    for (const p of bucket.items) {
+      const b = detectDisplayBrand(p);
+      if (b && !brands.includes(b)) brands.push(b);
+    }
+    const brandText = brands.length === 0
+      ? ''
+      : (brands.length <= 5 ? `: ${brands.join(', ')}` : `: ${brands.slice(0, 4).join(', ')} e outras`);
+    const countLabel = `${bucket.items.length} ${bucket.items.length === 1 ? 'opção' : 'opções'}`;
+    lines.push(`• *${bucket.label}* (${countLabel}, ${priceDesc})${brandText}`);
+  }
+
+  const extraTip = category === 'Água' ? ' (e se prefere com ou sem gás)' : '';
+  const qtySuffix = requestedQty ? ` para eu separar as ${requestedQty} unidades` : '';
+  return {
+    lines,
+    closing: `Qual tamanho e marca você prefere${extraTip}${qtySuffix}?`
+  };
+}
+
+function formatProductCardCaption(product, { noEmoji = false } = {}) {
   if (!product) return '';
   const availLabel = product.availability === 'esgotado'
     ? 'Esgotado no momento'
     : (product.availability === 'ultimas_unidades' ? 'Últimas unidades' : 'Disponível');
-  const lines = [`📦 *${product.name}*`];
+  const titlePrefix = noEmoji ? '' : '📦 ';
+  const lines = [`${titlePrefix}*${product.name}*`];
   lines.push(`• *Preço:* ${product.price ? `R$ ${product.price}` : 'Sob consulta'}`);
   if (product.pixPrice) lines.push(`• *No Pix:* R$ ${product.pixPrice}`);
   if (product.description && !isInternalCodeOnlyDesc(product.description)) {
@@ -2668,7 +3093,8 @@ function buildDeterministicCatalogReply({
   customerName = 'Cliente',
   business = {},
   whatsapp = {},
-  incomingText = ''
+  incomingText = '',
+  noEmoji = null
 } = {}) {
   const activeProducts = (Array.isArray(products) ? products : []).filter(p => p && p.active !== false);
   const effRetrieval = retrieval || retrieveCatalogForQuery(activeProducts, { incomingText });
@@ -2677,6 +3103,9 @@ function buildDeterministicCatalogReply({
   const hi = cleanGreetingPrefix(customerName);
   const bizName = String(business?.name || 'nossa loja').trim();
   const assistantName = String(business?.assistantName || '').trim();
+  const effectiveNoEmoji = noEmoji === null ? hasNoEmojiRule(business?.dontRules || '') : Boolean(noEmoji);
+  const finalize = (res) => (effectiveNoEmoji && res?.reply ? { ...res, reply: stripEmojisText(res.reply) } : res);
+  const otherSizesNote = formatOtherSizesNote(effRetrieval.otherAvailableSizes);
 
   // 1. Out-of-menu -> deterministic stock_check (NEVER hours/address, NEVER "não temos", NEVER bogus meta labels!)
   if (effRetrieval.isOutOfMenu) {
@@ -2687,7 +3116,7 @@ function buildDeterministicCatalogReply({
     ).trim();
     if (!rawCandidate || isSuspiciousStockItemLabel(rawCandidate)) {
       const catBullets = formatCategoryBullets(activeProducts);
-      return {
+      return finalize({
         intentType: 'lead',
         queryIntent: 'catalog_overview',
         reply: `${hi} Tenho acesso ao catálogo completo da *${bizName}*${activeProducts.length ? ` (*${activeProducts.length} produtos ativos*)` : ''}! 😊${catBullets ? `\n\n${catBullets}\n\nQual categoria ou marca você quer ver?` : ' Qual produto você procura?'}`,
@@ -2695,10 +3124,10 @@ function buildDeterministicCatalogReply({
         leadSummary: 'Solicitou catálogo / esclarecimento',
         matchedProducts: [],
         pendingStockCheck: null
-      };
+      });
     }
     const itemName = rawCandidate;
-    return {
+    return finalize({
       intentType: 'stock_check',
       queryIntent: classification.intent,
       reply: `${hi} Vou verificar aqui rapidinho se temos *${itemName}* disponível e já te retorno! 😊`,
@@ -2710,14 +3139,14 @@ function buildDeterministicCatalogReply({
         qty: 1,
         notes: ''
       }
-    };
+    });
   }
 
   // 1b. Catalog overview ("o que vc tem?", "quais produtos?", "cardápio", "menu", "catálogo")
   if (classification.intent === 'catalog_overview') {
     const catBullets = formatCategoryBullets(activeProducts);
     if (!catBullets) {
-      return {
+      return finalize({
         intentType: 'lead',
         queryIntent: 'catalog_overview',
         reply: `${hi} Me diz qual produto ou serviço você está procurando que eu te ajudo rapidinho! 😊`,
@@ -2725,9 +3154,9 @@ function buildDeterministicCatalogReply({
         leadSummary: 'Consultou catálogo geral',
         matchedProducts: [],
         pendingStockCheck: null
-      };
+      });
     }
-    return {
+    return finalize({
       intentType: 'lead',
       queryIntent: 'catalog_overview',
       reply: `${hi} Temos *${activeProducts.length} produtos ativos* no catálogo da *${bizName}*: 😊\n\n${catBullets}\n\nQual categoria ou marca você quer ver? (Ex: _"todas as cocas"_, _"cervejas"_, _"águas"_ ou _"gás"_)`,
@@ -2735,7 +3164,7 @@ function buildDeterministicCatalogReply({
       leadSummary: 'Consultou catálogo geral',
       matchedProducts: [],
       pendingStockCheck: null
-    };
+    });
   }
 
   // 1c. Meta complaint / access doubt ("vc n tem acesso a todos os produtos", "te fiz uma pergunta")
@@ -2744,7 +3173,7 @@ function buildDeterministicCatalogReply({
     const isAccessAsk = /\b(acesso|todos\s+os\s+produtos|todo\s+o\s+catalogo|nao\s+tem\s+acesso|n\s+tem\s+acesso|sem\s+acesso|produtos)\b/.test(normIn);
     const catBullets = formatCategoryBullets(activeProducts);
     if (isAccessAsk && activeProducts.length > 0) {
-      return {
+      return finalize({
         intentType: 'lead',
         queryIntent: 'meta_complaint',
         reply: `${hi} Tenho acesso sim aos *${activeProducts.length} produtos ativos* da *${bizName}*! 😊\n\n${catBullets}\n\nMe diz qual categoria ou marca você quer ver que eu já te envio tudo organizado em ordem com foto, preço e descrição!`,
@@ -2752,9 +3181,9 @@ function buildDeterministicCatalogReply({
         leadSummary: 'Esclareceu acesso ao catálogo',
         matchedProducts: [],
         pendingStockCheck: null
-      };
+      });
     }
-    return {
+    return finalize({
       intentType: 'lead',
       queryIntent: 'meta_complaint',
       reply: `${hi} Desculpa pela confusão! 😊 Estou aqui para te ajudar.${catBullets ? `\n\nTenho acesso a *${activeProducts.length} produtos ativos*:\n${catBullets}\n\n` : ' '}Qual produto, marca ou categoria você estava procurando?`,
@@ -2762,7 +3191,7 @@ function buildDeterministicCatalogReply({
       leadSummary: 'Reclamação / esclarecimento',
       matchedProducts: [],
       pendingStockCheck: null
-    };
+    });
   }
 
   // 2. Store info (ONLY here may hours / address / phones appear!)
@@ -2784,7 +3213,7 @@ function buildDeterministicCatalogReply({
       lines.push(`• *${lbl || 'Telefone'}:* ${num}`);
     }
     lines.push('', 'Como posso te ajudar? 😊');
-    return {
+    return finalize({
       intentType: 'store_info',
       queryIntent: 'store_info',
       reply: lines.join('\n'),
@@ -2792,12 +3221,12 @@ function buildDeterministicCatalogReply({
       leadSummary: 'Consultou horário/endereço/telefone',
       matchedProducts: [],
       pendingStockCheck: null
-    };
+    });
   }
 
   // 3. Payment info
   if (classification.intent === 'payment_info') {
-    return {
+    return finalize({
       intentType: 'payment_info',
       queryIntent: 'payment_info',
       reply: `${hi} Aceitamos as seguintes formas de pagamento:\n\n• *Pix*\n• *Dinheiro*\n• *Cartão*\n• *Convênio (marcar na conta)*\n\nQual você prefere usar no seu pedido? 😊`,
@@ -2805,7 +3234,7 @@ function buildDeterministicCatalogReply({
       leadSummary: 'Consultou formas de pagamento',
       matchedProducts: [],
       pendingStockCheck: null
-    };
+    });
   }
 
   // 4. Greeting (short, friendly, NO hours/address, NO catalog dump, NO photos!)
@@ -2813,7 +3242,7 @@ function buildDeterministicCatalogReply({
     const intro = assistantName
       ? `Sou ${assistantName}, da *${bizName}*.`
       : `Seja bem-vindo(a) à *${bizName}*!`;
-    return {
+    return finalize({
       intentType: 'greeting',
       queryIntent: 'greeting',
       reply: `${hi} Tudo bem? 😊 ${intro} Como posso te ajudar hoje?`,
@@ -2821,7 +3250,7 @@ function buildDeterministicCatalogReply({
       leadSummary: 'Saudação inicial',
       matchedProducts: [],
       pendingStockCheck: null
-    };
+    });
   }
 
   // 5. Category / Brand list (ALWAYS grouped by brand, sorted by size, WITH image+caption cards in exact order!)
@@ -2842,40 +3271,53 @@ function buildDeterministicCatalogReply({
       grouped.get(brand).push(p);
     }
 
-    const lines = [`${hi} Seguem nossas opções de *${label}*, organizadas por marca:`];
+    const printedOrder = [];
+    const header = showcase.length === 1
+      ? `${hi} Segue nossa opção de *${label}*:`
+      : `${hi} Seguem nossas opções de *${label}*, organizadas por marca:`;
+    const lines = [header];
     for (const [brand, items] of grouped.entries()) {
       lines.push('', `*${brand}*`);
       for (const p of items) {
         lines.push(formatCompactListItem(p));
+        printedOrder.push(p);
       }
     }
-    const remaining = dedupedCandidates.length - showcase.length;
+    const remaining = dedupedCandidates.length - printedOrder.length;
     if (remaining > 0) {
       lines.push('', `_...e mais ${remaining} opção(ões) disponível(is) dessas marcas!_`);
     }
-    const hasAnyPhoto = showcase.some(p => Boolean(p && p.imageUrl));
-    lines.push(
-      '',
-      hasAnyPhoto
-        ? 'Vou mandar a foto de cada item em ordem logo abaixo! Qual você quer? 😊'
-        : 'Qual você quer? 😊'
-    );
+    if (otherSizesNote) {
+      lines.push('', otherSizesNote);
+    }
+    const hasAnyPhoto = printedOrder.some(p => Boolean(p && p.imageUrl));
+    const closingLine = printedOrder.length === 1
+      ? (hasAnyPhoto
+          ? `Vou mandar a foto logo abaixo! ${otherSizesNote ? 'Quer pedir esse ou ver outro tamanho?' : 'Quer pedir esse item?'} 😊`
+          : (otherSizesNote ? 'Quer pedir esse ou ver outro tamanho? 😊' : 'Quer pedir esse item? 😊'))
+      : (hasAnyPhoto
+          ? 'Vou mandar a foto de cada item em ordem logo abaixo! Qual dessas opções você prefere? 😊'
+          : 'Qual dessas opções você prefere? 😊');
+    lines.push('', closingLine);
     const reply = lines.join('\n');
 
-    return {
+    return finalize({
       intentType: 'lead',
       queryIntent: classification.intent,
       reply,
       leadStatus: 'morno',
       leadSummary: `Consultou opções de ${label}`.slice(0, 80),
-      matchedProducts: showcase.map(toProductCard),
+      matchedProducts: printedOrder.map(toProductCard),
       pendingStockCheck: null
-    };
+    });
   }
 
-  // 6. Exact product (1–3 detailed cards, validated photos) or resolved follow-up price list (compact, no duplicate photos)
+  // 6. Exact product, category+size/variant list, broad order_candidate, or resolved follow-up price list
   if (candidates.length > 0) {
     const dedupedCandidates = deduplicateIdenticalSkus(candidates);
+    const attrs = classification.attributes || {};
+
+    // 6a. Follow-up price list (e.g. B2: "CERVEJAS" -> "QUE PREÇO")
     if (effRetrieval.isFollowUpResolved && dedupedCandidates.length > 3) {
       const shown = dedupedCandidates.slice(0, 10);
       const reply = [
@@ -2883,9 +3325,9 @@ function buildDeterministicCatalogReply({
         '',
         ...shown.map(formatCompactListItem),
         '',
-        'Qual você gostaria de pedir? 😊'
+        'Qual dessas opções você gostaria de pedir? 😊'
       ].join('\n');
-      return {
+      return finalize({
         intentType: 'lead',
         queryIntent: 'product_exact',
         reply,
@@ -2893,19 +3335,126 @@ function buildDeterministicCatalogReply({
         leadSummary: `Preços: ${shown[0].name}`.slice(0, 80),
         matchedProducts: [],
         pendingStockCheck: null
-      };
+      });
     }
 
+    const hasFilterModifier = Boolean(
+      (attrs.sizes && attrs.sizes.length > 0) ||
+      attrs.wantsComGas ||
+      attrs.wantsSemGas ||
+      attrs.wantsZero ||
+      attrs.wantsLata ||
+      attrs.wantsLatao ||
+      attrs.wantsVidro ||
+      attrs.wantsPet ||
+      attrs.wantsRetornavel ||
+      attrs.wantsDescartavel ||
+      attrs.wantsBarril
+    );
+
+    // 6b. Category + size/variant query (e.g. "Aguas 20l", "aguas 10l", "refrigerantes 2l", "cervejas lata"):
+    // list ALL deduplicated options (up to 10) sorted by ascending price so no SKU (Aquavita 20L / Levity 20lt) is dropped!
+    if (!classification.matchedBrand && classification.matchedCategory && hasFilterModifier && dedupedCandidates.length > 3) {
+      const sortedByPrice = [...dedupedCandidates].sort((a, b) => {
+        const pa = parseMoneyVal(a?.price) || Number.POSITIVE_INFINITY;
+        const pb = parseMoneyVal(b?.price) || Number.POSITIVE_INFINITY;
+        if (pa !== pb) return pa - pb;
+        return String(a?.name || '').localeCompare(String(b?.name || ''), 'pt-BR');
+      });
+      const shown = sortedByPrice.slice(0, 10);
+      const label = buildCategoryFilterLabel(classification, incomingText);
+      const lines = [
+        `${hi} Seguem nossas opções de *${label}* (ordenadas por preço):`,
+        '',
+        ...shown.map(formatCompactListItem)
+      ];
+      const remaining = sortedByPrice.length - shown.length;
+      if (remaining > 0) {
+        lines.push('', `_...e mais ${remaining} opção(ões) disponível(is)!_`);
+      }
+      const hasAnyPhoto = shown.some(p => Boolean(p && p.imageUrl));
+      lines.push(
+        '',
+        hasAnyPhoto
+          ? 'Vou mandar a foto de cada item em ordem logo abaixo! Qual dessas opções você prefere? 😊'
+          : 'Qual dessas opções você prefere? 😊'
+      );
+      const reply = lines.join('\n');
+      const matchedProducts = effRetrieval.isFollowUpResolved
+        ? []
+        : validateMatchedProductsForReply({
+            products: activeProducts,
+            candidates,
+            aiMatchedIds: shown.map(p => p.id),
+            incomingText,
+            replyText: reply,
+            intentType: 'lead',
+            queryIntent: 'product_exact',
+            isExplicitPhotoRequest: classification.isExplicitPhotoRequest,
+            maxImages: 10
+          });
+
+      return finalize({
+        intentType: 'lead',
+        queryIntent: classification.intent,
+        reply,
+        leadStatus: 'morno',
+        leadSummary: `Consultou opções de ${label}`.slice(0, 80),
+        matchedProducts,
+        pendingStockCheck: null
+      });
+    }
+
+    // 6c. Broad order_candidate with NO brand and NO size/variant (e.g. "Me envie 2 águas"):
+    // present organized size tiers & price ranges instead of 3 arbitrary SKUs!
+    if (classification.intent === 'order_candidate' && !classification.matchedBrand && classification.matchedCategory && !hasFilterModifier && dedupedCandidates.length > 3) {
+      const normIn = normalizeSearchText(incomingText);
+      const qtyMatch = normIn.match(/\b([1-9]\d*)\s*(?:x\s*)?(?:agua|aguas|cerveja|cervejas|refri|refrigerante|refrigerantes|gas|galao|galoes)\b/);
+      const fullCategoryDeduped = deduplicateIdenticalSkus(
+        activeProducts.filter(p => productMatchesCategory(p, classification.matchedCategory))
+      );
+      const summary = formatOrderCategorySummary(
+        fullCategoryDeduped.length > 0 ? fullCategoryDeduped : dedupedCandidates,
+        {
+          category: classification.matchedCategory,
+          requestedQty: qtyMatch ? qtyMatch[1] : ''
+        }
+      );
+      const reply = [
+        `${hi} Temos várias opções de *${classification.matchedCategory}*, organizadas por tamanho:`,
+        '',
+        ...summary.lines,
+        '',
+        `${summary.closing} 😊`
+      ].join('\n');
+      return finalize({
+        intentType: 'lead',
+        queryIntent: classification.intent,
+        reply,
+        leadStatus: 'quente',
+        leadSummary: `Escolhendo ${classification.matchedCategory}`.slice(0, 80),
+        matchedProducts: [],
+        pendingStockCheck: null
+      });
+    }
+
+    // 6d. Specific 1–3 detailed cards
     const topCards = dedupedCandidates.slice(0, 3);
+    const hasSinglePhoto = topCards.length === 1 && Boolean(topCards[0]?.imageUrl);
     const lines = [
       `${hi} ${topCards.length === 1 ? 'Aqui está o item encontrado:' : 'Aqui estão as opções encontradas:'}`,
       '',
-      topCards.map(formatProductCardCaption).join('\n\n'),
-      '',
-      classification.intent === 'order_candidate'
-        ? 'Me confirma a quantidade, o endereço e a forma de pagamento (*Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*) para eu registrar o seu pedido? 😊'
-        : 'Posso separar o seu pedido? 😊'
+      topCards.map(p => formatProductCardCaption(p, { noEmoji: effectiveNoEmoji })).join('\n\n')
     ];
+    if (otherSizesNote) {
+      lines.push('', otherSizesNote);
+    }
+    const closing = classification.intent === 'order_candidate'
+      ? 'Me confirma a quantidade, o endereço e a forma de pagamento (*Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*) para eu registrar o seu pedido? 😊'
+      : (hasSinglePhoto
+          ? 'Vou mandar a foto logo abaixo! Posso separar o seu pedido? 😊'
+          : 'Posso separar o seu pedido? 😊');
+    lines.push('', closing);
     const reply = lines.join('\n');
     const matchedProducts = effRetrieval.isFollowUpResolved
       ? []
@@ -2921,7 +3470,7 @@ function buildDeterministicCatalogReply({
           maxImages: 3
         });
 
-    return {
+    return finalize({
       intentType: 'lead',
       queryIntent: classification.intent,
       reply,
@@ -2929,14 +3478,14 @@ function buildDeterministicCatalogReply({
       leadSummary: topCards[0].name.slice(0, 80),
       matchedProducts,
       pendingStockCheck: null
-    };
+    });
   }
 
   // 7. Unanswered delivery/freight/policy question fallback (never reply "qual produto?" when Groq is rate-limited!)
   const normAsk = normalizeSearchText(incomingText);
   if (/\b(frete|taxa\s+de\s+entrega|valor\s+da\s+entrega|quanto\s+(?:fica|custa)\s+(?:a\s+entrega|o\s+frete|entregar)|entrega\s+(?:no|na|em|pro|pra)\s+|feriado|desconto\s+(?:de\s+)?atacado|prazo\s+de\s+entrega|encomenda\s+(?:de|para)\s+evento)\b/.test(normAsk)) {
     const shortQ = String(incomingText || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-    return {
+    return finalize({
       intentType: 'ask_owner',
       queryIntent: 'general',
       reply: `${hi} Vou confirmar essa informação rapidinho com o responsável e já te retorno! 😊`,
@@ -2949,14 +3498,14 @@ function buildDeterministicCatalogReply({
         qty: 1,
         notes: ''
       }
-    };
+    });
   }
 
   // 8. General fallback with no matches (NO hours/address!)
   const catLine = effRetrieval.categorySummary
     ? ` Trabalhamos com: ${effRetrieval.categorySummary.replace(/\s*\(\d+\)/g, '')}.`
     : '';
-  return {
+  return finalize({
     intentType: 'lead',
     queryIntent: classification.intent,
     reply: `${hi} Me diz qual produto, marca ou tamanho você está procurando que eu te passo as opções rapidinho!${catLine} 😊`,
@@ -2964,7 +3513,7 @@ function buildDeterministicCatalogReply({
     leadSummary: String(incomingText || 'Consulta geral').slice(0, 80),
     matchedProducts: [],
     pendingStockCheck: null
-  };
+  });
 }
 
 function hasStrictCatalogCandidate(candidates = [], classification = null, incomingText = '') {

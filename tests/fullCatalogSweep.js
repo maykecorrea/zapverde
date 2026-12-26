@@ -1,0 +1,1089 @@
+'use strict';
+
+/**
+ * Full Catalog Sweep & Maria Antônia Replay Suite for ZapVerde
+ *
+ * Usage:
+ *   node tests/fullCatalogSweep.js
+ *
+ * Product source priority:
+ *   1. Read-only scratch snapshot (outside git repo)
+ *   2. VPS /var/www/zapverde/data/db.json (Top Beer non-secret product fields only)
+ *   3. Built-in realistic Top Beer fallback fixture (CI / clean checkout)
+ *
+ * Guarantees:
+ *   - Zero network calls (global.fetch mocked on all AI calls).
+ *   - Zero mutations to real DB files (isolated temp DATA_DIR).
+ *   - Exits code 1 if any assertion fails.
+ */
+
+const assert = require('assert');
+const fs = require('fs');
+const Module = require('module');
+const os = require('os');
+const path = require('path');
+
+const ROOT_DIR = path.resolve(__dirname, '..');
+const SERVICES_DIR = path.join(ROOT_DIR, 'services');
+const DB_MODULE_PATH = require.resolve(path.join(SERVICES_DIR, 'db.js'));
+const CATALOG_MODULE_PATH = require.resolve(path.join(SERVICES_DIR, 'catalogSearch.js'));
+const AI_MODULE_PATH = require.resolve(path.join(SERVICES_DIR, 'aiEngine.js'));
+const WA_MODULE_PATH = require.resolve(path.join(SERVICES_DIR, 'whatsappManager.js'));
+
+const SCRATCH_SNAPSHOT_PATH = '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/11de5e4b-e3c0-44f4-94d8-0d230b087571/scratch/topbeer_products.json';
+const VPS_DB_PATH = '/var/www/zapverde/data/db.json';
+const ALLOWED_PRODUCT_FIELDS = [
+  'id', 'name', 'category', 'price', 'pixPrice',
+  'availability', 'description', 'checkoutUrl', 'imageUrl', 'active'
+];
+const TOPBEER_DONT_RULES = '- Não enviar emojs';
+
+function clone(v) {
+  return JSON.parse(JSON.stringify(v));
+}
+
+function stripAccents(str = '') {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function norm(str = '') {
+  return stripAccents(String(str || '').toLowerCase())
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasEmoji(str = '') {
+  return /\p{Extended_Pictographic}/u.test(String(str || ''));
+}
+
+function parsePriceNumber(val) {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  const cleaned = String(val || '').replace(/[^\d.,]/g, '');
+  if (!cleaned) return 0;
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    return parseFloat(cleaned.replace(/\./g, '').replace(',', '.')) || 0;
+  }
+  return parseFloat(cleaned.replace(',', '.')) || 0;
+}
+
+function sanitizeProduct(p) {
+  const out = {};
+  for (const k of ALLOWED_PRODUCT_FIELDS) {
+    if (p && p[k] !== undefined) out[k] = p[k];
+  }
+  return out;
+}
+
+function buildFallbackCatalog() {
+  const mk = (id, name, category, price, extra = {}) => ({
+    id,
+    name,
+    category,
+    price,
+    pixPrice: extra.pixPrice || '',
+    availability: extra.availability || 'disponivel',
+    description: extra.description || '',
+    checkoutUrl: extra.checkoutUrl || '',
+    imageUrl: extra.imageUrl || `/uploads/products/${id}.png`,
+    active: true
+  });
+  return [
+    mk('prod_1797968235212_9iw4', 'Levity 20lt', 'Água & Galão', '18,00'),
+    mk('prod_1797968235212_4yyx', 'Aquavita 20 litros', 'Água & Galão', '15,00'),
+    mk('prod_erp_leo_2675', 'ACQUA VITA GALÃO 20LT', 'Água & Galão', '15,00'),
+    mk('prod_1797968235212_ouln', 'Aquátuba 20 litros', 'Água & Galão', '13,00'),
+    mk('prod_erp_leo_1103', 'AGUA ACQUATUBA 20L', 'Água & Galão', '13,00'),
+    mk('prod_erp_leo_3', 'AGUA VANAGUA 20 L', 'Água & Galão', '9,00'),
+    mk('prod_erp_leo_4', 'AGUA IBIRA 20 L', 'Água & Galão', '11,50'),
+    mk('prod_1797968235212_m5q1', 'Aquavita 10 litros', 'Água & Galão', '10,00'),
+    mk('prod_erp_leo_2676', 'ACQUA VITA GALÃO 10 L', 'Água & Galão', '10,00'),
+    mk('prod_erp_leo_2771', 'ACQUA VITA 5L', 'Água & Galão', '10,00'),
+    mk('prod_erp_leo_552', 'ÁGUA MINERAL ACQUA VITA 505 ML S/ GÁS', 'Água & Galão', '1,50'),
+    mk('prod_erp_leo_2674', 'ACQUA VITA 505 ML C GAZ', 'Água & Galão', '2,50'),
+    mk('prod_erp_leo_829', 'ÁGUA MINEAL INDAIA S/G 500ML', 'Água & Galão', '1,50'),
+    mk('prod_erp_leo_888', 'AGUA CRYSTAL 500 ML', 'Água & Galão', '2,50'),
+    mk('prod_erp_leo_1297', 'AGUA CRYSTAL 500ML COM GAS', 'Água & Galão', '2,50'),
+    mk('prod_erp_leo_20', 'AGUA PETRA C GAZ 510ML', 'Água & Galão', '2,00'),
+    mk('prod_erp_leo_212', 'ÁGUA PETRA COM GÁS 510 ML', 'Água & Galão', '2,00'),
+    mk('prod_erp_leo_929', 'AGUA PETRA S GAS 510ML', 'Água & Galão', '2,00'),
+    mk('prod_erp_leo_279', 'CERVAJA SKOL PILSEN LATA 269 ML (PALITO)', 'Cerveja', '2,25'),
+    mk('prod_erp_leo_833', 'HEINEKEN LATA 350ML', 'Cerveja', '6,25'),
+    mk('prod_erp_leo_1489', 'HEINEKEN 00 350ML LATA', 'Cerveja', '6,25'),
+    mk('prod_erp_leo_17', 'HEINEKEN LONG NECK 330ML', 'Cerveja', '7,50'),
+    mk('prod_erp_leo_687', 'HEINEKEN ZERO ALCOOL 330 ML', 'Cerveja', '7,50'),
+    mk('prod_erp_leo_88', 'CERVEJA BRAHMA ZERO ALCOL LATA 350ML', 'Cerveja', '4,25'),
+    mk('prod_erp_leo_79', 'COCA COLA 2L', 'Refrigerante', '12,00'),
+    mk('prod_erp_leo_22', 'COCA COLA ZERO 2L', 'Refrigerante', '12,00'),
+    mk('prod_erp_leo_76', 'COCA COLA 350ML LATA', 'Refrigerante', '4,50'),
+    mk('prod_erp_leo_18', 'COCA COLA ZERO 350ML LATA', 'Refrigerante', '4,50'),
+    mk('prod_erp_leo_200', 'GÁS COPAGAS 13KG', 'Gás', '60,00'),
+    mk('prod_erp_leo_201', 'GAZ ULTRAGAS 13KG', 'Gás', '120,00'),
+    mk('prod_erp_leo_1196', 'CONSIGAZ GAZ', 'Gás', '115,00'),
+    mk('prod_erp_leo_2680', 'LIQUI GAZ', 'Gás', '115,00')
+  ];
+}
+
+function loadProducts() {
+  if (fs.existsSync(SCRATCH_SNAPSHOT_PATH)) {
+    const raw = JSON.parse(fs.readFileSync(SCRATCH_SNAPSHOT_PATH, 'utf8'));
+    if (Array.isArray(raw) && raw.length > 0) {
+      return {
+        source: 'scratch_snapshot',
+        path: SCRATCH_SNAPSHOT_PATH,
+        products: raw.map(sanitizeProduct).filter(p => p.active !== false)
+      };
+    }
+  }
+  if (fs.existsSync(VPS_DB_PATH)) {
+    const db = JSON.parse(fs.readFileSync(VPS_DB_PATH, 'utf8'));
+    const wsList = Array.isArray(db.workspaces) ? db.workspaces : Object.values(db.workspaces || {});
+    const ws = wsList.find(w => w && (w.id === 'ws_usr_1797964038267_tclw' || norm(w.name || w.business?.name) === 'top beer'))
+      || wsList.slice().sort((a, b) => (b?.products?.length || 0) - (a?.products?.length || 0))[0];
+    if (ws && Array.isArray(ws.products) && ws.products.length > 0) {
+      return {
+        source: 'vps_db',
+        path: VPS_DB_PATH,
+        products: ws.products.map(sanitizeProduct).filter(p => p.active !== false)
+      };
+    }
+  }
+  return {
+    source: 'fallback_fixture',
+    path: '(built-in)',
+    products: buildFallbackCatalog()
+  };
+}
+
+function installOptionalOfflineStubs() {
+  const origLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'qrcode' || request === 'pino' || request === 'stripe') {
+      try {
+        return origLoad.call(this, request, parent, isMain);
+      } catch (err) {
+        if (err && err.code === 'MODULE_NOT_FOUND') {
+          if (request === 'qrcode') return { toDataURL: async () => 'data:image/png;base64,' };
+          if (request === 'pino') {
+            const noop = () => {};
+            return () => ({ info: noop, warn: noop, error: noop, debug: noop, trace: noop, fatal: noop, child: () => ({ info: noop, warn: noop, error: noop, debug: noop }) });
+          }
+          if (request === 'stripe') return function StripeStub() {};
+        }
+        throw err;
+      }
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+  return () => {
+    Module._load = origLoad;
+  };
+}
+
+function installIsolatedDbEnv(initialDb, products) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapverde_catalog_sweep_'));
+  const uploadsDir = path.join(tmpDir, 'uploads', 'products');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+
+  // Create tiny 1x1-style placeholder files so sendAiReplyWithProductMedia sends images
+  const fakePng = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+  for (const p of products) {
+    if (p && p.imageUrl && String(p.imageUrl).startsWith('/uploads/products/')) {
+      const target = path.join(uploadsDir, path.basename(p.imageUrl));
+      if (!fs.existsSync(target)) fs.writeFileSync(target, fakePng);
+    }
+  }
+
+  let memDb = clone(initialDb);
+  const origCache = {
+    db: require.cache[DB_MODULE_PATH],
+    cs: require.cache[CATALOG_MODULE_PATH],
+    ai: require.cache[AI_MODULE_PATH],
+    wa: require.cache[WA_MODULE_PATH]
+  };
+
+  const mockDbExports = {
+    DATA_DIR: tmpDir,
+    DB_PATH: path.join(tmpDir, 'db.json'),
+    PRODUCT_UPLOADS_DIR: uploadsDir,
+    COUPON_UPLOADS_DIR: path.join(tmpDir, 'uploads', 'coupons'),
+    SUPPLIER_UPLOADS_DIR: path.join(tmpDir, 'uploads', 'suppliers'),
+    MAX_ACTIVE_CONV_MESSAGES: 120,
+    MAX_LEARNED_FAQ: 200,
+    pruneEphemeralData: () => {},
+    initDB: async () => { throw new Error('initDB must not be called offline'); },
+    loadDB: () => clone(memDb),
+    saveDB: (nextDb) => { memDb = clone(nextDb); },
+    getSupabaseStatus: () => ({ enabled: false }),
+    createDefaultWorkspace: () => ({}),
+    getOrCreateWorkspace: (uId) => memDb.workspaces[uId] || null,
+    addActivityLog: () => {}
+  };
+
+  [WA_MODULE_PATH, AI_MODULE_PATH, CATALOG_MODULE_PATH].forEach(p => {
+    delete require.cache[p];
+  });
+  require.cache[DB_MODULE_PATH] = {
+    id: DB_MODULE_PATH,
+    filename: DB_MODULE_PATH,
+    loaded: true,
+    exports: mockDbExports
+  };
+
+  return {
+    tmpDir,
+    getDb: () => memDb,
+    restore: () => {
+      require.cache[DB_MODULE_PATH] = origCache.db;
+      require.cache[CATALOG_MODULE_PATH] = origCache.cs;
+      require.cache[AI_MODULE_PATH] = origCache.ai;
+      require.cache[WA_MODULE_PATH] = origCache.wa;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+}
+
+function makeMockGroqResponse(contentObjOrStr, model = 'openai/gpt-oss-120b') {
+  const content = typeof contentObjOrStr === 'string'
+    ? contentObjOrStr
+    : JSON.stringify(contentObjOrStr);
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => ({
+      choices: [{ message: { content } }],
+      model
+    }),
+    text: async () => JSON.stringify({ choices: [{ message: { content } }] })
+  };
+}
+
+function canonicalCoreTokens(name = '') {
+  let n = norm(name)
+    .replace(/\bacqua\s+vita\b/g, 'aquavita')
+    .replace(/\bacquatuba\b/g, 'aquatuba')
+    .replace(/\bmineal\b/g, 'mineral')
+    .replace(/\bcervaja\b/g, 'cerveja')
+    .replace(/\bgaz\b/g, 'gas')
+    .replace(/\bs\/\s*g\b/g, 'sem gas')
+    .replace(/\bc\/\s*g\b/g, 'com gas')
+    .replace(/\bs\/\s*gas\b/g, 'sem gas')
+    .replace(/\bc\/\s*gas\b/g, 'com gas')
+    .replace(/\bs\s+gas\b/g, 'sem gas')
+    .replace(/\bc\s+gas\b/g, 'com gas')
+    .replace(/\bsem\s+acucar(?:es)?\b/g, 'zero')
+    .replace(/\bs\/\s*acucar(?:es)?\b/g, 'zero')
+    .replace(/\bzero\s+alcoo?l\b/g, 'zero')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const stop = new Set([
+    'agua', 'mineral', 'natural', 'galao', 'garrafa', 'cerveja',
+    'refrigerante', 'pet', 'litros', 'litro', 'lt', 'l', 'ml', 'kg',
+    'de', 'do', 'da', 'dos', 'das', 'e', 'un', 'unid', 'unidade'
+  ]);
+  return n.split(' ')
+    .filter(t => t && !stop.has(t) && !/^\d+$/.test(t));
+}
+
+function isEquivalentSku(target, cand, cs) {
+  if (!target || !cand) return false;
+  if (target.id && cand.id && target.id === cand.id) return true;
+  if (norm(target.category) !== norm(cand.category)) return false;
+
+  const pA = parsePriceNumber(target.price);
+  const pB = parsePriceNumber(cand.price);
+  if (pA <= 0 || pB <= 0 || Math.abs(pA - pB) >= 0.005) return false;
+
+  const sizesA = (cs.extractSizes(target.name) || []).slice().sort().join(',');
+  const sizesB = (cs.extractSizes(cand.name) || []).slice().sort().join(',');
+  if (sizesA !== sizesB) return false;
+
+  if (Boolean(cs.hasZeroFlag(target.name)) !== Boolean(cs.hasZeroFlag(cand.name))) return false;
+  if (Boolean(cs.hasComGasFlag(target.name)) !== Boolean(cs.hasComGasFlag(cand.name))) return false;
+  if (Boolean(cs.hasSemGasFlag(target.name)) !== Boolean(cs.hasSemGasFlag(cand.name))) return false;
+  if (Boolean(cs.hasRetornavelFlag(target.name)) !== Boolean(cs.hasRetornavelFlag(cand.name))) return false;
+
+  const tTokens = new Set(canonicalCoreTokens(target.name));
+  const cTokens = new Set(canonicalCoreTokens(cand.name));
+  if (tTokens.size === 0 || cTokens.size === 0) return false;
+
+  let shared = 0;
+  for (const t of tTokens) {
+    if (cTokens.has(t)) shared++;
+  }
+  const union = new Set([...tTokens, ...cTokens]).size;
+  return shared === Math.min(tTokens.size, cTokens.size) && (shared / union) >= 0.65;
+}
+
+function makeShortBrandSizeQuery(product, cs) {
+  const n = norm(product.name);
+  const sizes = cs.extractSizes(product.name) || [];
+  const primarySize = sizes[0] || '';
+  const generic = new Set([
+    'agua', 'mineral', 'natural', 'galao', 'garrafa', 'cerveja', 'cervaja',
+    'refrigerante', 'lata', 'latao', 'long', 'neck', 'pet', 'vidro',
+    'litros', 'litro', 'lt', 'l', 'ml', 'kg', 'de', 'do', 'da', 'sem', 'com', 'gas', 'gaz',
+    's', 'c', 'g', 'sg', 'cg', 'retornavel', 'descartavel'
+  ]);
+  const rawWords = n.replace(/[^a-z0-9/\s]/g, ' ').replace(/\s+/g, ' ').trim().split(' ');
+  const distinctive = rawWords.filter(w => {
+    if (!w) return false;
+    if (/^\d+([.,]\d+)?(ml|l|lt|litro|litros|kg)?$/.test(w)) return false;
+    if (/^[sc]\/(?:g(?:as)?)?$/.test(w)) return false;
+    return !generic.has(w);
+  });
+
+  let queryParts = distinctive.slice(0, 2);
+  if (queryParts.length === 0) {
+    queryParts = rawWords.filter(w => !/^\d/.test(w)).slice(0, 2);
+  }
+  if (cs.hasZeroFlag(product.name) && !queryParts.some(w => /zero|00|acucar/.test(w))) {
+    queryParts.push('zero');
+  }
+  if (cs.hasComGasFlag(product.name)) {
+    queryParts.push('com gas');
+  } else if (cs.hasSemGasFlag(product.name)) {
+    queryParts.push('sem gas');
+  }
+  if (cs.hasRetornavelFlag(product.name) && !queryParts.includes('retornavel')) {
+    queryParts.push('retornavel');
+  }
+  if (primarySize) {
+    queryParts.push(primarySize);
+  }
+  return queryParts.join(' ').replace(/\s+/g, ' ').trim() || norm(product.name);
+}
+
+function simulateOneCharTypo(name = '') {
+  const base = stripAccents(String(name || '').toLowerCase());
+  const words = base.match(/[a-z]+/g) || [];
+  const skip = new Set(['agua', 'mineral', 'litro', 'litros', 'galao', 'cerveja', 'refrigerante', 'lata', 'long', 'neck', 'vidro', 'descartavel', 'retornavel']);
+  const candidateWords = words.filter(w => w.length >= 5 && !skip.has(w));
+  const target = (candidateWords.length ? candidateWords : words.filter(w => w.length >= 5))
+    .sort((a, b) => b.length - a.length)[0];
+  if (!target) return base;
+
+  // Prefer adjacent transposition inside the word (classic fast mobile typing error)
+  const idx = Math.max(1, Math.min(target.length - 3, Math.floor(target.length / 2) - 1));
+  let mutated = target;
+  if (target[idx] !== target[idx + 1]) {
+    mutated = target.slice(0, idx) + target[idx + 1] + target[idx] + target.slice(idx + 2);
+  } else {
+    const repl = target[idx] === 'a' ? 'e' : 'a';
+    mutated = target.slice(0, idx) + repl + target.slice(idx + 1);
+  }
+  return base.replace(new RegExp(`\\b${target}\\b`), mutated);
+}
+
+function checkWater20LSet(items) {
+  const brands = [
+    { key: 'Vanágua', re: /vanagua/ },
+    { key: 'Ibira', re: /ibira/ },
+    { key: 'Aquátuba', re: /a[cq]{1,2}uatuba/ },
+    { key: 'Aquavita', re: /a[cq]{1,2}ua\s*vita/ },
+    { key: 'Levity', re: /levity/ }
+  ];
+  const counts = {};
+  const missing = [];
+  const dupes = [];
+  for (const b of brands) {
+    const hits = items.filter(it => b.re.test(norm(typeof it === 'string' ? it : it.name)));
+    counts[b.key] = hits.length;
+    if (hits.length === 0) missing.push(b.key);
+    if (hits.length > 1) dupes.push(`${b.key}(${hits.length})`);
+  }
+  return { ok: missing.length === 0 && dupes.length === 0, missing, dupes, counts };
+}
+
+function checkTextWater20LBrands(text = '') {
+  const n = norm(text);
+  const brands = [
+    { key: 'Vanágua', re: /vanagua/g },
+    { key: 'Ibira', re: /ibira/g },
+    { key: 'Aquátuba', re: /a[cq]{1,2}uatuba/g },
+    { key: 'Aquavita', re: /a[cq]{1,2}ua\s*vita/g },
+    { key: 'Levity', re: /levity/g }
+  ];
+  const missing = [];
+  const positions = [];
+  for (const b of brands) {
+    const m = b.re.exec(n);
+    if (!m) missing.push(b.key);
+    else positions.push({ key: b.key, pos: m.index });
+  }
+  return { ok: missing.length === 0, missing, positions };
+}
+
+function checkReplyOrderMatchesProducts(replyText = '', matchedProducts = []) {
+  const nReply = norm(replyText);
+  const positions = [];
+  for (const p of matchedProducts) {
+    const pNorm = norm(p.name || '');
+    let idx = nReply.indexOf(pNorm);
+    if (idx === -1) {
+      // Fallback: match distinctive brand/name phrase if display label was normalized
+      const core = canonicalCoreTokens(p.name).slice(0, 2).join(' ');
+      if (core) idx = nReply.indexOf(core);
+    }
+    if (idx === -1) {
+      return { ok: false, reason: `Product "${p.name}" not found in replyText` };
+    }
+    positions.push({ name: p.name, idx });
+  }
+  for (let i = 1; i < positions.length; i++) {
+    if (positions[i].idx < positions[i - 1].idx) {
+      return {
+        ok: false,
+        reason: `Out of order: "${positions[i - 1].name}" (@${positions[i - 1].idx}) appears after "${positions[i].name}" (@${positions[i].idx})`
+      };
+    }
+  }
+  return { ok: true };
+}
+
+function hasBadDualPhraseForThreePlus(replyText = '', itemCount = 0) {
+  if (itemCount < 3) return false;
+  return /\b(qual\s+das\s+duas|entre\s+as\s+duas|qual\s+dos\s+dois|entre\s+os\s+dois)\b/.test(norm(replyText));
+}
+
+function buildTopBeerWorkspace(products) {
+  return {
+    userId: 'usr_topbeer_sweep',
+    id: 'ws_usr_1797964038267_tclw',
+    name: 'Top Beer',
+    business: {
+      name: 'Top Beer',
+      assistantName: 'Atendente Top Beer',
+      segment: 'Distribuidora de Bebidas, Água e Gás',
+      dontRules: TOPBEER_DONT_RULES,
+      hours: '08:00 às 22:00',
+      address: 'Rua Exemplo, 100',
+      paymentMethods: 'Pix, cartão, dinheiro',
+      deliveryInfo: 'Entregamos na região'
+    },
+    automations: {
+      aiAutoReply: true,
+      sendProductImages: true
+    },
+    whatsapp: {
+      phoneNumber: '5511900009999',
+      status: 'connected'
+    },
+    products: clone(products),
+    clients: [],
+    conversations: [],
+    orders: [],
+    appointments: [],
+    waContacts: [],
+    learnedFaq: []
+  };
+}
+
+function makeFakeSock() {
+  const sent = [];
+  let seq = 0;
+  return {
+    sent,
+    sendMessage: async (jid, payload) => {
+      seq++;
+      const id = `SWEEP_MSG_${seq}`;
+      sent.push({ id, jid, payload });
+      return { key: { id, remoteJid: jid, fromMe: true }, message: {} };
+    }
+  };
+}
+
+async function runSweep() {
+  const loaded = loadProducts();
+  const products = loaded.products;
+  console.log(`\n=== FULL CATALOG SWEEP (${products.length} SKUs from ${loaded.source}) ===`);
+  if (loaded.source === 'fallback_fixture') {
+    console.warn(`  [WARN] Snapshot/VPS DB not found; using built-in fallback fixture (${products.length} SKUs).`);
+  }
+
+  const origFetch = global.fetch;
+  const origGroqKey = process.env.GROQ_API_KEY;
+  process.env.GROQ_API_KEY = 'gsk_offline_mock_00000000000000000000';
+
+  const restoreModuleLoad = installOptionalOfflineStubs();
+  const workspace = buildTopBeerWorkspace(products);
+  const env = installIsolatedDbEnv({
+    users: [{ id: workspace.userId, email: 'sweep@topbeer.invalid', role: 'admin' }],
+    workspaces: { [workspace.userId]: workspace }
+  }, products);
+
+  const stats = { total: 0, pass: 0, fail: 0 };
+  const failuresByGroup = new Map();
+  const skuStats = {
+    sku_exact: { pass: 0, fail: 0 },
+    sku_lower_no_accent: { pass: 0, fail: 0 },
+    sku_short_brand_size: { pass: 0, fail: 0 },
+    sku_typo_1char: { pass: 0, fail: 0 },
+    sku_tem_not_oom: { pass: 0, fail: 0 },
+    sku_quero_2_order: { pass: 0, fail: 0 }
+  };
+
+  function record(group, name, fn) {
+    return Promise.resolve()
+      .then(fn)
+      .then(() => {
+        stats.total++;
+        stats.pass++;
+      })
+      .catch(err => {
+        stats.total++;
+        stats.fail++;
+        const msg = err && err.message ? err.message : String(err);
+        if (!failuresByGroup.has(group)) failuresByGroup.set(group, []);
+        failuresByGroup.get(group).push({ name, error: msg });
+      });
+  }
+
+  try {
+    const cs = require(CATALOG_MODULE_PATH);
+    const ai = require(AI_MODULE_PATH);
+    const wa = require(WA_MODULE_PATH);
+
+    // -----------------------------------------------------------------------
+    // 1. ALL PRODUCTS x 6 VARIATIONS (~1,260 tests for 210 Top Beer SKUs)
+    // -----------------------------------------------------------------------
+
+    const trackSku = (group, sku, query, fn) =>
+      record(group, `${sku.id} | ${sku.name} | q="${query}"`, fn).then(() => {
+        const groupFails = failuresByGroup.get(group) || [];
+        const failedJustNow = groupFails.length > 0 && groupFails[groupFails.length - 1].name.startsWith(`${sku.id} | `);
+        if (failedJustNow) skuStats[group].fail++;
+        else skuStats[group].pass++;
+      });
+
+    for (const p of products) {
+      const exactQ = p.name;
+      const lowerNoAccQ = stripAccents(p.name.toLowerCase()).replace(/\s+/g, ' ').trim();
+      const shortQ = makeShortBrandSizeQuery(p, cs);
+      const typoQ = simulateOneCharTypo(p.name);
+      const temQ = `tem ${p.name}?`;
+      const queroQ = `quero 2 ${p.name}`;
+
+      // V1: Exact name
+      await trackSku('sku_exact', p, exactQ, () => {
+        const r = cs.retrieveCatalogForQuery(products, { incomingText: exactQ, maxCount: 35 });
+        assert.strictEqual(r.isOutOfMenu, false, `Unexpected isOutOfMenu=true (intent=${r.classification?.intent})`);
+        const hit = (r.candidates || []).find(c => isEquivalentSku(p, c, cs));
+        assert.ok(hit, `Expected SKU not in candidates (top3: ${(r.candidates || []).slice(0, 3).map(c => c.name).join(' | ')})`);
+      });
+
+      // V2: Lowercase without accents
+      await trackSku('sku_lower_no_accent', p, lowerNoAccQ, () => {
+        const r = cs.retrieveCatalogForQuery(products, { incomingText: lowerNoAccQ, maxCount: 35 });
+        assert.strictEqual(r.isOutOfMenu, false, `Unexpected isOutOfMenu=true (intent=${r.classification?.intent})`);
+        const hit = (r.candidates || []).find(c => isEquivalentSku(p, c, cs));
+        assert.ok(hit, `Expected SKU not in candidates (top3: ${(r.candidates || []).slice(0, 3).map(c => c.name).join(' | ')})`);
+      });
+
+      // V3: Short brand + size query
+      await trackSku('sku_short_brand_size', p, shortQ, () => {
+        const r = cs.retrieveCatalogForQuery(products, { incomingText: shortQ, maxCount: 35 });
+        assert.strictEqual(r.isOutOfMenu, false, `Unexpected isOutOfMenu=true (intent=${r.classification?.intent})`);
+        const hit = (r.candidates || []).find(c => isEquivalentSku(p, c, cs));
+        assert.ok(hit, `Expected SKU not in candidates (top3: ${(r.candidates || []).slice(0, 3).map(c => c.name).join(' | ')})`);
+      });
+
+      // V4: Realistic 1-char typo simulation
+      await trackSku('sku_typo_1char', p, typoQ, () => {
+        const r = cs.retrieveCatalogForQuery(products, { incomingText: typoQ, maxCount: 35 });
+        const candHit = (r.candidates || []).find(c => isEquivalentSku(p, c, cs));
+        const orderHit = ai.findOrderItemCatalogMatch(products, r.candidates || [], { rawName: typoQ });
+        const orderOk = orderHit && isEquivalentSku(p, orderHit, cs);
+        assert.strictEqual(r.isOutOfMenu, false, `Typo triggered isOutOfMenu=true (intent=${r.classification?.intent}, orderHit=${orderHit?.name || 'null'})`);
+        assert.ok(candHit || orderOk, `Neither retrieval nor orderMatch found SKU (top3: ${(r.candidates || []).slice(0, 3).map(c => c.name).join(' | ')}, orderHit=${orderHit?.name || 'null'})`);
+      });
+
+      // V5: "tem <name>?" must NOT trigger isOutOfMenu
+      await trackSku('sku_tem_not_oom', p, temQ, () => {
+        const r = cs.retrieveCatalogForQuery(products, { incomingText: temQ, maxCount: 35 });
+        assert.strictEqual(r.isOutOfMenu, false, `Triggered isOutOfMenu=true (extracted=${r.classification?.extractedItemName})`);
+        const hit = (r.candidates || []).find(c => isEquivalentSku(p, c, cs));
+        assert.ok(hit, `Expected SKU not in candidates (top3: ${(r.candidates || []).slice(0, 3).map(c => c.name).join(' | ')})`);
+      });
+
+      // V6: "quero 2 <name>" must resolve to same SKU or identical-price dup with price > 0
+      await trackSku('sku_quero_2_order', p, queroQ, () => {
+        const r = cs.retrieveCatalogForQuery(products, { incomingText: queroQ, maxCount: 35 });
+        const match = ai.findOrderItemCatalogMatch(products, r.candidates || [], { rawName: p.name });
+        assert.ok(match, `findOrderItemCatalogMatch returned null (isOutOfMenu=${r.isOutOfMenu}, cands=${(r.candidates || []).length})`);
+        assert.ok(parsePriceNumber(match.price) > 0, `Matched SKU has invalid price: ${match.price}`);
+        assert.ok(isEquivalentSku(p, match, cs), `Wrong SKU matched: got "${match.name}" (R$ ${match.price}) instead of "${p.name}" (R$ ${p.price})`);
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. CATEGORY x SIZE x VARIANT COMBINATIONS
+    // -----------------------------------------------------------------------
+    const matrixCases = [
+      {
+        query: 'aguas',
+        expectCat: 'Água',
+        minCount: 5,
+        check: (r, d) => {
+          assert.ok(r.candidates.every(p => norm(p.category).includes('agua')), `Non-water leaked: ${r.candidates.filter(p => !norm(p.category).includes('agua')).map(p => p.name).join(', ')}`);
+          assert.ok(!hasBadDualPhraseForThreePlus(d.reply, d.matchedProducts.length), `Bad "qual das duas" in reply`);
+        }
+      },
+      {
+        query: 'aguas 20l',
+        expectCat: 'Água',
+        minCount: 5,
+        check: (r, d) => {
+          assert.ok(r.candidates.some(p => /levity/i.test(p.name) && /20\s*(l|lt)/i.test(p.name)), 'Retrieval missing Levity 20lt');
+          const setCheck = checkWater20LSet(d.matchedProducts || []);
+          assert.ok(setCheck.ok, `Deterministic matchedProducts 20L mismatch: missing=[${setCheck.missing.join(',')}] dupes=[${setCheck.dupes.join(',')}] got=[${(d.matchedProducts || []).map(p => p.name).join(' | ')}]`);
+          const textCheck = checkTextWater20LBrands(d.reply);
+          assert.ok(textCheck.ok, `Deterministic reply missing 20L brands: [${textCheck.missing.join(',')}]`);
+          const ord = checkReplyOrderMatchesProducts(d.reply, d.matchedProducts || []);
+          assert.ok(ord.ok, ord.reason);
+          assert.ok(!hasBadDualPhraseForThreePlus(d.reply, (d.matchedProducts || []).length), `Bad "qual das duas" for 5 items`);
+          assert.ok(!hasEmoji(d.reply), `Emoji leaked in deterministic reply despite dontRules: ${d.reply.match(/\p{Extended_Pictographic}/gu)?.join('')}`);
+        }
+      },
+      {
+        query: 'aguas 10l',
+        expectCat: 'Água',
+        minCount: 2,
+        check: (r, d) => {
+          const wrongSize = r.candidates.filter(p => !(cs.extractSizes(p.name) || []).includes('10l'));
+          assert.strictEqual(wrongSize.length, 0, `Wrong size in aguas 10l: ${wrongSize.map(p => p.name).join(', ')}`);
+          assert.ok((d.matchedProducts || []).length >= 2, `Expected >=2 10L waters, got ${(d.matchedProducts || []).length}`);
+          const aquavitaHits = (d.matchedProducts || []).filter(p => /a[cq]{1,2}ua\s*vita/i.test(p.name));
+          const aquatubaHits = (d.matchedProducts || []).filter(p => /a[cq]{1,2}uatuba/i.test(p.name));
+          assert.ok(aquavitaHits.length <= 1, `Duplicate Aquavita 10L: ${aquavitaHits.map(p => p.name).join(' | ')}`);
+          assert.ok(aquatubaHits.length <= 1, `Duplicate Aquatuba 10L: ${aquatubaHits.map(p => p.name).join(' | ')}`);
+        }
+      },
+      {
+        query: 'aguas 5l',
+        expectCat: 'Água',
+        minCount: 2,
+        check: (r) => {
+          const wrongSize = r.candidates.filter(p => !(cs.extractSizes(p.name) || []).includes('5l'));
+          assert.strictEqual(wrongSize.length, 0, `Wrong size in aguas 5l: ${wrongSize.map(p => p.name).join(', ')}`);
+          assert.ok(r.candidates.some(p => /acqua\s*vita/i.test(p.name)), 'Missing ACQUA VITA 5L');
+        }
+      },
+      {
+        query: 'aguas 500ml',
+        expectCat: 'Água',
+        minCount: 3,
+        check: (r) => {
+          const wrongSize = r.candidates.filter(p => {
+            const sizes = cs.extractSizes(p.name) || [];
+            return !sizes.some(s => /^5(00|05|10)ml$/.test(s));
+          });
+          assert.strictEqual(wrongSize.length, 0, `Wrong size in aguas 500ml: ${wrongSize.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'aguas com gas',
+        expectCat: 'Água',
+        minCount: 3,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !cs.hasComGasFlag(p.name));
+          assert.strictEqual(bad.length, 0, `Non-sparkling in aguas com gas: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'aguas sem gas',
+        expectCat: 'Água',
+        minCount: 3,
+        check: (r) => {
+          const bad = r.candidates.filter(p => cs.hasComGasFlag(p.name));
+          assert.strictEqual(bad.length, 0, `Sparkling leaked in aguas sem gas: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'cervejas',
+        expectCat: 'Cerveja',
+        minCount: 5,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !norm(p.category).includes('cerveja'));
+          assert.strictEqual(bad.length, 0, `Non-beer leaked: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'cervejas lata',
+        expectCat: 'Cerveja',
+        minCount: 3,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !norm(p.category).includes('cerveja'));
+          assert.strictEqual(bad.length, 0, `Non-beer leaked: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'cervejas long neck',
+        expectCat: 'Cerveja',
+        minCount: 1,
+        check: (r) => {
+          assert.ok(r.candidates.some(p => /long\s*neck|330|275|355/i.test(p.name)), `No long neck beer found: ${r.candidates.slice(0, 5).map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'cervejas zero',
+        expectCat: 'Cerveja',
+        minCount: 2,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !cs.hasZeroFlag(p.name));
+          assert.strictEqual(bad.length, 0, `Non-zero beer leaked: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'refrigerantes',
+        expectCat: 'Refrigerante',
+        minCount: 4,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !norm(p.category).includes('refrigerante'));
+          assert.strictEqual(bad.length, 0, `Non-soda leaked: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'refrigerantes 2l',
+        expectCat: 'Refrigerante',
+        minCount: 2,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !(cs.extractSizes(p.name) || []).includes('2l'));
+          assert.strictEqual(bad.length, 0, `Wrong size in refrigerantes 2l: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'refrigerantes lata',
+        expectCat: 'Refrigerante',
+        minCount: 2,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !norm(p.category).includes('refrigerante'));
+          assert.strictEqual(bad.length, 0, `Non-soda leaked: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'refrigerantes zero',
+        expectCat: 'Refrigerante',
+        minCount: 2,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !cs.hasZeroFlag(p.name));
+          assert.strictEqual(bad.length, 0, `Non-zero soda leaked: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'gas',
+        expectCat: 'Gás',
+        minCount: 3,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !norm(p.category).includes('gas'));
+          assert.strictEqual(bad.length, 0, `Non-gas leaked: ${bad.map(p => p.name).join(', ')}`);
+        }
+      },
+      {
+        query: 'gas 13kg',
+        expectCat: 'Gás',
+        minCount: 2,
+        check: (r) => {
+          const bad = r.candidates.filter(p => !norm(p.category).includes('gas'));
+          assert.strictEqual(bad.length, 0, `Non-gas leaked: ${bad.map(p => p.name).join(', ')}`);
+          assert.ok(r.candidates.some(p => /13\s*kg/i.test(p.name)), 'Missing 13kg gas SKUs');
+        }
+      }
+    ];
+
+    for (const mc of matrixCases) {
+      await record('cat_matrix', `query="${mc.query}"`, () => {
+        const r = cs.retrieveCatalogForQuery(products, { incomingText: mc.query, maxCount: 35 });
+        assert.strictEqual(r.isOutOfMenu, false, `Unexpected isOutOfMenu=true (intent=${r.classification?.intent})`);
+        assert.ok((r.candidates || []).length >= mc.minCount, `Expected >=${mc.minCount} candidates, got ${(r.candidates || []).length}`);
+        const d = cs.buildDeterministicCatalogReply({
+          products,
+          retrieval: r,
+          customerName: 'Maria Antônia',
+          business: workspace.business,
+          whatsapp: workspace.whatsapp,
+          incomingText: mc.query
+        });
+        assert.ok(d && d.reply, 'Empty deterministic reply');
+        const errs = [];
+        try {
+          mc.check(r, d);
+        } catch (e) {
+          errs.push(e.message);
+        }
+        const ord = checkReplyOrderMatchesProducts(d.reply, d.matchedProducts || []);
+        if (!ord.ok) errs.push(ord.reason);
+        if (hasEmoji(d.reply)) {
+          errs.push(`Emoji leaked in deterministic reply: ${d.reply.match(/\p{Extended_Pictographic}/gu)?.join('')}`);
+        }
+        assert.strictEqual(errs.length, 0, errs.join(' | '));
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. MARIA ANTÔNIA EXACT 5-TURN TRANSCRIPT
+    // -----------------------------------------------------------------------
+    const t1User = 'Oi';
+    const t2User = 'Me envie 2 águas';
+    const t3User = 'Aguas 20l';
+    const t4User = 'E a aqua vita';
+    const t5User = 'Mais pq vc n me mando td junto';
+
+    await record('maria_antonia', 'T1 "Oi" greeting clean + no emojis under dontRules', async () => {
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'lead',
+        reply: 'Oi Maria! Como posso ajudar hoje? 😊',
+        leadStatus: 'morno',
+        leadSummary: 'Saudação inicial',
+        matchedProducts: []
+      });
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: t1User,
+        history: []
+      });
+      assert.ok(res && res.reply, 'Empty reply');
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked in T1 reply: ${res.reply}`);
+      assert.strictEqual((res.matchedProducts || []).length, 0, 'Unexpected product cards on greeting');
+    });
+
+    await record('maria_antonia', 'T2 "Me envie 2 águas" never says "qual das duas" for 3+ options + no emojis', async () => {
+      const history = [
+        { role: 'user', text: t1User },
+        { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' }
+      ];
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'lead',
+        reply: 'Temos várias opções de água:\n• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00\nQual das duas você prefere? 😊',
+        leadStatus: 'morno',
+        leadSummary: 'Perguntou por 2 águas',
+        matchedProducts: ['prod_erp_leo_3', 'prod_erp_leo_4', 'prod_1797968235212_ouln']
+      });
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: t2User,
+        history
+      });
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked in T2 reply: ${res.reply}`);
+      assert.ok(!hasBadDualPhraseForThreePlus(res.reply, 3), `Bad "qual das duas" survived sanitizer: ${res.reply}`);
+
+      const det = cs.buildDeterministicCatalogReply({
+        products,
+        retrieval: cs.retrieveCatalogForQuery(products, { incomingText: t2User, history }),
+        customerName: 'Maria Antônia',
+        business: workspace.business,
+        incomingText: t2User
+      });
+      assert.ok(!hasBadDualPhraseForThreePlus(det.reply, (det.matchedProducts || []).length), `Deterministic T2 said "qual das duas": ${det.reply}`);
+      assert.ok(!hasEmoji(det.reply), `Emoji leaked in deterministic T2 reply: ${det.reply}`);
+    });
+
+    await record('maria_antonia', 'T3 "Aguas 20l" (deterministic) includes all 5 unique 20L waters + exact order + no emojis', () => {
+      const history = [
+        { role: 'user', text: t1User },
+        { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
+        { role: 'user', text: t2User },
+        { role: 'assistant', text: 'Temos águas 20L, 10L, 5L, 1,5L e 500ml. Qual tamanho prefere?' }
+      ];
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: t3User, history });
+      const d = cs.buildDeterministicCatalogReply({
+        products,
+        retrieval: r,
+        customerName: 'Maria Antônia',
+        business: workspace.business,
+        incomingText: t3User
+      });
+      const setCheck = checkWater20LSet(d.matchedProducts || []);
+      assert.ok(setCheck.ok, `Deterministic 20L set wrong: missing=[${setCheck.missing.join(',')}] dupes=[${setCheck.dupes.join(',')}] got=[${(d.matchedProducts || []).map(p => p.name).join(' | ')}]`);
+      const textCheck = checkTextWater20LBrands(d.reply);
+      assert.ok(textCheck.ok, `Deterministic reply missing brands: [${textCheck.missing.join(',')}]`);
+      const ord = checkReplyOrderMatchesProducts(d.reply, d.matchedProducts || []);
+      assert.ok(ord.ok, ord.reason);
+      assert.ok(!hasBadDualPhraseForThreePlus(d.reply, (d.matchedProducts || []).length), 'Said "qual das duas" for 5 waters');
+      assert.ok(!hasEmoji(d.reply), `Emoji leaked in deterministic T3: ${d.reply}`);
+    });
+
+    await record('maria_antonia', 'T3 "Aguas 20l" (generateAssistantReply w/ missingDetails trigger) does NOT truncate to 3 + exact order', async () => {
+      const history = [
+        { role: 'user', text: t1User },
+        { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
+        { role: 'user', text: t2User },
+        { role: 'assistant', text: 'Temos águas 20L, 10L, 5L, 1,5L e 500ml. Qual tamanho prefere?' }
+      ];
+      // Intentionally omit prices on some items to force the missingDetails rewrite path!
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'lead',
+        reply: 'Temos estas águas 20L:\n• Vanágua 20L\n• Ibira 20L\n• Aquátuba 20L\n• Aquavita 20L\n• Levity 20lt',
+        leadStatus: 'morno',
+        leadSummary: 'Pediu águas 20L',
+        matchedProducts: [
+          'prod_erp_leo_3',
+          'prod_erp_leo_4',
+          'prod_1797968235212_ouln',
+          'prod_1797968235212_4yyx',
+          'prod_1797968235212_9iw4'
+        ]
+      });
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: t3User,
+        history
+      });
+      const textCheck = checkTextWater20LBrands(res.reply);
+      assert.ok(textCheck.ok, `AI T3 reply truncated/missing 20L brands: [${textCheck.missing.join(',')}]\nReply:\n${res.reply}`);
+      const ord = checkReplyOrderMatchesProducts(res.reply, res.matchedProducts || []);
+      assert.ok(ord.ok, `AI T3 text vs matchedProducts order mismatch: ${ord.reason}`);
+      assert.ok(!hasBadDualPhraseForThreePlus(res.reply, 5), 'AI T3 said "qual das duas"');
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked in AI T3: ${res.reply}`);
+    });
+
+    await record('maria_antonia', 'T4 "E a aqua vita" returns Aquavita 20L + mentions 505ml/5L/10L + singular photo line + no emojis', () => {
+      const history = [
+        { role: 'user', text: t1User },
+        { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
+        { role: 'user', text: t2User },
+        { role: 'assistant', text: 'Qual tamanho de água prefere?' },
+        { role: 'user', text: t3User },
+        { role: 'assistant', text: 'Temos Vanágua 20L, Ibira 20L, Aquátuba 20L, Aquavita 20L e Levity 20lt.' }
+      ];
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: t4User, history });
+      assert.strictEqual(r.isOutOfMenu, false, 'T4 triggered isOutOfMenu=true');
+      assert.ok(r.candidates.some(p => /a[cq]{1,2}ua\s*vita/i.test(p.name) && /20\s*(l|lt)/i.test(p.name)), 'Missing Aquavita 20L in candidates');
+
+      const d = cs.buildDeterministicCatalogReply({
+        products,
+        retrieval: r,
+        customerName: 'Maria Antônia',
+        business: workspace.business,
+        incomingText: t4User
+      });
+      assert.ok(/a[cq]{1,2}ua\s*vita/i.test(d.reply) && /20\s*(l|lt)/i.test(d.reply), `T4 reply missing Aquavita 20L:\n${d.reply}`);
+      const nReply = norm(d.reply);
+      const sizePatterns = {
+        '505ml': /505\s*ml/,
+        '5l': /\b5\s*(?:l|lt|litros?)\b/,
+        '10l': /\b10\s*(?:l|lt|litros?)\b/
+      };
+      const missingSizes = Object.entries(sizePatterns).filter(([, re]) => !re.test(nReply)).map(([sz]) => sz);
+      assert.strictEqual(missingSizes.length, 0, `T4 reply did not mention other Aquavita sizes [${missingSizes.join(', ')}]:\n${d.reply}`);
+      if ((d.matchedProducts || []).length <= 1) {
+        assert.ok(!/de cada item em ordem/.test(nReply), `T4 used plural "de cada item em ordem" for single item:\n${d.reply}`);
+      }
+      assert.ok(!hasEmoji(d.reply), `Emoji leaked in deterministic T4: ${d.reply}`);
+    });
+
+    await record('maria_antonia', 'T5 "Mais pq vc n me mando td junto" -> isMetaOrComplaintMessage === true', () => {
+      assert.strictEqual(cs.isMetaOrComplaintMessage(t5User), true, `Expected isMetaOrComplaintMessage("${t5User}") === true`);
+    });
+
+    await record('maria_antonia', 'T5 "Mais pq vc n me mando td junto" recovers all 5 20L waters on Groq invalid JSON failure (zero amnesia)', async () => {
+      const history = [
+        { role: 'user', text: t1User },
+        { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
+        { role: 'user', text: t2User },
+        { role: 'assistant', text: 'Qual tamanho de água prefere?' },
+        { role: 'user', text: t3User },
+        { role: 'assistant', text: '• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00' },
+        { role: 'user', text: t4User },
+        { role: 'assistant', text: '• *Aquavita 20 litros* — R$ 15,00' }
+      ];
+      global.fetch = async () => makeMockGroqResponse('{broken truncated json');
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: t5User,
+        history
+      });
+      assert.ok(res && res.reply, 'Empty T5 recovery reply');
+      assert.ok(!/me diz qual produto,\s*marca ou tamanho/i.test(res.reply), `Amnesia fallback triggered:\n${res.reply}`);
+      const textCheck = checkTextWater20LBrands(res.reply);
+      assert.ok(textCheck.ok, `T5 recovery missing 20L waters: [${textCheck.missing.join(',')}]\nReply:\n${res.reply}`);
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked in T5 recovery: ${res.reply}`);
+    });
+
+    await record('maria_antonia', 'formatProductCardCaption honors { noEmoji: true }', () => {
+      const sample = products.find(p => /aquavita 20/i.test(p.name)) || products[0];
+      const cap = cs.formatProductCardCaption(sample, { noEmoji: true });
+      assert.ok(cap && cap.includes(sample.name), 'Caption missing product name');
+      assert.ok(!hasEmoji(cap), `Emoji leaked in formatProductCardCaption(p, { noEmoji: true }): ${cap}`);
+    });
+
+    await record('maria_antonia', 'sendAiReplyWithProductMedia keeps exact order, dedups imageUrl, strips emojis under noEmoji', async () => {
+      const water20s = [
+        products.find(p => p.id === 'prod_erp_leo_3') || products[0],
+        products.find(p => p.id === 'prod_erp_leo_4') || products[1],
+        products.find(p => p.id === 'prod_1797968235212_ouln') || products[2],
+        products.find(p => p.id === 'prod_1797968235212_4yyx') || products[3],
+        products.find(p => p.id === 'prod_1797968235212_9iw4') || products[4]
+      ];
+      // Append a duplicate SKU pointing to the same imageUrl as water20s[2]
+      const dupCard = { ...water20s[2], id: 'dup_img_card', name: 'AGUA ACQUATUBA 20L DUP' };
+      const sock = makeFakeSock();
+      await wa.sendAiReplyWithProductMedia(
+        sock,
+        '5511999990001@s.whatsapp.net',
+        'Aqui estão as 5 águas 20L em ordem:',
+        {
+          intentType: 'lead',
+          queryIntent: 'category_list',
+          matchedProducts: [...water20s, dupCard]
+        },
+        { noEmoji: true }
+      );
+      const imageMsgs = sock.sent.filter(m => m.payload && m.payload.image);
+      assert.strictEqual(imageMsgs.length, 5, `Expected 5 deduped images (not ${imageMsgs.length})`);
+      for (let i = 0; i < water20s.length; i++) {
+        const cap = String(imageMsgs[i].payload.caption || '');
+        assert.ok(cap.includes(water20s[i].name), `Image #${i + 1} out of order: expected "${water20s[i].name}", got caption "${cap}"`);
+        assert.ok(!hasEmoji(cap), `Emoji leaked in WA image caption #${i + 1}: ${cap}`);
+      }
+    });
+  } finally {
+    global.fetch = origFetch;
+    if (origGroqKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = origGroqKey;
+    env.restore();
+    restoreModuleLoad();
+  }
+
+  // -------------------------------------------------------------------------
+  // SUMMARY REPORT
+  // -------------------------------------------------------------------------
+  console.log('\n--- SKU Sweep Breakdown ---');
+  for (const [grp, s] of Object.entries(skuStats)) {
+    console.log(`  ${grp.padEnd(22)} ${s.pass}/${s.pass + s.fail} PASS (${s.fail} FAIL)`);
+  }
+
+  if (failuresByGroup.size > 0) {
+    console.log('\n--- Grouped Failures ---');
+    for (const [grp, list] of failuresByGroup.entries()) {
+      console.log(`\n[${grp}] ${list.length} failure(s):`);
+      const showLimit = 25;
+      for (const f of list.slice(0, showLimit)) {
+        console.log(`  FAIL: ${f.name}\n        -> ${f.error}`);
+      }
+      if (list.length > showLimit) {
+        console.log(`  ... and ${list.length - showLimit} more in [${grp}]`);
+      }
+    }
+  }
+
+  console.log(`\n=== SUMMARY: ${stats.pass}/${stats.total} PASS, ${stats.fail} FAIL ===\n`);
+  process.exit(stats.fail > 0 ? 1 : 0);
+}
+
+runSweep().catch(err => {
+  console.error('[FATAL]', err);
+  process.exit(1);
+});

@@ -1689,13 +1689,35 @@ async function runProcessIncomingMessage({
   return aiResult;
 }
 
-async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult, { onLastSent } = {}) {
+function hasEmojiForbidden(dontRules = '') {
+  const raw = String(dontRules || '');
+  if (!raw.trim()) return false;
+  return raw
+    .split(/[\r\n.;]+/)
+    .some(clause => {
+      const norm = normalizeSearchText(clause);
+      return Boolean(norm) && /\b(nao|n|sem|nunca|evit\w*|proibid\w*|zero|jamais)\b.{0,30}\bemoj/.test(norm);
+    });
+}
+
+function stripEmojis(text = '') {
+  return String(text || '')
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]+/gu, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ +\n/g, '\n')
+    .replace(/\n +/g, '\n')
+    .trim();
+}
+
+async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult, { onLastSent, noEmoji = false } = {}) {
   const sentIds = [];
   const notifyLastSent = (info) => {
     if (info?.key?.id && typeof onLastSent === 'function') {
       onLastSent(info);
     }
   };
+  const effectiveNoEmoji = Boolean(noEmoji || aiResult?.noEmoji);
+  const safeReplyText = effectiveNoEmoji ? stripEmojis(replyText) : replyText;
   const isSuppressedIntent = MEDIA_SUPPRESSED_INTENTS.has(aiResult?.intentType) || Boolean(aiResult?.createdOrder);
   const matched = Array.isArray(aiResult?.matchedProducts) ? aiResult.matchedProducts : [];
   const isGroupedList = aiResult?.queryIntent === 'category_list' || aiResult?.queryIntent === 'brand_list';
@@ -1703,7 +1725,7 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
 
   // Suppress media on non-lead intents, orders, or empty matches
   if (isSuppressedIntent || matched.length === 0) {
-    const textInfo = await sock.sendMessage(remoteJid, { text: replyText });
+    const textInfo = await sock.sendMessage(remoteJid, { text: safeReplyText });
     if (textInfo?.key?.id) {
       rememberSentWaId(textInfo.key.id);
       rememberSentMessageProto(textInfo);
@@ -1713,20 +1735,26 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
     return sentIds;
   }
 
-  const withExistingFiles = matched
-    .map(p => {
-      if (!p?.imageUrl || !p.imageUrl.startsWith('/uploads/products/')) return null;
-      const filePath = path.join(DATA_DIR, 'uploads', 'products', path.basename(p.imageUrl));
-      return fs.existsSync(filePath) ? { product: p, filePath } : null;
-    })
-    .filter(Boolean);
+  // Keep exact aiResult.matchedProducts order and skip duplicate imageUrl / filePath entries
+  const seenImageKeys = new Set();
+  const withExistingFiles = [];
+  for (const p of matched) {
+    const imgUrl = typeof p?.imageUrl === 'string' ? p.imageUrl.trim() : '';
+    if (!imgUrl || !imgUrl.startsWith('/uploads/products/')) continue;
+    const filePath = path.join(DATA_DIR, 'uploads', 'products', path.basename(imgUrl));
+    if (seenImageKeys.has(imgUrl) || seenImageKeys.has(filePath)) continue;
+    if (!fs.existsSync(filePath)) continue;
+    seenImageKeys.add(imgUrl);
+    seenImageKeys.add(filePath);
+    withExistingFiles.push({ product: p, filePath });
+  }
 
   // Case 1: Single matched product with image -> send ONE crisp WhatsApp image with the full organized reply as caption!
   if (matched.length === 1 && withExistingFiles.length === 1) {
     try {
       const info = await sock.sendMessage(remoteJid, {
         image: fs.readFileSync(withExistingFiles[0].filePath),
-        caption: replyText
+        caption: safeReplyText
       });
       if (info?.key?.id) {
         rememberSentWaId(info.key.id);
@@ -1741,7 +1769,7 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
   }
 
   // Case 2: Multiple / grouped products -> send the grouped text summary first...
-  const textInfo = await sock.sendMessage(remoteJid, { text: replyText });
+  const textInfo = await sock.sendMessage(remoteJid, { text: safeReplyText });
   if (textInfo?.key?.id) {
     rememberSentWaId(textInfo.key.id);
     rememberSentMessageProto(textInfo);
@@ -1749,13 +1777,15 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
     notifyLastSent(textInfo);
   }
 
-  // ...then send each product's photo + caption underneath strictly in grouped brand/size order!
+  // ...then send each unique product photo + caption underneath strictly in matchedProducts order!
   for (const item of withExistingFiles.slice(0, maxMediaCount)) {
     try {
       await new Promise(r => setTimeout(r, 300));
+      const rawCaption = formatProductCardCaption(item.product, { noEmoji: effectiveNoEmoji });
+      const caption = effectiveNoEmoji ? stripEmojis(rawCaption) : rawCaption;
       const imgInfo = await sock.sendMessage(remoteJid, {
         image: fs.readFileSync(item.filePath),
-        caption: formatProductCardCaption(item.product)
+        caption
       });
       if (imgInfo?.key?.id) {
         rememberSentWaId(imgInfo.key.id);
@@ -2259,13 +2289,19 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                 timestamp: msgIsoTs,
                 msgId: waId,
                 _alreadyQueued: true,
-                replyCallback: async (replyText, aiResult) => sendAiReplyWithProductMedia(
-                  sock,
-                  remoteJid,
-                  replyText,
-                  aiResult,
-                  { onLastSent: (info) => { lastSentAudioReply = info; } }
-                ),
+                replyCallback: async (replyText, aiResult) => {
+                  const latestWs = loadDB().workspaces?.[userId] || ws;
+                  return sendAiReplyWithProductMedia(
+                    sock,
+                    remoteJid,
+                    replyText,
+                    aiResult,
+                    {
+                      onLastSent: (info) => { lastSentAudioReply = info; },
+                      noEmoji: hasEmojiForbidden(latestWs?.business?.dontRules)
+                    }
+                  );
+                },
                 markUnreadCallback: async (targetConvId) => {
                   if (lastSentAudioReply) await new Promise(r => setTimeout(r, 500));
                   const latestDb = loadDB();
@@ -2315,13 +2351,19 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                 timestamp: msgIsoTs,
                 msgId: waId,
                 _alreadyQueued: true,
-                replyCallback: async (replyText, aiResult) => sendAiReplyWithProductMedia(
-                  sock,
-                  remoteJid,
-                  replyText,
-                  aiResult,
-                  { onLastSent: (info) => { lastSentTextReply = info; } }
-                ),
+                replyCallback: async (replyText, aiResult) => {
+                  const latestWs = loadDB().workspaces?.[userId] || ws;
+                  return sendAiReplyWithProductMedia(
+                    sock,
+                    remoteJid,
+                    replyText,
+                    aiResult,
+                    {
+                      onLastSent: (info) => { lastSentTextReply = info; },
+                      noEmoji: hasEmojiForbidden(latestWs?.business?.dontRules)
+                    }
+                  );
+                },
                 markUnreadCallback: async (targetConvId) => {
                   if (lastSentTextReply) await new Promise(r => setTimeout(r, 500));
                   const latestDb = loadDB();

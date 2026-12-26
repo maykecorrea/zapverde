@@ -142,6 +142,467 @@ function checkCourtesyOrAck(raw = '') {
   return /^(?:(?:show|top|blz|beleza|otimo|perfeito|fechado|fechou|valeu|vlw|tmj|flw|obg|obgd|obrigad[oa]|muito\s+obrigad[oa]|pfv|por\s+favor|ok|okay|ta\s+bom|tudo\s+bem|tranquilo|maravilha|combinado|boa|isso|certo|aham|uhum|kkk+|rs(?:rs)*|haha+(?:ha)*|hehe+(?:he)*|hue+)(?:\s+|$)){1,4}$/.test(norm);
 }
 
+function hasEmojiForbidden(dontRules = '') {
+  return /\b(nao|n|sem|nunca|evit\w*|proibid\w*|zero|jamais)\b[^.\n]{0,25}\bemoj/i.test(String(dontRules || ''));
+}
+
+function stripEmojisPreserveLines(text = '') {
+  return String(text || '')
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]+/gu, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ +\n/g, '\n')
+    .replace(/\n +/g, '\n')
+    .trim();
+}
+
+function formatCardCaptionSafe(product, { noEmoji = false } = {}) {
+  const caption = formatProductCardCaption(product, { noEmoji });
+  return noEmoji ? stripEmojisPreserveLines(caption) : caption;
+}
+
+function isMissingItemsComplaintCue(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return false;
+  return /\b(pq\s+(?:vc\s+|voce\s+)?(?:n|nao|num)\s+(?:me\s+)?mand(?:o|ou)|por\s*que\s+(?:vc\s+|voce\s+)?(?:n|nao|num)\s+(?:me\s+)?mand(?:o|ou)|mand(?:o|ou)\s+(?:tudo|td)\s+junto|mand(?:o|ou)\s+separado|nao\s+mand(?:o|ou)\s+(?:tudo|td)|n\s+mand(?:o|ou)\s+(?:tudo|td)|(?:tudo|td)\s+junto|faltou|ta\s+faltando|esta\s+faltando|ficou\s+faltando|veio\s+faltando|nao\s+veio|n\s+veio|nao\s+mand(?:o|ou)|n\s+mand(?:o|ou))\b/.test(norm);
+}
+
+function productMatchesCategoryLocal(product, targetCategory) {
+  if (!targetCategory) return true;
+  const targetNorm = normalizeSearchText(targetCategory);
+  const pCatNorm = normalizeSearchText(product?.category || '');
+  const pCatTokens = new Set(canonicalizeQueryTokens(product?.category || ''));
+
+  if (targetNorm === 'refrigerante') {
+    return pCatTokens.has('refrigerante') || pCatNorm.includes('refri') || pCatNorm.includes('soda');
+  }
+  if (targetNorm === 'cerveja') {
+    return pCatTokens.has('cerveja') || pCatNorm.includes('chopp') || pCatNorm.includes('beer');
+  }
+  if (targetNorm === 'agua') {
+    return pCatTokens.has('agua') || pCatTokens.has('galao') || pCatNorm.includes('mineral');
+  }
+  if (targetNorm === 'gas') {
+    return pCatTokens.has('gas') || pCatNorm.includes('botijao') || pCatNorm.includes('glp');
+  }
+  if (pCatNorm === targetNorm) return true;
+  const targetToks = canonicalizeQueryTokens(targetCategory).filter(t => t.length >= 3);
+  return targetToks.length > 0 && targetToks.every(t => pCatTokens.has(t) || pCatNorm.includes(t));
+}
+
+function detectBrandLabel(product) {
+  if (!product) return '';
+  if (typeof catalogSearch.detectDisplayBrand === 'function') {
+    return String(catalogSearch.detectDisplayBrand(product) || '').trim();
+  }
+  const toks = getDistinctiveQueryTokens(canonicalizeQueryTokens(product.name || ''));
+  return toks[0] ? toks[0].charAt(0).toUpperCase() + toks[0].slice(1) : '';
+}
+
+function canonicalBrandKey(brandLabel = '') {
+  return canonicalizeQueryTokens(brandLabel).join(' ') || normalizeSearchText(brandLabel);
+}
+
+function findProductPositionInReply(product, replyText = '') {
+  const fullReply = String(replyText || '');
+  if (!fullReply || !product?.name) return -1;
+
+  const pNameNorm = normalizeSearchText(product.name);
+  const pToks = canonicalizeQueryTokens(product.name);
+  const pSizes = extractSizes(product.name);
+  const pIsZero = hasZeroFlag(product.name);
+  const pIsRet = hasRetornavelFlag(product.name);
+  const pComGas = hasComGasFlag(product.name);
+  const pSemGas = hasSemGasFlag(product.name);
+  const pDistinct = Array.from(new Set(getDistinctiveQueryTokens(pToks)));
+
+  const lines = fullReply.split(/\r?\n/);
+  let cursor = 0;
+
+  for (const line of lines) {
+    const lineStart = cursor;
+    cursor += line.length + 1;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^[•\-*]?\s*\*?(?:descri[cç][aã]o|pre[cç]o|no\s+pix|status|link|valor|total|pagamento)\s*:?\*?/i.test(trimmed)) {
+      continue;
+    }
+
+    const lNorm = normalizeSearchText(line);
+    if (!lNorm) continue;
+    const lToks = canonicalizeQueryTokens(line);
+    const lSet = new Set(lToks);
+    const lSizes = extractSizes(line);
+
+    if (hasZeroFlag(line) !== pIsZero) continue;
+    if (hasRetornavelFlag(line) !== pIsRet) continue;
+    if (pComGas && !hasComGasFlag(line)) continue;
+    if (pSemGas && !hasSemGasFlag(line)) continue;
+    if (pSizes.length > 0) {
+      if (lSizes.length === 0) continue;
+      if (!pSizes.some(sz => lSizes.includes(sz))) continue;
+      if (lSizes.some(sz => !pSizes.includes(sz))) continue;
+    } else if (lSizes.length > 0) {
+      continue;
+    }
+
+    if (pNameNorm.length >= 3 && lNorm.includes(pNameNorm)) {
+      return lineStart;
+    }
+    if (pDistinct.length > 0) {
+      const matched = pDistinct.filter(dt => lSet.has(dt)).length;
+      if (lSet.has(pDistinct[0]) && matched >= Math.ceil(pDistinct.length * 0.6)) {
+        return lineStart;
+      }
+    }
+  }
+  return -1;
+}
+
+function orderMatchedProductsByReply(matchedProducts = [], replyText = '') {
+  if (!Array.isArray(matchedProducts) || matchedProducts.length <= 1) {
+    return Array.isArray(matchedProducts) ? matchedProducts.slice() : [];
+  }
+  return matchedProducts
+    .map((item, idx) => ({ item, idx, pos: findProductPositionInReply(item, replyText) }))
+    .sort((a, b) => {
+      const aFound = a.pos >= 0;
+      const bFound = b.pos >= 0;
+      if (aFound !== bFound) return aFound ? -1 : 1;
+      if (aFound && a.pos !== b.pos) return a.pos - b.pos;
+      return a.idx - b.idx;
+    })
+    .map(x => x.item);
+}
+
+function countListedOptionsInReply(replyText = '') {
+  const lines = String(replyText || '').split(/\r?\n/);
+  const metaBulletRe = /^\s*(?:•|-|\*)\s*\*?(?:pre[cç]o|no\s+pix|descri[cç][aã]o|status|link|obs(?:erva[cç][aã]o)?|valor|total|pagamento|endere[cç]o|hor[aá]rio|whatsapp|telefone)\s*:?\*?/i;
+  const bulletRe = /^\s*(?:•|-|\*|\d+[.)])\s+\S/;
+  const cardHeaderRe = /^\s*(?:[\p{Extended_Pictographic}\uFE0F\u200D]+\s*)?\*[^*\n]{3,90}\*\s*$/u;
+  const nextMetaRe = /^\s*(?:•|-|\*)\s*\*?(?:pre[cç]o|valor|no\s+pix|descri[cç][aã]o|status)\s*:?\*?/i;
+
+  let count = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    if (bulletRe.test(line)) {
+      if (!metaBulletRe.test(line)) count += 1;
+      continue;
+    }
+    if (cardHeaderRe.test(line)) {
+      for (let j = i + 1; j < lines.length; j++) {
+        if (!lines[j].trim()) continue;
+        if (nextMetaRe.test(lines[j])) count += 1;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
+function sanitizeDualOptionPhrase(replyText = '') {
+  const raw = String(replyText || '');
+  if (!raw) return raw;
+  if (!/\b(?:qual\s+(?:entre\s+[ao]s\s+d(?:uas|ois)|d[ao]s\s+d(?:uas|ois))|entre\s+[ao]s\s+d(?:uas|ois)|d[ao]s\s+d(?:uas|ois)\s+op[cç][oõ]es)\b/i.test(raw)) {
+    return raw;
+  }
+  if (countListedOptionsInReply(raw) < 3) return raw;
+  const matchCase = (matched, replacement) =>
+    /^[A-Z]/.test(matched) ? replacement.charAt(0).toUpperCase() + replacement.slice(1) : replacement;
+  return raw
+    .replace(/\bentre\s+[ao]s\s+d(?:uas|ois)\s+op[cç][oõ]es,?\s+qual\b/gi, m => matchCase(m, 'qual dessas opções'))
+    .replace(/\bqual\s+entre\s+[ao]s\s+d(?:uas|ois)(?:\s+op[cç][oõ]es)?\b/gi, m => matchCase(m, 'qual dessas opções'))
+    .replace(/\bentre\s+[ao]s\s+d(?:uas|ois),?\s+qual\b/gi, m => matchCase(m, 'qual dessas opções'))
+    .replace(/\bqual\s+d[ao]s\s+d(?:uas|ois)(?:\s+op[cç][oõ]es)?\b/gi, m => matchCase(m, 'qual dessas opções'))
+    .replace(/\bentre\s+[ao]s\s+d(?:uas|ois)(?:\s+op[cç][oõ]es)?\b/gi, m => matchCase(m, 'qual dessas opções'))
+    .replace(/\bd[ao]s\s+d(?:uas|ois)\s+op[cç][oõ]es\b/gi, m => matchCase(m, 'dessas opções'));
+}
+
+function sortProductsByPriceAsc(list = []) {
+  return [...list].sort((a, b) => {
+    const pa = parseMoneyVal(a?.price || '');
+    const pb = parseMoneyVal(b?.price || '');
+    if (pa > 0 && pb > 0 && pa !== pb) return pa - pb;
+    if ((pa > 0) !== (pb > 0)) return pa > 0 ? -1 : 1;
+    return String(a?.name || '').localeCompare(String(b?.name || ''), 'pt-BR');
+  });
+}
+
+function getCategorySizePool(products = [], category = '', sizes = [], classification = null, maxItems = 10) {
+  const active = (Array.isArray(products) ? products : []).filter(p => p && p.active !== false);
+  const attrs = classification?.attributes || {};
+  const sizeList = Array.isArray(sizes) ? sizes : [];
+  let filtered = active.filter(p => {
+    if (category && !productMatchesCategoryLocal(p, category)) return false;
+    if (sizeList.length > 0) {
+      const pSizes = extractSizes(p.name || '');
+      if (!sizeList.some(sz => pSizes.includes(sz))) return false;
+    }
+    if (attrs.wantsZero && !hasZeroFlag(p.name || '')) return false;
+    if (attrs.excludesZero && hasZeroFlag(p.name || '')) return false;
+    if (attrs.wantsRetornavel && !hasRetornavelFlag(p.name || '')) return false;
+    if (attrs.wantsDescartavel && hasRetornavelFlag(p.name || '')) return false;
+    if (attrs.wantsComGas && !hasComGasFlag(p.name || '')) return false;
+    if (attrs.wantsSemGas && !hasSemGasFlag(p.name || '')) return false;
+    return true;
+  });
+  if (filtered.length > 0 && !attrs.wantsRetornavel) {
+    const nonRet = filtered.filter(p => !hasRetornavelFlag(p.name || ''));
+    if (nonRet.length > 0 && !sizeList.includes('20l')) {
+      filtered = nonRet;
+    }
+  }
+  return sortProductsByPriceAsc(dedupIdenticalPromptSkus(filtered)).slice(0, maxItems);
+}
+
+function findRecentCategorySizeContext(products = [], filteredHistory = [], incomingText = '', { allowCategoryOnly = false } = {}) {
+  const recent = Array.isArray(filteredHistory) ? filteredHistory.slice(-8) : [];
+  const normIn = normalizeSearchText(incomingText);
+  let fallbackBrandCatSize = null;
+  let fallbackCatOnly = null;
+  let fallbackBrand = null;
+  let custTurnsChecked = 0;
+
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const msg = recent[i];
+    if (!msg || msg.sender !== 'customer' || !msg.text) continue;
+    const mNorm = normalizeSearchText(msg.text);
+    if (!mNorm || mNorm === normIn) continue;
+    if (checkConfusionCue(msg.text) || isMetaOrComplaintMessage(msg.text) || isMissingItemsComplaintCue(msg.text) || checkCourtesyOrAck(msg.text) || isPureCancelCue(msg.text) || isBareOptionModifierMessage(msg.text)) {
+      continue;
+    }
+    custTurnsChecked += 1;
+    const cls = classifyQueryIntent(msg.text);
+    const sizes = Array.isArray(cls?.attributes?.sizes) ? cls.attributes.sizes : [];
+
+    // Prefer the most recent broad category+size query (e.g. "Aguas 20l") within the last 3 substantive turns
+    if (cls.matchedCategory && sizes.length > 0 && !cls.matchedBrand && custTurnsChecked <= 3) {
+      const items = getCategorySizePool(products, cls.matchedCategory, sizes, cls, 10);
+      if (items.length > 0) {
+        const sizeLabel = sizes.map(s => s.toUpperCase().replace('.', ',')).join('/');
+        return {
+          category: cls.matchedCategory,
+          sizes,
+          brand: null,
+          label: `${cls.matchedCategory} ${sizeLabel}`,
+          items,
+          sourceText: msg.text
+        };
+      }
+    }
+    if (!fallbackBrandCatSize && cls.matchedCategory && sizes.length > 0 && custTurnsChecked <= 3) {
+      const items = getCategorySizePool(products, cls.matchedCategory, sizes, { ...cls, matchedBrand: null }, 10);
+      if (items.length > 0) {
+        const sizeLabel = sizes.map(s => s.toUpperCase().replace('.', ',')).join('/');
+        fallbackBrandCatSize = {
+          category: cls.matchedCategory,
+          sizes,
+          brand: cls.matchedBrand || null,
+          label: `${cls.matchedCategory} ${sizeLabel}`,
+          items,
+          sourceText: msg.text
+        };
+      }
+    }
+    if (!fallbackCatOnly && allowCategoryOnly && cls.matchedCategory && !cls.matchedBrand) {
+      const items = getCategorySizePool(products, cls.matchedCategory, [], cls, 10);
+      if (items.length > 0) {
+        fallbackCatOnly = {
+          category: cls.matchedCategory,
+          sizes: [],
+          brand: null,
+          label: cls.matchedCategory,
+          items,
+          sourceText: msg.text
+        };
+      }
+    }
+    if (!fallbackBrand && allowCategoryOnly && cls.matchedBrand) {
+      const active = (Array.isArray(products) ? products : []).filter(p => p && p.active !== false);
+      const bToks = canonicalizeQueryTokens(cls.matchedBrand).filter(t => t.length >= 2);
+      const bItems = active.filter(p => {
+        const pSet = new Set(canonicalizeQueryTokens(p.name || ''));
+        return bToks.length > 0 && bToks.every(bt => pSet.has(bt));
+      });
+      const deduped = sortProductsByPriceAsc(dedupIdenticalPromptSkus(bItems)).slice(0, 10);
+      if (deduped.length > 0) {
+        fallbackBrand = {
+          category: cls.matchedCategory || '',
+          sizes: [],
+          brand: cls.matchedBrand,
+          label: cls.matchedBrand,
+          items: deduped,
+          sourceText: msg.text
+        };
+      }
+    }
+  }
+  return fallbackBrandCatSize || fallbackCatOnly || fallbackBrand || null;
+}
+
+function buildHistoryContextCategoryRecovery({ products = [], filteredHistory = [], incomingText = '', customerName = 'Cliente', noEmoji = false, allowCategoryOnly = true } = {}) {
+  const ctx = findRecentCategorySizeContext(products, filteredHistory, incomingText, { allowCategoryOnly });
+  if (!ctx || !Array.isArray(ctx.items) || ctx.items.length === 0) return null;
+  const hi = getCustomerFirstGreeting(customerName);
+  const missingCue = isMissingItemsComplaintCue(incomingText);
+  const lines = [
+    missingCue
+      ? `${hi} Desculpa por não ter mandado tudo junto antes! Seguem todas as *${ctx.items.length} opções* de *${ctx.label}*:`
+      : `${hi} Desculpa pela confusão! Seguem as *${ctx.items.length} opções* de *${ctx.label}*:`,
+    ''
+  ];
+  for (const p of ctx.items) {
+    const priceStr = p.price ? `R$ ${p.price}` : 'Sob consulta';
+    const pixStr = p.pixPrice ? ` (Pix: R$ ${p.pixPrice})` : '';
+    const statusStr = p.availability === 'esgotado'
+      ? ' _[Esgotado]_'
+      : (p.availability === 'ultimas_unidades' ? ' _[Últimas unid.]_' : '');
+    lines.push(`• *${p.name}* — ${priceStr}${pixStr}${statusStr}`);
+  }
+  const closing = ctx.items.length >= 3
+    ? `Qual dessas opções você prefere?${noEmoji ? '' : ' 😊'}`
+    : (ctx.items.length === 2 ? `Qual das duas você prefere?${noEmoji ? '' : ' 😊'}` : `Posso separar o seu pedido?${noEmoji ? '' : ' 😊'}`);
+  lines.push('', closing);
+  return {
+    reply: lines.join('\n'),
+    leadSummary: `Retomada ${ctx.label} (${ctx.items.length} opções)`.slice(0, 80),
+    context: ctx
+  };
+}
+
+function extractRequestedQtyFromText(raw = '') {
+  const cleaned = String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/r\$\s*\d+(?:[.,]\d+)*/gi, ' ')
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:ml|mls|l|lt|lts|litro|litros|kg|kgs|g|gr|h|hs|hora|horas|min|reais)\b/gi, ' ')
+    .replace(/\b(?:rua|r\.|av\.?|avenida|alameda|travessa|apto|bloco|casa|n[º°]?)\s+[a-z0-9\s]{0,20}\b/gi, ' ')
+    .replace(/\b\d{1,2}:\d{2}\b/g, ' ');
+  const mVerb = cleaned.match(/\b(?:quero|queria|envie|envia|manda|mande|bota|poe|coloca|separa|ve|pegar|levar|so|apenas)\s+(\d{1,2})\b/);
+  if (mVerb) return mVerb[1];
+  const mUnit = cleaned.match(/\b(\d{1,2})\s*(?:x\s*)?(?:agua|aguas|cerveja|cervejas|refri|refrigerante|coca|fanta|guarana|heineken|skol|brahma|amstel|galao|galoes|garrafa|garrafas|lata|latas|latao|litrao|pack|fardo|caixa|unidade|unidades|botijao|gas|aquavita|aquatuba|levity|vanagua|ibira)\b/);
+  if (mUnit) return mUnit[1];
+  return '';
+}
+
+function buildConversationContextSummary({ filteredHistory = [], incomingText = '', products = [], classification = null } = {}) {
+  const recent = Array.isArray(filteredHistory) ? filteredHistory.slice(-8) : [];
+  if (recent.length === 0) return '';
+
+  const activeProducts = (Array.isArray(products) ? products : []).filter(p => p && p.active !== false);
+  const byId = new Map(activeProducts.map(p => [String(p.id), p]));
+
+  let activeCat = classification?.matchedCategory || '';
+  let activeBrand = classification?.matchedBrand || '';
+  let activeSizes = Array.isArray(classification?.attributes?.sizes) ? [...classification.attributes.sizes] : [];
+  let requestedQty = extractRequestedQtyFromText(incomingText);
+
+  const shownBrandMap = new Map(); // canonKey -> label
+  const shownCatSizeBrandKeys = new Set();
+  const addShownBrand = (p, matchesActiveCatSize = false) => {
+    const lbl = detectBrandLabel(p);
+    const key = canonicalBrandKey(lbl);
+    if (lbl && key) {
+      if (!shownBrandMap.has(key)) shownBrandMap.set(key, lbl);
+      if (matchesActiveCatSize) shownCatSizeBrandKeys.add(key);
+    }
+  };
+
+  // Pass 1: find active category/size/qty walking backwards through customer turns
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const msg = recent[i];
+    if (!msg || msg.sender !== 'customer' || !msg.text) continue;
+    if (!requestedQty) {
+      requestedQty = extractRequestedQtyFromText(msg.text);
+    }
+    if (checkConfusionCue(msg.text) || isMetaOrComplaintMessage(msg.text) || isMissingItemsComplaintCue(msg.text) || checkCourtesyOrAck(msg.text) || isPureCancelCue(msg.text) || isBareOptionModifierMessage(msg.text)) {
+      continue;
+    }
+    const cls = classifyQueryIntent(msg.text);
+    const sizes = Array.isArray(cls?.attributes?.sizes) ? cls.attributes.sizes : [];
+    if (!activeCat && cls.matchedCategory) activeCat = cls.matchedCategory;
+    if (!activeBrand && cls.matchedBrand) activeBrand = cls.matchedBrand;
+    if (activeSizes.length === 0 && sizes.length > 0 && (!activeCat || !cls.matchedCategory || cls.matchedCategory === activeCat)) {
+      activeSizes = sizes;
+    }
+  }
+
+  // Pass 2: brands already shown in assistant turns
+  for (const msg of recent) {
+    if (!msg || msg.sender !== 'assistant') continue;
+    const rawCards = Array.isArray(msg.productCards) ? msg.productCards : (Array.isArray(msg.matchedProducts) ? msg.matchedProducts : []);
+    for (const c of rawCards) {
+      const p = byId.get(String(c?.id || '')) || c;
+      if (!p?.name) continue;
+      const pSizes = extractSizes(p.name);
+      const inCatSize = Boolean(activeCat && productMatchesCategoryLocal(p, activeCat) && (activeSizes.length === 0 || activeSizes.some(sz => pSizes.includes(sz))));
+      addShownBrand(p, inCatSize);
+    }
+    if (msg.text && (msg.text.includes('R$') || msg.text.includes('•'))) {
+      for (const p of activeProducts) {
+        const pSizes = extractSizes(p.name || '');
+        const inCatSize = Boolean(activeCat && productMatchesCategoryLocal(p, activeCat) && (activeSizes.length === 0 || activeSizes.some(sz => pSizes.includes(sz))));
+        if (findProductPositionInReply(p, msg.text) >= 0) {
+          addShownBrand(p, inCatSize);
+        }
+      }
+    }
+  }
+
+  // Pass 3: brands NOT yet shown for active category+size (compact!)
+  const missingBrands = [];
+  if (activeCat && activeSizes.length > 0 && shownBrandMap.size > 0) {
+    const pool = getCategorySizePool(activeProducts, activeCat, activeSizes, null, 15);
+    const seenMiss = new Set();
+    for (const p of pool) {
+      const lbl = detectBrandLabel(p);
+      const key = canonicalBrandKey(lbl);
+      if (lbl && key && !shownCatSizeBrandKeys.has(key) && !seenMiss.has(key)) {
+        seenMiss.add(key);
+        missingBrands.push(lbl);
+      }
+    }
+  }
+
+  // Pass 4: pending question from last assistant turn
+  let pendingQuestion = '';
+  const lastAsst = [...recent].reverse().find(m => m && m.sender === 'assistant' && m.text);
+  if (lastAsst?.text) {
+    const clean = stripEmojisPreserveLines(lastAsst.text).replace(/[*_~`]/g, '');
+    const qMatches = clean.match(/[^.!?\n]{3,90}\?/g);
+    if (qMatches && qMatches.length > 0) {
+      pendingQuestion = qMatches[qMatches.length - 1].replace(/\s+/g, ' ').trim();
+      if (pendingQuestion.length > 50) pendingQuestion = `${pendingQuestion.slice(0, 47).trim()}...`;
+    }
+  }
+
+  const parts = [];
+  if (activeCat || activeBrand || activeSizes.length > 0) {
+    const sizeStr = activeSizes.length > 0 ? ` ${activeSizes.map(s => s.toUpperCase().replace('.', ',')).join('/')}` : '';
+    const tema = activeBrand && activeCat && !activeBrand.toLowerCase().includes(activeCat.toLowerCase())
+      ? `${activeBrand} (${activeCat}${sizeStr})`
+      : `${activeBrand || activeCat}${sizeStr}`;
+    parts.push(`Tema: ${tema.trim()}`);
+  }
+  if (requestedQty) {
+    parts.push(`Qtd: ${requestedQty}`);
+  }
+  if (shownBrandMap.size > 0) {
+    parts.push(`Já mostradas: ${Array.from(shownBrandMap.values()).slice(0, 6).join(', ')}`);
+  }
+  if (missingBrands.length > 0) {
+    parts.push(`Não mostradas ainda: ${missingBrands.slice(0, 5).join(', ')}`);
+  }
+  if (pendingQuestion) {
+    parts.push(`Pergunta aberta: "${pendingQuestion}"`);
+  }
+  if (parts.length === 0) return '';
+  let line = parts.join(' | ');
+  if (line.length > 260) line = `${line.slice(0, 257).trim()}...`;
+  return `\n- CONTEXTO DA CONVERSA: ${line}`;
+}
+
 function buildDedupedItemAnalysisPromptBlock(itemAnalysis) {
   const items = Array.isArray(itemAnalysis?.items) ? itemAnalysis.items : [];
   if (items.length === 0) return String(itemAnalysis?.summaryPromptBlock || '');
@@ -380,7 +841,7 @@ function extractSafeJsonObject(text = '') {
   throw new Error('Não foi possível extrair um JSON válido da resposta da IA.');
 }
 
-async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 1100, jsonMode = false }) {
+async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 1350, jsonMode = false }) {
   const activeKey = resolveGroqKey(apiKey);
   if (!activeKey) {
     throw new Error('Chave da API Groq não configurada no servidor.');
@@ -946,14 +1407,11 @@ function buildStructuredMultiItemReply(itemAnalysis, customerName = 'Cliente') {
 
 async function generateAssistantReply(args) {
   const out = await generateAssistantReplyInner(args);
-  const dontRules = String(args?.workspace?.business?.dontRules || '');
-  if (out && out.reply && /\b(nao|n|sem|nunca|evit\w*|proibid\w*|zero|jamais)\b[^.\n]{0,25}\bemoj/i.test(dontRules)) {
-    out.reply = String(out.reply)
-      .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]+/gu, '')
-      .replace(/[ \t]{2,}/g, ' ')
-      .replace(/ +\n/g, '\n')
-      .replace(/\n +/g, '\n')
-      .trim();
+  if (out && out.reply) {
+    out.reply = sanitizeDualOptionPhrase(out.reply);
+    if (hasEmojiForbidden(args?.workspace?.business?.dontRules)) {
+      out.reply = stripEmojisPreserveLines(out.reply);
+    }
   }
   return out;
 }
@@ -968,6 +1426,7 @@ async function generateAssistantReplyInner({
   pendingStockCheck = null
 }) {
   const biz = workspace.business || {};
+  const noEmoji = hasEmojiForbidden(biz.dontRules);
   const auto = workspace.automations || {};
   const products = (workspace.products || []).filter(p => p && p.active !== false);
 
@@ -1003,10 +1462,21 @@ async function generateAssistantReplyInner({
   });
   const classification = retrieval.classification;
   const queryIntent = classification.intent;
+  const isCategorySizeQuery = Boolean(
+    !classification.matchedBrand &&
+    classification.matchedCategory &&
+    Array.isArray(classification.attributes?.sizes) &&
+    classification.attributes.sizes.length > 0
+  );
   const filteredHistory = (history || [])
-    .filter(m => m && m.text && !isUntranscribedAudioPlaceholder(m));
+    .filter(m => m && m.text && !isUntranscribedAudioPlaceholder(m))
+    .map(m => m.sender ? m : ({
+      ...m,
+      sender: m.role === 'user' ? 'customer' : (m.role === 'assistant' || m.role === 'bot' ? 'assistant' : '')
+    }));
   const hasRealHistory = filteredHistory.length > 0;
-  const isMetaComplaint = Boolean(classification.isMetaComplaint || isMetaOrComplaintMessage(incomingText));
+  const isMissingComplaint = isMissingItemsComplaintCue(incomingText);
+  const isMetaComplaint = Boolean(classification.isMetaComplaint || isMetaOrComplaintMessage(incomingText) || isMissingComplaint);
   const isCourtesyAck = Boolean(classification.isCourtesyAck || checkCourtesyOrAck(incomingText));
   const isConfusionCue = checkConfusionCue(incomingText);
   const isPureCancel = isPureCancelCue(incomingText);
@@ -1362,6 +1832,28 @@ ${(matchedClient.items || []).length > 0
             merged.push(op);
           }
         }
+        // Ensure category+size queries (e.g. "Aguas 20l") include ALL unique matching category SKUs (e.g. Levity 20lt)
+        if (isCategorySizeQuery) {
+          const catSizeItems = getCategorySizePool(products, classification.matchedCategory, classification.attributes.sizes, classification, 15);
+          for (const cp of catSizeItems) {
+            if (cp && cp.id && !seenIds.has(cp.id)) {
+              seenIds.add(cp.id);
+              merged.push(cp);
+            }
+          }
+        }
+        // On missing-items complaints (e.g. "Mais pq vc n me mando td junto"), widen back to the recent category+size pool!
+        if (isMissingComplaint && hasRealHistory) {
+          const recentCtx = findRecentCategorySizeContext(products, filteredHistory, incomingText, { allowCategoryOnly: true });
+          if (recentCtx && Array.isArray(recentCtx.items)) {
+            for (const cp of recentCtx.items) {
+              if (cp && cp.id && !seenIds.has(cp.id)) {
+                seenIds.add(cp.id);
+                merged.push(cp);
+              }
+            }
+          }
+        }
         // Prevent catalog blindness on short reactions/follow-ups/meta-complaints ("QUE", "VIDRO", "DESCARTAVEL", "EU TE FIZ UMA PERGUNTA, OQUE")
         const canCarryForward = isMetaComplaint || isConfusionCue || isBareOptionFollowUp || !retrieval.isOutOfMenu;
         if (merged.length === 0 && canCarryForward && hasRealHistory) {
@@ -1400,7 +1892,7 @@ ${(matchedClient.items || []).length > 0
             } else if (msg.sender === 'customer') {
               const mNorm = normalizeSearchText(msg.text);
               if (!mNorm || mNorm === normIncoming) continue;
-              if (checkConfusionCue(msg.text) || isMetaOrComplaintMessage(msg.text) || checkCourtesyOrAck(msg.text) || isPureCancelCue(msg.text) || isBareOptionModifierMessage(msg.text)) {
+              if (checkConfusionCue(msg.text) || isMetaOrComplaintMessage(msg.text) || isMissingItemsComplaintCue(msg.text) || checkCourtesyOrAck(msg.text) || isPureCancelCue(msg.text) || isBareOptionModifierMessage(msg.text)) {
                 continue;
               }
               const prevAnalysis = analyzeRequestedItemsAgainstCatalog(activeList, { incomingText: msg.text, history: [] });
@@ -1463,6 +1955,9 @@ ${(matchedClient.items || []).length > 0
     : '';
 
   const isBroadListQuery = ['category_list', 'brand_list'].includes(queryIntent);
+  const conversationContextBlock = hasRealHistory
+    ? buildConversationContextSummary({ filteredHistory, incomingText, products, classification })
+    : '';
 
   const learnedKnowledgeBlock = learnedFaq.length > 0
     ? `\n- CONHECIMENTO APRENDIDO (USE direto, NÃO pergunte ao dono de novo):\n` +
@@ -1493,7 +1988,7 @@ ${catalogBlock}${itemAnalysisBlock}
 - Pagamento: *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*.
 - FAQ/Regras:
 ${biz.faq || 'Atendimento rápido e personalizado.'}${learnedKnowledgeBlock}${ownerRulesBlock}
-- Tom: ${biz.tone || 'Simpática, humana, clara e objetiva'}${clientHistoryBlock}${openOrderHintBlock}${pendingStockBlock}
+- Tom: ${biz.tone || 'Simpática, humana, clara e objetiva'}${clientHistoryBlock}${openOrderHintBlock}${pendingStockBlock}${conversationContextBlock}
 
 INTELIGÊNCIA CONVERSACIONAL:
 - Confusão ("que", "que?", "oq", "o que", "?", "hein", "como assim", "não entendi"): o cliente não entendeu sua msg anterior. Peça desculpa rápida e reformule o ponto-chave/escolha em 1 frase curta e clara (ex.: "Desculpa, fiquei confuso! Só preciso saber se você quer a Coca 1L de Vidro (R$ 6,50) ou Descartável (R$ 8,75) para fechar."). NUNCA despeje categorias nem abra stock_check.
@@ -1501,7 +1996,7 @@ INTELIGÊNCIA CONVERSACIONAL:
 - Gírias, typos e falas curtas ("qto", "coquinha", "convenho", "piks", "na vdd bota só 2", "troca por", "tira", "esquece", "deixa quieto"): interprete a intenção humana naturalmente. Ao corrigir item/qtd/pagamento de pedido aberto, use "intentType":"order" com "isUpdateToOpenOrder":true; ao cancelar ("esquece"/"deixa quieto"/"mudei de ideia"), nunca diga que já cancelou pedido no sistema (se houver pedido aberto, diga que anotou e o responsável vai confirmar), sem abrir stock_check.
 - Respostas curtas a opções já oferecidas ("vidro", "descartável", "lata", "zero", "normal", "pode ser", "essa", "a primeira", "a segunda"): resolva pelo histórico, sem stock_check/ask_owner.
 - Várias perguntas na mesma msg: responda cada uma de forma curta e em ordem.
-- SKUs iguais (mesma marca + volume + preço): trate como opção única; NUNCA pergunte "qual das duas?".
+- SKUs iguais (mesma marca + volume + preço): trate como opção única; NUNCA pergunte "qual das duas?". Com 3+ opções, nunca diga "qual das duas"/"entre as duas"/"qual dos dois" — diga "qual dessas opções".
 
 CATÁLOGO E FOTOS:
 1. Lista ampla (categoria/marca): máx. 8–10 opções curtas ("• *Nome* — R$ XX,XX"), avise se houver mais e pergunte preferência.${isBroadListQuery && !isExplicitPhotoRequest ? ' Sem pedido de foto: deixe "matchedProductIds": [].' : ''}
@@ -1563,7 +2058,7 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       apiKey: workspace.apiKeys?.groqKey,
       messages,
       temperature: 0.3,
-      maxTokens: 1100,
+      maxTokens: 1350,
       jsonMode: true
     });
 
@@ -1725,8 +2220,36 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       }
     } else if (isMetaComplaint && !pendingStockCheckOut) {
       const normInMeta = normalizeSearchText(incomingText);
+      const isAccessAskMeta = /\b(acesso|todos\s+os\s+produtos|todo\s+o\s+catalogo|nao\s+tem\s+acesso|n\s+tem\s+acesso|sem\s+acesso)\b/.test(normInMeta);
       const llmHallucinatedOnMeta = parsed.intentType === 'stock_check' || parsed.intentType === 'ask_owner' || (normInMeta.length >= 8 && normReplyCheck.includes(normInMeta));
-      if (llmHallucinatedOnMeta) {
+      if (isMissingComplaint && !isAccessAskMeta) {
+        const recovery = buildHistoryContextCategoryRecovery({
+          products,
+          filteredHistory,
+          incomingText,
+          customerName,
+          noEmoji,
+          allowCategoryOnly: false
+        });
+        const omittedAny = Boolean(
+          recovery &&
+          Array.isArray(recovery.context?.items) &&
+          recovery.context.items.some(p => findProductPositionInReply(p, replyText) < 0)
+        );
+        if (recovery && (llmHallucinatedOnMeta || omittedAny)) {
+          replyText = recovery.reply;
+        } else if (llmHallucinatedOnMeta) {
+          const detMeta = buildDeterministicCatalogReply({
+            products,
+            retrieval,
+            customerName,
+            business: biz,
+            whatsapp: workspace.whatsapp || {},
+            incomingText
+          });
+          replyText = detMeta.reply;
+        }
+      } else if (llmHallucinatedOnMeta) {
         const detMeta = buildDeterministicCatalogReply({
           products,
           retrieval,
@@ -1896,8 +2419,11 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
           intentType: finalIntentType,
           queryIntent,
           isExplicitPhotoRequest,
-          maxImages: 3
+          maxImages: (isBroadListQuery || isCategorySizeQuery) ? 10 : 3
         });
+    if (matchedProducts.length > 1) {
+      matchedProducts = dedupIdenticalPromptSkus(matchedProducts);
+    }
 
     // Recovery: if the product strictly exists in the active catalog, NEVER let a hallucinated stock denial / "vou verificar" / empty response hide it!
     const llmHallucinatedMissingProduct = (
@@ -1933,8 +2459,11 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       }
     }
 
-    // Guarantee organized card details ONLY for specific single-product lead queries (do NOT overwrite broad Option-A, meta/confusion/cancel, or structured multi-item replies!)
+    // Guarantee organized card details ONLY for specific lead queries without EVER silently dropping a 4th/5th product!
     if (!detectedOrder && finalIntentType === 'lead' && matchedProducts.length > 0 && !isBroadListQuery && !hasMultiCatalogHits && !isMetaComplaint && !isConfusionCue && !isPureCancel) {
+      const catSizeCompletePool = isCategorySizeQuery
+        ? getCategorySizePool(products, classification.matchedCategory, classification.attributes.sizes, classification, 10)
+        : [];
       const missingDetails = matchedProducts.some(p => {
         const hasDesc = Boolean(p.description && p.description.trim().length > 3 && !isInternalCodeOnlyDesc(p.description));
         const normReply = normalizeSearchText(replyText);
@@ -1944,9 +2473,57 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
         return missingDesc || missingPrice || !replyText.includes('•');
       });
       if (missingDetails) {
+        const dedupPrompt = dedupIdenticalPromptSkus(promptProducts);
+        const mentionedInReply = dedupPrompt
+          .map(p => ({ p, pos: findProductPositionInReply(p, replyText) }))
+          .filter(x => x.pos >= 0)
+          .sort((a, b) => a.pos - b.pos)
+          .map(x => x.p);
+
+        const rewriteProducts = [];
+        const seenRewrite = new Set();
+        const pushUnique = (p) => {
+          if (!p) return;
+          const key = p.id ? `id:${p.id}` : `nm:${normalizeSearchText(p.name || '')}`;
+          if (!seenRewrite.has(key)) {
+            seenRewrite.add(key);
+            rewriteProducts.push(p);
+          }
+        };
+        for (const p of mentionedInReply) pushUnique(p);
+        for (const p of catSizeCompletePool) pushUnique(p);
+        for (const p of matchedProducts) pushUnique(p);
+
+        const finalRewriteList = dedupIdenticalPromptSkus(
+          rewriteProducts.length > 0 ? rewriteProducts : matchedProducts
+        ).slice(0, 10);
         const hi = getCustomerFirstGreeting(customerName);
-        replyText = `${hi} Seguem os detalhes:\n\n${matchedProducts.map(formatProductCardCaption).join('\n\n')}\n\nPosso separar o seu pedido? 😊`;
+        const closingQuestion = finalRewriteList.length >= 3
+          ? `Qual dessas opções você prefere?${noEmoji ? '' : ' 😊'}`
+          : `Posso separar o seu pedido?${noEmoji ? '' : ' 😊'}`;
+        replyText = `${hi} Seguem os detalhes:\n\n${finalRewriteList.map(p => formatCardCaptionSafe(p, { noEmoji })).join('\n\n')}\n\n${closingQuestion}`;
+      } else if (catSizeCompletePool.length > 1) {
+        const omittedCatSize = catSizeCompletePool.filter(p => findProductPositionInReply(p, replyText) < 0);
+        if (omittedCatSize.length > 0) {
+          const isCardStyle = /•\s*\*?pre[cç]o\*?\s*:/i.test(replyText);
+          const extraBlock = isCardStyle
+            ? omittedCatSize.map(p => formatCardCaptionSafe(p, { noEmoji })).join('\n\n')
+            : omittedCatSize.map(p => {
+                const priceStr = p.price ? `R$ ${p.price}` : 'Sob consulta';
+                const pixStr = p.pixPrice ? ` (Pix: R$ ${p.pixPrice})` : '';
+                const statusStr = p.availability === 'esgotado'
+                  ? ' _[Esgotado]_'
+                  : (p.availability === 'ultimas_unidades' ? ' _[Últimas unid.]_' : '');
+                return `• *${p.name}* — ${priceStr}${pixStr}${statusStr}`;
+              }).join('\n');
+          replyText = `${replyText.trim()}\n\n${extraBlock}`.trim();
+        }
       }
+    }
+
+    // Keep matchedProducts strictly in the exact appearance order inside the final replyText
+    if (matchedProducts.length > 1) {
+      matchedProducts = orderMatchedProductsByReply(dedupIdenticalPromptSkus(matchedProducts), replyText);
     }
 
     const finalLeadStatus = (finalIntentType === 'stock_check' || finalIntentType === 'ask_owner')
@@ -1995,6 +2572,34 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
   } catch (err) {
     console.error('[AI Reply Error]:', err.message);
     if (queryIntent === 'meta_complaint' || isMetaComplaint) {
+      const normInErr = normalizeSearchText(incomingText);
+      const isAccessAskErr = /\b(acesso|todos\s+os\s+produtos|todo\s+o\s+catalogo|nao\s+tem\s+acesso|n\s+tem\s+acesso|sem\s+acesso)\b/.test(normInErr);
+      if (!isAccessAskErr && hasRealHistory) {
+        const recovery = buildHistoryContextCategoryRecovery({
+          products,
+          filteredHistory,
+          incomingText,
+          customerName,
+          noEmoji,
+          allowCategoryOnly: true
+        });
+        if (recovery) {
+          return {
+            intentType: 'lead',
+            queryIntent: 'meta_complaint',
+            isExplicitPhotoRequest: false,
+            reply: recovery.reply,
+            leadStatus: 'morno',
+            leadSummary: recovery.leadSummary,
+            matchedProducts: [],
+            pendingStockCheck: null,
+            detectedOrder: null,
+            detectedAppointment: null,
+            detectedProductInterest: null,
+            model: 'deterministic_meta_recovery'
+          };
+        }
+      }
       const detMeta = buildDeterministicCatalogReply({
         products,
         retrieval,
@@ -2080,6 +2685,38 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       whatsapp: workspace.whatsapp || {},
       incomingText
     });
+    if (
+      det.intentType === 'lead' &&
+      det.matchedProducts.length === 0 &&
+      !det.pendingStockCheck &&
+      hasRealHistory &&
+      (det.queryIntent === 'general' || String(det.reply || '').includes('Me diz qual produto, marca ou tamanho'))
+    ) {
+      const recovery = buildHistoryContextCategoryRecovery({
+        products,
+        filteredHistory,
+        incomingText,
+        customerName,
+        noEmoji,
+        allowCategoryOnly: true
+      });
+      if (recovery) {
+        return {
+          intentType: 'lead',
+          queryIntent: det.queryIntent,
+          isExplicitPhotoRequest: false,
+          reply: recovery.reply,
+          leadStatus: 'morno',
+          leadSummary: recovery.leadSummary,
+          matchedProducts: [],
+          pendingStockCheck: null,
+          detectedOrder: null,
+          detectedAppointment: null,
+          detectedProductInterest: null,
+          model: 'fallback_context_recovery'
+        };
+      }
+    }
     if (isOwnerConfirmedItem && det.intentType === 'stock_check') {
       const hi = getCustomerFirstGreeting(customerName);
       const priceNote = effectivePendingStockCheck.ownerPrice ? ` por *R$ ${effectivePendingStockCheck.ownerPrice}*` : '';
@@ -2100,7 +2737,7 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
     }
     const fallbackMatchedProducts = (queryIntent === 'order_candidate' && !isExplicitPhotoRequest)
       ? []
-      : det.matchedProducts;
+      : orderMatchedProductsByReply(det.matchedProducts, det.reply);
     return {
       intentType: det.intentType,
       queryIntent: det.queryIntent,
@@ -2386,5 +3023,7 @@ module.exports = {
   resolveMatchedCatalogProducts,
   extractEntitiesFromMultimodal,
   formatProductCardCaption,
+  hasEmojiForbidden,
+  sanitizeDualOptionPhrase,
   generateAssistantReply
 };
