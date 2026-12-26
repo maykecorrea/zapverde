@@ -5,6 +5,7 @@ const pino = require('pino');
 
 const { DATA_DIR, MAX_ACTIVE_CONV_MESSAGES, MAX_LEARNED_FAQ, pruneEphemeralData, loadDB, saveDB, addActivityLog } = require('./db');
 const { transcribeAudioBuffer, generateAssistantReply, formatProductCardCaption } = require('./aiEngine');
+const { isSuspiciousStockItemLabel } = require('./catalogSearch');
 const { dispatchN8nEvent } = require('./n8nBridge');
 const { canonicalizePaymentMethod, isConvenioPayment, syncOrderConvenioDebt } = require('./convenioHelper');
 const { computeAccessStatus } = require('./accessControl');
@@ -539,11 +540,23 @@ async function processIncomingMessage({
   });
 
   if (!conv.crm || typeof conv.crm !== 'object') conv.crm = {};
+  // Self-heal any stale/bogus pendingStockCheck left over from before the intent-guard fix
+  if (
+    conv.crm.pendingStockCheck?.status === 'awaiting_owner' &&
+    conv.crm.pendingStockCheck.kind !== 'faq' &&
+    isSuspiciousStockItemLabel(conv.crm.pendingStockCheck.itemName)
+  ) {
+    delete conv.crm.pendingStockCheck;
+  }
   let stockCheckAlertToOwner = null;
 
-  if ((aiResult.intentType === 'stock_check' || aiResult.intentType === 'ask_owner') && aiResult.pendingStockCheck) {
-    const sc = aiResult.pendingStockCheck;
-    const isFaq = aiResult.intentType === 'ask_owner' || sc.kind === 'faq';
+  const scCandidate = aiResult.pendingStockCheck;
+  const scIsFaq = aiResult.intentType === 'ask_owner' || scCandidate?.kind === 'faq';
+  const scIsValid = Boolean(scCandidate && (scIsFaq || !isSuspiciousStockItemLabel(scCandidate.itemName)));
+
+  if ((aiResult.intentType === 'stock_check' || aiResult.intentType === 'ask_owner') && scIsValid) {
+    const sc = scCandidate;
+    const isFaq = scIsFaq;
     const qCode = getNextPendingOwnerCode(ws);
     conv.crm.pendingStockCheck = {
       status: 'awaiting_owner',

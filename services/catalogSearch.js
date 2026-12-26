@@ -451,22 +451,41 @@ const KNOWN_DRINK_BRANDS = [
 
 const STOP_WORDS_PT = new Set([
   'a', 'o', 'as', 'os', 'e', 'ou', 'um', 'uma', 'uns', 'umas', 'de', 'da', 'do', 'das', 'dos',
-  'no', 'na', 'nos', 'nas', 'em', 'com', 'sem', 'para', 'pra', 'por', 'pro', 'que', 'qual',
-  'quais', 'quanto', 'quantos', 'quantas', 'ta', 'esta', 'estao', 'custa', 'custam', 'valor',
-  'preco', 'tem', 'temos', 'têm', 'voce', 'voces', 'vc', 'vcs', 'ai', 'aqui', 'la', 'me', 'te',
-  'se', 'eu', 'ele', 'ela', 'isso', 'esse', 'essa', 'este', 'esta', 'aquele', 'aquela', 'mais',
-  'menos', 'muito', 'muita', 'favor', 'pfv', 'pf', 'por', 'gentileza', 'pode', 'poderia',
-  'quero', 'queria', 'gostaria', 'preciso', 'manda', 'mande', 'mandar', 'envia', 'enviar',
-  'mostra', 'mostrar', 'ver', 've', 'olhar', 'saber', 'sobre', 'foto', 'imagem', 'tipo',
-  'opcao', 'opcoes', 'lista', 'cardapio', 'menu', 'catalogo', 'hoje', 'agora', 'oi', 'ola',
-  'opa', 'eae', 'bom', 'dia', 'boa', 'tarde', 'noite', 'tudo', 'bem', 'blz', 'beleza', 'salve',
-  'fala', 'pessoal', 'amigo', 'amiga', 'chefe', 'irmao', 'cara', 'mano', 'disponivel',
-  'disponiveis', 'vende', 'vendem', 'trabalha', 'trabalham', 'mesmo', 'ainda', 'ja', 'nao',
-  'sim', 'so', 'apenas', 'mim', 'tambem', 'tb', 'vcs', 'sera', 'ter', 'fazer', 'fechar',
-  'algum', 'alguma', 'alguns', 'algumas', 'algo', 'coisa', 'outra', 'outro', 'outras', 'outros',
-  'qualquer', 'boa', 'bom', 'boas', 'bons', 'melhor', 'barata', 'barato', 'cara', 'caro',
-  'diferente', 'especial', 'trincando', 'fria', 'frio', 'quente', 'consegue', 'arruma', 'galera',
-  'moco', 'moca', 'patrao', 'tamo', 'estou', 'estamos', 'tinha', 'tava', 'aceita', 'passa', 'fica'
+  'no', 'na', 'nos', 'nas', 'em', 'com', 'sem', 'para', 'pra', 'por', 'pro', 'pelo', 'pela',
+  'pelos', 'pelas', 'num', 'numa', 'que', 'q', 'qual', 'quais', 'quanto', 'quantos', 'quantas',
+  'ta', 'to', 'esta', 'estao', 'estou', 'estamos', 'tinha', 'tava', 'foi', 'vai', 'vao', 'vou',
+  'deu', 'ficou', 'custa', 'custam', 'valor', 'preco', 'precos', 'valores', 'tem', 'temos',
+  'voce', 'voces', 'vc', 'vcs', 'tu', 'ai', 'aqui', 'ali', 'la', 'me', 'te', 'se', 'eu', 'ele',
+  'ela', 'eles', 'elas', 'isso', 'nisso', 'esse', 'essa', 'esses', 'essas', 'este', 'estes',
+  'estas', 'aquele', 'aquela', 'mais', 'menos', 'muito', 'muita', 'mt', 'mto', 'pouco', 'pouca',
+  'favor', 'pfv', 'pf', 'gentileza', 'pode', 'poderia', 'consegue', 'conseguem', 'arruma',
+  'quero', 'queria', 'gostaria', 'preciso', 'precisa', 'precisam', 'manda', 'mande', 'mandar',
+  'mandou', 'envia', 'envie', 'enviar', 'enviou', 'mostra', 'mostre', 'mostrar', 'passa',
+  'passe', 'passar', 'ver', 've', 'olhar', 'saber', 'sabe', 'sabem', 'dizer', 'diz', 'diga',
+  'fala', 'fale', 'falei', 'disse', 'pedi', 'pediu', 'sobre', 'foto', 'imagem', 'video', 'audio',
+  'tipo', 'tipos', 'opcao', 'opcoes', 'lista', 'listar', 'cardapio', 'menu', 'catalogo', 'linha',
+  'linhas', 'variedade', 'variedades', 'categoria', 'categorias', 'marca', 'marcas', 'produto',
+  'produtos', 'item', 'itens', 'coisa', 'coisas', 'estoque', 'cadastrado', 'cadastrados',
+  'cadastrada', 'cadastradas', 'acesso', 'sistema', 'robo', 'bot', 'ia', 'atendente',
+  'atendimento', 'humano', 'pessoa', 'dono', 'responsavel', 'gerente', 'loja', 'empresa',
+  'pergunta', 'perguntas', 'perguntei', 'resposta', 'respostas', 'responde', 'respondeu',
+  'responder', 'entendi', 'entendeu', 'entender', 'certo', 'certa', 'errado', 'errada', 'erro',
+  'errou', 'bug', 'bugado', 'bugando', 'problema', 'problemas', 'duvida', 'duvidas', 'ajuda',
+  'ajudar', 'funciona', 'funcionando', 'direito', 'nada', 'ninguem', 'alguem', 'gente', 'nunca',
+  'sempre', 'comigo', 'contigo', 'hoje', 'ontem', 'amanha', 'agora', 'depois', 'antes', 'oi',
+  'ola', 'opa', 'eae', 'ei', 'alo', 'bom', 'dia', 'boa', 'tarde', 'noite', 'tudo', 'todo', 'toda',
+  'todos', 'todas', 'td', 'bem', 'blz', 'beleza', 'salve', 'vlw', 'obg', 'obrigado', 'obrigada',
+  'desculpa', 'espera', 'calma', 'pessoal', 'amigo', 'amiga', 'chefe', 'irmao', 'cara', 'mano',
+  'galera', 'moco', 'moca', 'patrao', 'tamo', 'disponivel', 'disponiveis', 'vende', 'vendem',
+  'vender', 'vendendo', 'trabalha', 'trabalham', 'mesmo', 'ainda', 'ja', 'nao', 'n', 'sim', 'so',
+  'apenas', 'mim', 'tambem', 'tb', 'tbm', 'eh', 'pq', 'porque', 'como', 'onde', 'quando', 'sera',
+  'ter', 'existe', 'existem', 'fazer', 'faz', 'fiz', 'fez', 'fechar', 'algum', 'alguma', 'alguns',
+  'algumas', 'algo', 'outra', 'outro', 'outras', 'outros', 'qualquer', 'boas', 'bons', 'melhor',
+  'barata', 'barato', 'caro', 'diferente', 'especial', 'trincando', 'fria', 'frio', 'quente',
+  'aceita', 'fica', 'tempo', 'hora', 'horas', 'minuto', 'minutos', 'vez', 'vezes', 'jeito',
+  'certeza', 'sentido', 'motivo', 'razao', 'ideia', 'nocao', 'pressa', 'fome', 'sede', 'novidade',
+  'cada', 'tanto', 'tanta', 'aqui', 'nesse', 'nessa', 'desse', 'dessa', 'deste', 'desta', 'com',
+  'qualidade', 'pior', 'maior', 'menor', 'real', 'reais', 'conta', 'favor', 'tipo'
 ]);
 
 const GENERIC_DRINK_WORDS = new Set([
@@ -484,8 +503,66 @@ const NON_PRODUCT_AVAIL_WORDS = new Set([
   'convenio', 'fiado', 'pix', 'cartao', 'debito', 'credito', 'dinheiro', 'pagamento',
   'horario', 'aberto', 'aberta', 'endereco', 'estacionamento', 'wifi', 'nota', 'fiscal',
   'cupom', 'retorno', 'agendamento', 'agenda', 'vaga', 'telefone', 'fixo', 'whatsapp', 'zap',
-  'numero', 'contato', 'link', 'site', 'app', 'combo', 'kit', 'pronta', 'retirada', 'balcao'
+  'numero', 'contato', 'link', 'site', 'app', 'combo', 'kit', 'pronta', 'retirada', 'balcao',
+  'bairro', 'bairros', 'rua', 'avenida', 'cidade', 'regiao', 'local', 'zona', 'centro',
+  'condominio', 'predio', 'casa', 'apartamento', 'apto', 'feriado', 'prazo', 'atacado',
+  'troca', 'evento', 'festa', 'orcamento', 'espera', 'fila', 'mesa', 'banheiro', 'sinal'
 ]);
+
+const STOCK_ITEM_FORBIDDEN_WORDS = new Set([
+  'vc', 'voce', 'vcs', 'tu', 'n', 'nao', 'num', 'todos', 'todas', 'tudo', 'todo', 'toda',
+  'acesso', 'pergunta', 'perguntas', 'perguntei', 'responde', 'respondeu', 'responder',
+  'entendi', 'entendeu', 'entender', 'produto', 'produtos', 'sistema', 'robo', 'bot', 'ia',
+  'atendente', 'atendimento', 'bug', 'bugado', 'bugando', 'erro', 'errou', 'errado',
+  'problema', 'certeza', 'ajuda', 'ajudar', 'consegue', 'conseguem', 'direito', 'ninguem',
+  'alguem', 'gente', 'vergonha', 'absurdo', 'repetir', 'parar', 'catalogo', 'cardapio', 'menu'
+]);
+
+function isSuspiciousStockItemLabel(label = '') {
+  const norm = normalizeSearchText(label);
+  if (!norm || norm.length < 2) return true;
+  const words = norm.split(' ').filter(Boolean);
+  if (words.length === 0 || words.length > 5) return true;
+  if (words.some(w => STOCK_ITEM_FORBIDDEN_WORDS.has(w))) return true;
+  return false;
+}
+
+function isCourtesyOrAckMessage(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return false;
+  return /^(?:nao\s+tem\s+problema|n\s+tem\s+problema|sem\s+problema|tranquilo|tudo\s+certo|de\s+boa|obrigado|obrigada|obg|valeu|vlw|brigado|brigada|ok|okay|blz|beleza|show|top|perfeito|maravilha|entendi|otimo|otima|pode\s+deixar|tabom|ta\s+bom|tudo\s+bem|joia)(?:\s+(?:obrigado|obrigada|obg|vlw|valeu|blz|beleza|amigo|amiga|querida|clara|viu|ta))?$/.test(norm);
+}
+
+function isMetaOrComplaintMessage(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return false;
+  if (isCourtesyOrAckMessage(norm)) return false;
+  // Direct bot negation / capability complaint (e.g. "vc n tem acesso", "voce nao responde", "bot nao entende")
+  if (/\b(vc|voce|vcs|tu|ele|robo|bot|ia|sistema|atendente)\s+(n|nao|num)\s+(tem|me\s+responde|responde|sabe|consegue|entend|acess|funciona|manda|envia|mostra)\b/.test(norm)) {
+    return true;
+  }
+  // Meta-complaints / unanswered-question cues
+  if (/\b(te\s+fiz\s+uma\s+pergunta|fiz\s+uma\s+pergunta|fiz\s+pergunta|nao\s+respondeu|n\s+respondeu|nao\s+me\s+respondeu|n\s+me\s+respondeu|nao\s+entendeu|n\s+entendeu|nao\s+entendi|n\s+entendi|sem\s+acesso|nao\s+tem\s+acesso|n\s+tem\s+acesso|responde\s+direito|para\s+de\s+repetir|voce\s+errou|vc\s+errou|ta\s+bugado|bugado|bugando|ta\s+errado|que\s+absurdo|nao\s+e\s+isso|n\s+e\s+isso|nao\s+perguntei\s+isso|eu\s+perguntei|vc\s+nao\s+ta\s+vendo|vc\s+n\s+ta\s+vendo|fala\s+comigo|me\s+responde|cade\s+a\s+resposta|e\s+ai\s+vai\s+responder|ta\s+funcionando|ta\s+ai)\b/.test(norm)) {
+    return true;
+  }
+  // "tem como me ajudar?" / "tem como repetir?"
+  if (/\btem\s+como\s+(?:me\s+)?(?:ajudar|explicar|falar|repetir|mostrar|ver|mandar|enviar|cancelar|corrigir|resolver)\b/.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function isCatalogOverviewQuery(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return false;
+  return (
+    /\b(cardapio|catalogo|menu)\b/.test(norm) ||
+    /\b(o\s+que|oq)\s+(vc|voce|vcs|voces)\s+(tem|vende|vendem|trabalha|trabalham)\b/.test(norm) ||
+    /\b(o\s+que|oq)\s+(tem|vende)\s+(ai|aqui|pra\s+vender|disponivel|hoje)\b/.test(norm) ||
+    /\b(quais|que)\s+(produtos|itens|coisas|opcoes|categorias|marcas)\s*(vc|voce|vcs|voces)?\s*(tem|vende|vendem|trabalha|trabalham)?\b/.test(norm) ||
+    /\b(todos\s+os\s+produtos|lista\s+de\s+produtos|listar\s+produtos|ver\s+tudo|mostrar\s+tudo|me\s+mostra\s+tudo|me\s+manda\s+tudo|manda\s+tudo|tudo\s+q(ue)?\s+(vc|voce|vcs|voces)\s+tem|tem\s+mais\s+alguma\s+coisa)\b/.test(norm)
+  );
+}
 
 const FLAVOR_TOKENS = new Set([
   'uva', 'laranja', 'limao', 'guarana', 'melancia', 'tangerina', 'morango',
@@ -771,7 +848,10 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
 
   const hasPriceAsk = /\b(quanto|valor|preco|custa|custam|sai por|sai a)\b/.test(norm);
   const hasProductEntity = Boolean(matchedBrand || matchedCategory || sizes.length > 0);
-  const hasCatalogListCue = /\b(quais|qual|lista|menu|cardapio|catalogo|opcoes|tem|vcs tem|voces tem|me manda os|me manda as|manda os|manda as)\b/.test(norm);
+  const hasCatalogListCue = /\b(quais|qual|lista|listar|menu|cardapio|catalogo|opcoes|variedades|todas|todos|tudo|mostra|mostrar|tem|vcs tem|voces tem|me manda os|me manda as|manda os|manda as|me manda todas|me manda todos|manda todas|manda todos)\b/.test(norm);
+  const isMetaComplaint = isMetaOrComplaintMessage(raw);
+  const isCourtesyAck = isCourtesyOrAckMessage(raw);
+  const isCatalogOverview = !hasProductEntity && !isOutOfMenuCandidate && !isStoreInfoSignal && !isPaymentInfoSignal && !isAppointmentSignal && isCatalogOverviewQuery(raw);
 
   const isGreetingOnly = (
     !hasProductEntity &&
@@ -780,23 +860,32 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     !isPaymentInfoSignal &&
     !isAppointmentSignal &&
     !isExplicitPhotoRequest &&
+    !isMetaComplaint &&
+    !isCatalogOverview &&
     !recentOpenOrder &&
     /^(?:oi+|ol[aá]+|opa|eae|e\s+a[ií]|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|td\s+bem|como\s+vai|salve|fala)(?:\s+(?:pessoal|tudo\s+bem|td\s+bem|boa\s+tarde|boa\s+noite|bom\s+dia|amigo|amiga|ai|clara|galera|gente|chefe|blz|beleza|como\s+vai|joia|certo))*$/.test(norm)
   );
 
-  // Order candidate detection (strictly exclude photo requests, bare questions, and out-of-menu)
-  const isOrderCandidate = !isOutOfMenuCandidate && !isExplicitPhotoRequest && (
+  // Order candidate detection (strictly exclude photo requests, bare/broad list requests, meta-complaints, and out-of-menu)
+  const isBroadListOrderExclusion = /\b(ver|saber|lista|listar|opcoes|variedades|quais|todas|todos|tudo|catalogo|cardapio|menu|categorias|marcas|precos|valores|mostra|mostre|mostrar)\b/.test(norm);
+  const isOrderCandidate = !isOutOfMenuCandidate && !isExplicitPhotoRequest && !isMetaComplaint && !isCourtesyAck && !isCatalogOverview && (
     (recentOpenOrder && (hasAddressDeliveryCtx || isConvenioPaymentPhrase || /\b(pix|dinheiro|cartao|debito|credito|retirar|retirada|pode confirmar|confirma|fechar|fecha)\b/.test(norm))) ||
     (isConvenioPaymentPhrase && !isPaymentQuestion) ||
-    (hasOrderVerb && (hasLeadingQty || /\b(esse|essa|isso|pedido|fechar)\b/.test(norm) || (hasProductEntity && hasSpecificVariant)) && !/\b(ver|saber|lista|opcoes|quais)\b/.test(norm)) ||
+    (hasOrderVerb && (hasLeadingQty || /\b(esse|essa|isso|pedido|fechar)\b/.test(norm) || (hasProductEntity && hasSpecificVariant)) && !isBroadListOrderExclusion) ||
     (hasLeadingQty && !/\b(quanto|qual|quais|foto|imagem|tem)\b/.test(norm))
   );
 
   let intent = 'general';
-  if (isOutOfMenuCandidate) {
+  if (isOutOfMenuCandidate && !(isMetaComplaint && !hasProductEntity)) {
     intent = 'stock_check_candidate';
   } else if (isGreetingOnly) {
     intent = 'greeting';
+  } else if (isMetaComplaint && !hasProductEntity) {
+    intent = 'meta_complaint';
+  } else if (isCourtesyAck && !hasProductEntity && !recentOpenOrder) {
+    intent = 'general';
+  } else if (isCatalogOverview) {
+    intent = 'catalog_overview';
   } else if (isOrderCandidate) {
     intent = 'order_candidate';
   } else if (isStoreInfoSignal && !hasProductEntity && !hasPriceAsk) {
@@ -808,9 +897,9 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   } else if (matchedBrand && !hasSpecificVariant && !hasPriceAsk && !isExplicitPhotoRequest) {
     intent = 'brand_list';
   } else if (matchedBrand && (hasSpecificVariant || hasPriceAsk || isExplicitPhotoRequest)) {
-    // e.g. "quais cocas colas vc tem?" with no size/zero -> brand_list above;
+    // e.g. "quais cocas colas vc tem?" / "me manda todas as cocas q vc tem" -> brand_list;
     // "quanto tá a coca 2l?" or "quero ver a foto da coca cola 350ml lata" -> product_exact!
-    if (!hasSpecificVariant && hasCatalogListCue && /\b(quais|opcoes|tipos|lista|todas|todos)\b/.test(norm)) {
+    if (!hasSpecificVariant && hasCatalogListCue && /\b(quais|opcoes|tipos|lista|todas|todos|tudo)\b/.test(norm)) {
       intent = 'brand_list';
     } else {
       intent = 'product_exact';
@@ -830,9 +919,12 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   // Only exclude Zero when querying a specific product/order without asking for Zero!
   const excludesZero = !wantsZero && (intent === 'product_exact' || intent === 'order_candidate');
 
-  const extractedItemName = isOutOfMenuCandidate
+  const rawExtracted = isOutOfMenuCandidate
     ? extractCleanItemName(raw, unknownBrandHint || raw)
     : (matchedBrand || (hasProductEntity ? extractCleanItemName(raw) : null));
+  const extractedItemName = (isOutOfMenuCandidate && isSuspiciousStockItemLabel(rawExtracted))
+    ? (unknownBrandHint ? extractCleanItemName(unknownBrandHint, '') : null)
+    : rawExtracted;
 
   return {
     intent,
@@ -854,6 +946,9 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     },
     isExplicitPhotoRequest,
     isOutOfMenuCandidate,
+    isMetaComplaint,
+    isCourtesyAck,
+    isCatalogOverview,
     unknownBrandHint,
     extractedItemName
   };
@@ -1081,15 +1176,16 @@ function retrieveCatalogForQuery(products = [], {
   const tokens = canonicalizeQueryTokens(incomingText);
   const normIn = normalizeSearchText(incomingText);
 
-  // Enrich classification dynamically for non-Top-Beer workspaces
-  if (!classification.matchedCategory && activeProducts.length > 0 && !classification.isOutOfMenuCandidate) {
+  // Enrich classification dynamically for non-Top-Beer workspaces (never hijack meta/overview/greetings!)
+  const skipDynamicCatalogMatch = ['greeting', 'store_info', 'payment_info', 'catalog_overview', 'meta_complaint'].includes(classification.intent) || classification.isCourtesyAck;
+  if (!skipDynamicCatalogMatch && !classification.matchedCategory && activeProducts.length > 0 && !classification.isOutOfMenuCandidate) {
     const dynCat = inferDynamicCategoryFromProducts(activeProducts, tokens);
     if (dynCat) {
       classification.matchedCategory = dynCat;
       if (classification.intent === 'general') classification.intent = 'category_list';
     }
   }
-  if (!classification.matchedBrand && !classification.isOutOfMenuCandidate && activeProducts.length > 0) {
+  if (!skipDynamicCatalogMatch && !classification.matchedBrand && !classification.isOutOfMenuCandidate && activeProducts.length > 0) {
     const dynBrand = inferDynamicBrandFromProducts(activeProducts, tokens);
     if (dynBrand && !classification.matchedCategory) {
       classification.matchedBrand = dynBrand;
@@ -1097,8 +1193,8 @@ function retrieveCatalogForQuery(products = [], {
     }
   }
 
-  // No catalog dump for greeting / store_info / payment_info
-  if (['greeting', 'store_info', 'payment_info'].includes(classification.intent)) {
+  // No catalog dump for greeting / store_info / payment_info / catalog_overview / meta_complaint / courtesy ack
+  if (['greeting', 'store_info', 'payment_info', 'catalog_overview', 'meta_complaint'].includes(classification.intent) || classification.isCourtesyAck) {
     return {
       classification,
       candidates: [],
@@ -1194,8 +1290,21 @@ function retrieveCatalogForQuery(products = [], {
     }
   }
 
-  // Check explicit availability questions ("tem X?", "vendem X?") for unknown non-catalog words
-  const isExplicitAvailAsk = /\b(tem|t[eê]m|vende|vendem|trabalha com|trabalham com)\b/.test(normIn);
+  // Check explicit availability questions ("tem X?", "vendem X?") for genuine unknown product/flavor tokens ONLY.
+  // NEVER fire on meta-complaints, negations ("n tem", "nao tem"), courtesy phrases, or broad brand/category list requests!
+  const hasNegatedTem = /\b(n|nao|num)\s+(tem|t[eê]m|vende|vendem)\b/.test(normIn);
+  const isNonProductPolicyAsk = tokens.some(t => NON_PRODUCT_AVAIL_WORDS.has(t)) && !classification.matchedBrand && !classification.matchedCategory;
+  const isBroadListPhrasing = /\b(todas|todos|tudo|quais|lista|listar|catalogo|cardapio|menu|opcoes|variedades|o que (vc|voce|vcs) tem)\b/.test(normIn) &&
+    (Boolean(classification.matchedBrand || classification.matchedCategory) && pool.length > 0);
+  const isExplicitAvailAsk = (
+    !classification.isMetaComplaint &&
+    !classification.isCourtesyAck &&
+    !classification.isCatalogOverview &&
+    !isNonProductPolicyAsk &&
+    !hasNegatedTem &&
+    !isBroadListPhrasing &&
+    /\b(tem|t[eê]m|vende|vendem|trabalha com|trabalham com)\b/.test(normIn)
+  );
   const distinctTokens = getDistinctiveQueryTokens(tokens);
   if (isExplicitAvailAsk && !matchesOwnerConfirmed && distinctTokens.length > 0) {
     const unmatchedDistinct = distinctTokens.filter(dt =>
@@ -1215,15 +1324,27 @@ function retrieveCatalogForQuery(products = [], {
         .flatMap(ck => canonicalizeQueryTokens(ck))
     );
     const trulyMissing = unmatchedDistinct.filter(dt => !brandTokSet.has(dt) && !catTokSet.has(dt));
-    if (trulyMissing.length > 0 && (!classification.matchedBrand || trulyMissing.some(t => !FLAVOR_TOKENS.has(t) || pool.length > 0))) {
-      // Check if customer asked for a brand/flavor literally absent from the filtered pool
-      const itemLabel = extractCleanItemName(incomingText, trulyMissing.join(' '));
+    // Trigger stock_check ONLY if every trulyMissing token looks like a real product/flavor word (not meta/conversational)
+    const missingCleanLabel = trulyMissing.length > 0
+      ? (classification.matchedBrand
+          ? `${classification.matchedBrand} ${extractCleanItemName(trulyMissing.join(' '), '')}`.trim()
+          : extractCleanItemName(incomingText, trulyMissing.join(' ')))
+      : '';
+    const candidateItemLabel = (missingCleanLabel && !isSuspiciousStockItemLabel(missingCleanLabel))
+      ? missingCleanLabel
+      : extractCleanItemName(trulyMissing.join(' '), '');
+    if (
+      trulyMissing.length > 0 &&
+      !trulyMissing.some(t => STOCK_ITEM_FORBIDDEN_WORDS.has(t)) &&
+      candidateItemLabel &&
+      !isSuspiciousStockItemLabel(candidateItemLabel)
+    ) {
       return {
         classification: {
           ...classification,
           isOutOfMenuCandidate: true,
           unknownBrandHint: trulyMissing[0],
-          extractedItemName: itemLabel,
+          extractedItemName: candidateItemLabel,
           intent: 'stock_check_candidate'
         },
         candidates: [],
@@ -1231,7 +1352,7 @@ function retrieveCatalogForQuery(products = [], {
         categorySummary,
         exactBrandMismatch: true,
         isOutOfMenu: true,
-        formattedSummaryText: `Item fora do catálogo: ${itemLabel}`
+        formattedSummaryText: `Item fora do catálogo: ${candidateItemLabel}`
       };
     }
   }
@@ -1926,6 +2047,19 @@ function cleanGreetingPrefix(customerName = '') {
   return `Oi ${first}!`;
 }
 
+function formatCategoryBullets(activeProducts = []) {
+  const counts = new Map();
+  for (const p of activeProducts) {
+    const c = String(p?.category || 'Produto').trim() || 'Produto';
+    counts.set(c, (counts.get(c) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([c, n]) => `• *${c}* (${n} ${n === 1 ? 'item' : 'itens'})`)
+    .join('\n');
+}
+
 function buildDeterministicCatalogReply({
   products = [],
   retrieval = null,
@@ -1942,14 +2076,26 @@ function buildDeterministicCatalogReply({
   const bizName = String(business?.name || 'nossa loja').trim();
   const assistantName = String(business?.assistantName || '').trim();
 
-  // 1. Out-of-menu -> deterministic stock_check (NEVER hours/address, NEVER "não temos"!)
+  // 1. Out-of-menu -> deterministic stock_check (NEVER hours/address, NEVER "não temos", NEVER bogus meta labels!)
   if (effRetrieval.isOutOfMenu) {
-    const itemName = String(
+    const rawCandidate = String(
       classification.extractedItemName ||
       classification.unknownBrandHint ||
-      String(incomingText || '').trim().slice(0, 60) ||
-      'esse item'
+      ''
     ).trim();
+    if (!rawCandidate || isSuspiciousStockItemLabel(rawCandidate)) {
+      const catBullets = formatCategoryBullets(activeProducts);
+      return {
+        intentType: 'lead',
+        queryIntent: 'catalog_overview',
+        reply: `${hi} Tenho acesso ao catálogo completo da *${bizName}*${activeProducts.length ? ` (*${activeProducts.length} produtos ativos*)` : ''}! 😊${catBullets ? `\n\n${catBullets}\n\nQual categoria ou marca você quer ver?` : ' Qual produto você procura?'}`,
+        leadStatus: 'morno',
+        leadSummary: 'Solicitou catálogo / esclarecimento',
+        matchedProducts: [],
+        pendingStockCheck: null
+      };
+    }
+    const itemName = rawCandidate;
     return {
       intentType: 'stock_check',
       queryIntent: classification.intent,
@@ -1962,6 +2108,58 @@ function buildDeterministicCatalogReply({
         qty: 1,
         notes: ''
       }
+    };
+  }
+
+  // 1b. Catalog overview ("o que vc tem?", "quais produtos?", "cardápio", "menu", "catálogo")
+  if (classification.intent === 'catalog_overview') {
+    const catBullets = formatCategoryBullets(activeProducts);
+    if (!catBullets) {
+      return {
+        intentType: 'lead',
+        queryIntent: 'catalog_overview',
+        reply: `${hi} Me diz qual produto ou serviço você está procurando que eu te ajudo rapidinho! 😊`,
+        leadStatus: 'morno',
+        leadSummary: 'Consultou catálogo geral',
+        matchedProducts: [],
+        pendingStockCheck: null
+      };
+    }
+    return {
+      intentType: 'lead',
+      queryIntent: 'catalog_overview',
+      reply: `${hi} Temos *${activeProducts.length} produtos ativos* no catálogo da *${bizName}*: 😊\n\n${catBullets}\n\nQual categoria ou marca você quer ver? (Ex: _"todas as cocas"_, _"cervejas"_, _"águas"_ ou _"gás"_)`,
+      leadStatus: 'morno',
+      leadSummary: 'Consultou catálogo geral',
+      matchedProducts: [],
+      pendingStockCheck: null
+    };
+  }
+
+  // 1c. Meta complaint / access doubt ("vc n tem acesso a todos os produtos", "te fiz uma pergunta")
+  if (classification.intent === 'meta_complaint') {
+    const normIn = normalizeSearchText(incomingText);
+    const isAccessAsk = /\b(acesso|todos\s+os\s+produtos|todo\s+o\s+catalogo|nao\s+tem\s+acesso|n\s+tem\s+acesso|sem\s+acesso|produtos)\b/.test(normIn);
+    const catBullets = formatCategoryBullets(activeProducts);
+    if (isAccessAsk && activeProducts.length > 0) {
+      return {
+        intentType: 'lead',
+        queryIntent: 'meta_complaint',
+        reply: `${hi} Tenho acesso sim aos *${activeProducts.length} produtos ativos* da *${bizName}*! 😊\n\n${catBullets}\n\nMe diz qual categoria ou marca você quer ver que eu já te envio tudo organizado em ordem com foto, preço e descrição!`,
+        leadStatus: 'morno',
+        leadSummary: 'Esclareceu acesso ao catálogo',
+        matchedProducts: [],
+        pendingStockCheck: null
+      };
+    }
+    return {
+      intentType: 'lead',
+      queryIntent: 'meta_complaint',
+      reply: `${hi} Desculpa pela confusão! 😊 Estou aqui para te ajudar.${catBullets ? `\n\nTenho acesso a *${activeProducts.length} produtos ativos*:\n${catBullets}\n\n` : ' '}Qual produto, marca ou categoria você estava procurando?`,
+      leadStatus: 'morno',
+      leadSummary: 'Reclamação / esclarecimento',
+      matchedProducts: [],
+      pendingStockCheck: null
     };
   }
 
@@ -2124,6 +2322,10 @@ module.exports = {
   retrieveCatalogForQuery,
   validateMatchedProductsForReply,
   buildDeterministicCatalogReply,
+  isMetaOrComplaintMessage,
+  isCourtesyOrAckMessage,
+  isCatalogOverviewQuery,
+  isSuspiciousStockItemLabel,
   detectDisplayBrand,
   sortProductsGroupedByBrand,
   selectOrderedShowcaseProducts,

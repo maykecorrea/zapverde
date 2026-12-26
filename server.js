@@ -1375,6 +1375,22 @@ app.post('/api/webhook/meta/:workspaceId', async (req, res) => {
 /* =========================================================================
    4. SIMULADOR DE WHATSAPP AO VIVO (TEXTO + GRAVAÇÃO DE ÁUDIO)
    ========================================================================= */
+app.post('/api/simulator/reset', authMiddleware, (req, res) => {
+  try {
+    const db = loadDB();
+    const ws = getOrCreateWorkspace(db, req.user);
+    const simTail = '999990000';
+    ws.conversations = (ws.conversations || []).filter(c => {
+      const ph = String(c.customerPhone || '').replace(/\D/g, '');
+      return !ph.endsWith(simTail);
+    });
+    saveDB(db);
+    res.json({ success: true, workspace: ws });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/simulator/message', authMiddleware, async (req, res) => {
   try {
     const { text, customerName = 'Cliente Teste', customerPhone = '5511999990000' } = req.body || {};

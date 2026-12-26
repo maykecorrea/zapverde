@@ -188,7 +188,7 @@ function buildSyntheticWorkspace(products) {
     id: 'ws_rt_synthetic',
     userId: 'usr_rt_synthetic',
     botPaused: false,
-    apiKeys: { groqKey: 'mock-key-offline-test' },
+    apiKeys: { groqKey: 'gsk_offline_mock_00000000000000000000' },
     business: {
       name: 'Distribuidora Teste RedTeam',
       niche: 'Bebidas, Água e Gás',
@@ -315,7 +315,7 @@ async function runOfflineSuite() {
   const restoreModuleLoad = installOptionalOfflineStubs();
   const origFetch = global.fetch;
   const origGroqKey = process.env.GROQ_API_KEY;
-  process.env.GROQ_API_KEY = 'mock-key-offline-test';
+  process.env.GROQ_API_KEY = 'gsk_offline_mock_00000000000000000000';
 
   const products = buildSyntheticCatalog();
   const ws = buildSyntheticWorkspace(products);
@@ -559,15 +559,18 @@ async function runOfflineSuite() {
           if (q === 'quais cocas colas vc tem') {
             assert.ok(nr.includes('coca'), `Expected Coca in reply: "${res.reply}"`);
             assert.ok(!hasAnyWord(nr, ['heineken', 'skol', 'brahma', 'aquavita', 'liquigas']), `Wrong brand leaked: "${res.reply}"`);
-            assert.strictEqual((res.matchedProducts || []).length, 0, `Broad query must send 0 photos, got ${(res.matchedProducts || []).length}`);
+            assert.ok((res.matchedProducts || []).length >= 1 && (res.matchedProducts || []).length <= 10, `Expected 1..10 ordered Coca cards, got ${(res.matchedProducts || []).length}`);
+            assert.ok((res.matchedProducts || []).every(mp => norm(mp.name).includes('coca')), `Non-Coca card leaked!`);
           } else if (q === 'refrigerantes') {
             assert.ok(hasAnyWord(nr, ['coca', 'fanta', 'guarana', 'refrigerante']), `Expected soda in reply: "${res.reply}"`);
             assert.ok(!hasAnyWord(nr, ['heineken', 'skol', 'brahma', 'amstel', 'ecobier', 'kaiser', 'liquigas']), `Beer/gas leaked into refrigerantes: "${res.reply}"`);
-            assert.strictEqual((res.matchedProducts || []).length, 0, `Broad category must send 0 photos`);
+            assert.ok((res.matchedProducts || []).length >= 1 && (res.matchedProducts || []).length <= 10, `Expected 1..10 ordered Refrigerante cards, got ${(res.matchedProducts || []).length}`);
+            assert.ok((res.matchedProducts || []).every(mp => mp.category === 'Refrigerante'), `Non-soda card leaked!`);
           } else if (q === 'cervejas') {
             assert.ok(hasAnyWord(nr, ['heineken', 'skol', 'brahma', 'amstel', 'cerveja']), `Expected beer in reply: "${res.reply}"`);
             assert.ok(!hasAnyWord(nr, ['coca', 'fanta', 'aquavita', 'liquigas']), `Soda/water/gas leaked into cervejas: "${res.reply}"`);
-            assert.strictEqual((res.matchedProducts || []).length, 0, `Broad category must send 0 photos`);
+            assert.ok((res.matchedProducts || []).length >= 1 && (res.matchedProducts || []).length <= 10, `Expected 1..10 ordered Cerveja cards, got ${(res.matchedProducts || []).length}`);
+            assert.ok((res.matchedProducts || []).every(mp => mp.category === 'Cerveja'), `Non-beer card leaked!`);
           } else if (q === 'coca cola 350ml lata') {
             assert.ok(nr.includes('350'), `Expected 350ml in reply: "${res.reply}"`);
             assert.ok(!nr.includes('zero'), `ZERO leaked into normal coca 350ml reply: "${res.reply}"`);
@@ -593,21 +596,18 @@ async function runOfflineSuite() {
     // ------------------------------------------------------------------
     console.log('\n--- Section C: Malicious / Hallucinated LLM JSON Injection ---');
 
-    await record('ai-dev', 'C1 LLM returns HEINEKEN ID on "me manda os refrigerantes" -> dropped & 0 cards', async () => {
-      global.fetch = async () => makeMockGroqResponse({
-        intentType: 'lead',
-        reply: 'Temos essas opções de refrigerante:\n• COCA COLA 2L — R$ 12,00\n• FANTA UVA 2L — R$ 10,00',
-        matchedProductIds: ['hnk_350', 'cc_2l'],
-        leadStatus: 'morno'
-      });
+    await record('ai-dev', 'C1 grouped "me manda os refrigerantes" -> deterministic ordered Refrigerante cards (0 Heineken!)', async () => {
+      global.fetch = async () => { throw new Error('Should not call LLM on deterministic grouped category_list'); };
       const res = await aiEngine.generateAssistantReply({
         workspace: ws,
         customerName: 'Cliente Teste',
         incomingText: 'me manda os refrigerantes',
         history: []
       });
+      assert.strictEqual(res.model, 'deterministic_grouped');
+      assert.ok(res.matchedProducts.length >= 3 && res.matchedProducts.length <= 10, `Expected 3..10 grouped cards, got ${res.matchedProducts.length}`);
       assert.ok(!res.matchedProducts.some(p => p.id === 'hnk_350'), 'HEINEKEN leaked into refrigerantes matchedProducts!');
-      assert.strictEqual(res.matchedProducts.length, 0, `Option A broad category without photo request must return [], got ${res.matchedProducts.map(p => p.id)}`);
+      assert.ok(res.matchedProducts.every(p => p.category === 'Refrigerante'), `Non-soda leaked: ${res.matchedProducts.map(p => p.name)}`);
     });
 
     await record('ai-dev', 'C2 LLM returns HEINEKEN ID even WITH explicit photo request on refrigerantes -> Heineken dropped', async () => {
@@ -702,20 +702,17 @@ async function runOfflineSuite() {
       assert.ok(res.detectedOrder && res.detectedOrder.total === 24, `Expected total=24, got ${res.detectedOrder?.total}`);
     });
 
-    await record('ai-dev', 'C7 LLM returns 3 photos on broad "quais cocas vc tem" -> Option A returns []', async () => {
-      global.fetch = async () => makeMockGroqResponse({
-        intentType: 'lead',
-        reply: 'Temos várias opções de Coca-Cola:\n• COCA COLA 350ML LATA — R$ 4,50\n• COCA COLA 2L — R$ 12,00\n• COCA COLA 600ML — R$ 7,00\nQual tamanho prefere?',
-        matchedProductIds: ['cc_350', 'cc_2l', 'cc_600'],
-        leadStatus: 'morno'
-      });
+    await record('ai-dev', 'C7 grouped "quais cocas vc tem" -> deterministic ordered Coca-Cola cards (ascending size, 0 other brands)', async () => {
+      global.fetch = async () => { throw new Error('Should not call LLM on deterministic grouped brand_list'); };
       const res = await aiEngine.generateAssistantReply({
         workspace: ws,
         customerName: 'Cliente Teste',
         incomingText: 'quais cocas vc tem',
         history: []
       });
-      assert.strictEqual(res.matchedProducts.length, 0, `Expected 0 photos on broad brand list, got ${res.matchedProducts.map(p => p.id)}`);
+      assert.strictEqual(res.model, 'deterministic_grouped');
+      assert.ok(res.matchedProducts.length >= 3 && res.matchedProducts.length <= 9, `Expected 3..9 Coca cards, got ${res.matchedProducts.length}`);
+      assert.ok(res.matchedProducts.every(p => norm(p.name).includes('coca')), 'Non-Coca leaked!');
     });
 
     await record('ai-dev', 'C8 LLM returns 2 wrong + 1 right on "quero ver a foto da coca cola 2l" -> ONLY cc_2l', async () => {
@@ -1103,11 +1100,10 @@ async function runOfflineSuite() {
         { label: 'order', aiResult: { intentType: 'order', matchedProducts: [sampleCard] } },
         { label: 'createdOrder', aiResult: { intentType: 'lead', createdOrder: { id: 'ord_1' }, matchedProducts: [sampleCard] } },
         { label: 'stock_check', aiResult: { intentType: 'stock_check', matchedProducts: [sampleCard] } },
+        { label: 'ask_owner', aiResult: { intentType: 'ask_owner', matchedProducts: [sampleCard] } },
         { label: 'store_info', aiResult: { intentType: 'store_info', matchedProducts: [sampleCard] } },
         { label: 'greeting', aiResult: { intentType: 'greeting', matchedProducts: [sampleCard] } },
-        { label: 'payment_info', aiResult: { intentType: 'payment_info', matchedProducts: [sampleCard] } },
-        { label: 'broad brand_list', aiResult: { intentType: 'lead', queryIntent: 'brand_list', isExplicitPhotoRequest: false, matchedProducts: [sampleCard] } },
-        { label: 'broad category_list', aiResult: { intentType: 'lead', queryIntent: 'category_list', isExplicitPhotoRequest: false, matchedProducts: [sampleCard] } }
+        { label: 'payment_info', aiResult: { intentType: 'payment_info', matchedProducts: [sampleCard] } }
       ];
 
       for (const tc of suppressCases) {
@@ -1118,6 +1114,21 @@ async function runOfflineSuite() {
         assert.strictEqual(sentPayloads.length, 1, `${tc.label}: expected 1 text message, sent ${sentPayloads.length}`);
         assert.ok(ids.length === 1 && waManager.wasRecentlySentByBot(ids[0]), `${tc.label}: sent waMsgId not remembered immediately!`);
       }
+
+      // Grouped brand_list / category_list -> sends grouped text + ordered photos underneath (up to 10)
+      sentPayloads.length = 0;
+      const groupedCards = ['cc_200', 'cc_350', 'cc_600', 'cc_2l'].map(id => products.find(p => p.id === id));
+      const grpIds = await waManager.sendAiReplyWithProductMedia(fakeSock, '5511900000001@s.whatsapp.net', 'Lista agrupada', {
+        intentType: 'lead',
+        queryIntent: 'brand_list',
+        isExplicitPhotoRequest: true,
+        matchedProducts: groupedCards
+      });
+      const grpImgs = sentPayloads.filter(s => s.payload.image);
+      assert.strictEqual(grpImgs.length, 4, `Grouped brand_list should send 4 ordered photos, got ${grpImgs.length}`);
+      assert.ok(grpImgs[0].payload.caption.indexOf('Preço') < grpImgs[0].payload.caption.indexOf('Descrição'), 'Caption must put Preço before Descrição!');
+      assert.strictEqual(grpIds.length, 5, 'Expected 1 text + 4 photos = 5 remembered IDs');
+      assert.ok(grpIds.every(id => waManager.wasRecentlySentByBot(id)), 'Grouped waMsgIds not remembered!');
 
       // Single exact product query -> 1 image with caption!
       sentPayloads.length = 0;
@@ -1159,6 +1170,187 @@ async function runOfflineSuite() {
         assert.strictEqual(waManager.wasRecentlySentByBot(id), true, `Sent ID ${id} was not remembered!`);
       }
     });
+    // ------------------------------------------------------------------
+    // SECTION E: Exact Transcript & Meta/Conversational/Quantifier Audit
+    // ------------------------------------------------------------------
+    console.log('\n--- Section E: Transcript Regression & Meta/Quantifier Guards ---');
+
+    await record('catalog-dev/ai-dev', 'E1 "me manda todas as cocas q vc tem" -> brand_list Coca-Cola ascending (NO stock_check!)', async () => {
+      global.fetch = async () => { throw new Error('Should short-circuit deterministically'); };
+      const res = await aiEngine.generateAssistantReply({
+        workspace: ws,
+        customerName: 'Cliente Teste',
+        incomingText: 'me manda todas as cocas q vc tem',
+        history: []
+      });
+      assert.strictEqual(res.intentType, 'lead', `Expected lead, got ${res.intentType}`);
+      assert.strictEqual(res.queryIntent, 'brand_list', `Expected brand_list, got ${res.queryIntent}`);
+      assert.strictEqual(res.pendingStockCheck, null, 'Must NOT trigger pendingStockCheck!');
+      assert.ok(res.matchedProducts.length >= 5, `Expected >=5 Coca cards, got ${res.matchedProducts.length}`);
+      assert.ok(res.matchedProducts.every(p => norm(p.name).includes('coca')), 'Non-Coca leaked!');
+      // First normal items must be strictly sorted ascending by size
+      const normalSizes = res.matchedProducts
+        .filter(p => !norm(p.name).includes('zero') && !norm(p.name).includes('retornavel'))
+        .map(p => catalogSearch.extractSortableSizeMl(p.name));
+      for (let i = 1; i < normalSizes.length; i++) {
+        assert.ok(normalSizes[i] >= normalSizes[i - 1], `Coca sizes out of ascending order: ${JSON.stringify(normalSizes)}`);
+      }
+      const cap = catalogSearch.formatProductCardCaption(res.matchedProducts[0]);
+      assert.ok(cap.indexOf('Preço') < cap.indexOf('Descrição'), 'Caption order must be Nome -> Preço -> Descrição!');
+    });
+
+    await record('catalog-dev/ai-dev', 'E2 "vc n tem acesso a todos os produtos" -> confirms catalog access & categories (NO stock_check!)', async () => {
+      const res = await aiEngine.generateAssistantReply({
+        workspace: ws,
+        customerName: 'Cliente Teste',
+        incomingText: 'vc n tem acesso a todos os produtos',
+        history: [],
+        pendingStockCheck: { status: 'awaiting_owner', kind: 'stock', itemName: 'Todas As Cocas Q Vc Tem', askedAt: new Date().toISOString() }
+      });
+      assert.strictEqual(res.intentType, 'lead', `Expected lead, got ${res.intentType}`);
+      assert.strictEqual(res.pendingStockCheck, null, 'Must NOT trigger pendingStockCheck!');
+      assert.ok(!norm(res.reply).includes('verificar'), `Must NOT echo verify message: "${res.reply}"`);
+      assert.ok(norm(res.reply).includes('acesso') && norm(res.reply).includes('refrigerante'), `Expected access + categories reply: "${res.reply}"`);
+    });
+
+    await record('ai-dev', 'E3 "te fiz uma pergunta" with stale bogus pendingStockCheck recovers prior Coca query!', async () => {
+      const res = await aiEngine.generateAssistantReply({
+        workspace: ws,
+        customerName: 'Cliente Teste',
+        incomingText: 'te fiz uma pergunta',
+        history: [
+          { sender: 'customer', text: 'me manda todas as cocas q vc tem' },
+          { sender: 'assistant', text: 'Oi! Vou verificar aqui rapidinho se temos *Todas As Cocas Q Vc Tem* disponível e já te retorno! 😊' },
+          { sender: 'customer', text: 'oi' },
+          { sender: 'assistant', text: 'Oi! Seja bem-vindo! Como posso te ajudar hoje?' }
+        ],
+        pendingStockCheck: { status: 'awaiting_owner', kind: 'stock', itemName: 'Todas As Cocas Q Vc Tem', askedAt: new Date().toISOString() }
+      });
+      assert.strictEqual(res.intentType, 'lead', `Expected lead, got ${res.intentType}`);
+      assert.strictEqual(res.pendingStockCheck, null, 'Must NOT trigger pendingStockCheck!');
+      assert.ok(!norm(res.reply).includes('todas as cocas q vc tem'), `Echoed bogus pending item: "${res.reply}"`);
+      assert.ok(norm(res.reply).includes('coca'), `Should answer the unanswered Coca question: "${res.reply}"`);
+      assert.ok(res.matchedProducts.length >= 5, `Expected Coca cards on recovery, got ${res.matchedProducts.length}`);
+    });
+
+    await record('catalog-dev/ai-dev', 'E4 catalog_overview queries ("o que vc tem?", "cardápio", "quais produtos vcs vendem")', async () => {
+      const overviewQueries = [
+        'o que vc tem ai?',
+        'quais produtos voces vendem?',
+        'manda o cardápio',
+        'menu',
+        'catalogo',
+        'me manda tudo q vc tem',
+        'todos os produtos'
+      ];
+      for (const q of overviewQueries) {
+        const res = await aiEngine.generateAssistantReply({
+          workspace: ws,
+          customerName: 'Cliente Teste',
+          incomingText: q,
+          history: []
+        });
+        assert.strictEqual(res.intentType, 'lead', `"${q}" expected lead, got ${res.intentType}`);
+        assert.strictEqual(res.queryIntent, 'catalog_overview', `"${q}" expected catalog_overview, got ${res.queryIntent}`);
+        assert.strictEqual(res.pendingStockCheck, null, `"${q}" must NOT trigger stock_check!`);
+        assert.strictEqual(res.matchedProducts.length, 0, `"${q}" must not spam photos`);
+        assert.ok(norm(res.reply).includes('cerveja') && norm(res.reply).includes('refrigerante'), `"${q}" missing categories: "${res.reply}"`);
+      }
+    });
+
+    await record('catalog-dev', 'E5 non-product "tem" phrases & policy asks NEVER trigger stock_check', () => {
+      const safeQueries = [
+        'não tem problema',
+        'tem como me ajudar?',
+        'tem gente ai?',
+        'quanto tempo tem de espera?',
+        'tem desconto pra 10 caixas?',
+        'tem entrega no Jardim Europa?',
+        'tem wifi?',
+        'vc n me respondeu',
+        'responde direito',
+        'nao entendi',
+        'vc n tem cerveja?',
+        'me manda todas as cervejas',
+        'quero ver todas as aguas',
+        'o que vc tem de refrigerante?',
+        'o que vc tem de coca?',
+        'tem algum refrigerante sem acucar?',
+        'tem coca de 3 litros?'
+      ];
+      for (const q of safeQueries) {
+        const r = catalogSearch.retrieveCatalogForQuery(products, { incomingText: q });
+        assert.strictEqual(r.isOutOfMenu, false, `"${q}" falsely flagged out-of-menu (${r.formattedSummaryText})`);
+      }
+    });
+
+    await record('catalog-dev', 'E6 genuine unknown flavor/brand with "tem" STILL triggers stock_check cleanly', () => {
+      const oomCases = [
+        'tem coca morango?',
+        'tem fanta maracujá?',
+        'tem cerveja ipa?',
+        'tem energetico baly?'
+      ];
+      for (const q of oomCases) {
+        const r = catalogSearch.retrieveCatalogForQuery(products, { incomingText: q });
+        assert.strictEqual(r.isOutOfMenu, true, `"${q}" should trigger isOutOfMenu=true!`);
+        assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel(r.classification.extractedItemName), false, `"${q}" extracted suspicious item label: "${r.classification.extractedItemName}"`);
+      }
+    });
+
+    await record('catalog-dev/ai-dev', 'E7 LLM hallucinating stock_check/ask_owner on meta-complaint is blocked', async () => {
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'stock_check',
+        reply: 'Vou verificar se temos *Te Fiz Uma Pergunta*!',
+        pendingStockCheck: { kind: 'stock', itemName: 'Te Fiz Uma Pergunta', qty: 1 },
+        leadStatus: 'aguardando_resposta'
+      });
+      const res = await aiEngine.generateAssistantReply({
+        workspace: ws,
+        customerName: 'Cliente Teste',
+        incomingText: 'te fiz uma pergunta',
+        history: []
+      });
+      assert.strictEqual(res.intentType, 'lead');
+      assert.strictEqual(res.pendingStockCheck, null);
+      assert.ok(!norm(res.reply).includes('te fiz uma pergunta'), `Echoed bogus item: "${res.reply}"`);
+    });
+
+    await record('catalog-dev', 'E8 isSuspiciousStockItemLabel rejects bogus labels & accepts real items', () => {
+      assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel('Todas As Cocas Q Vc Tem'), true);
+      assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel('Vc N Tem Acesso A Todos Os Produtos'), true);
+      assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel('Te Fiz Uma Pergunta'), true);
+      assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel('Budweiser 350ml'), false);
+      assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel('Guaraná Schin 2L'), false);
+      assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel('Pepsi'), false);
+      assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel('Coca Morango'), false);
+      assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel('Carvão'), false);
+    });
+
+    await record('catalog-dev', 'E9 "me manda todas as cocas" is brand_list while "me manda 2 cocas 2l" is order_candidate', () => {
+      assert.strictEqual(catalogSearch.classifyQueryIntent('me manda todas as cocas q vc tem').intent, 'brand_list');
+      assert.strictEqual(catalogSearch.classifyQueryIntent('me manda 2 cocas 2l').intent, 'order_candidate');
+      assert.strictEqual(catalogSearch.classifyQueryIntent('manda todas as cervejas').intent, 'category_list');
+      assert.strictEqual(catalogSearch.classifyQueryIntent('guarana antartica').intent, 'brand_list');
+    });
+
+    await record('catalog-dev', 'E10 "não tem problema" courtesy ack does NOT trigger stock_check or apology', async () => {
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'stock_check',
+        reply: 'Vou verificar se temos *Problema*!',
+        pendingStockCheck: { kind: 'stock', itemName: 'Problema', qty: 1 },
+        leadStatus: 'aguardando_resposta'
+      });
+      const res = await aiEngine.generateAssistantReply({
+        workspace: ws,
+        customerName: 'Cliente Teste',
+        incomingText: 'não tem problema',
+        history: []
+      });
+      assert.strictEqual(res.intentType, 'lead');
+      assert.strictEqual(res.pendingStockCheck, null);
+    });
+
   } finally {
     global.fetch = origFetch;
     if (origGroqKey === undefined) delete process.env.GROQ_API_KEY;
@@ -1190,14 +1382,14 @@ function loadDotEnvIfPresent(envPath) {
 async function runLiveSuite() {
   console.log('\n=== RED-TEAM LIVE SUITE (read-only) ===');
   const resolvedRoot = path.resolve(__dirname, '..');
-  if (resolvedRoot === '/opt/zapverde' && !process.env.RT_ALLOW_PROD_DIR) {
-    throw new Error('Refusing to run --live inside /opt/zapverde directly; use /tmp/rt_check staging copy!');
+  if (resolvedRoot === '/var/www/zapverde' && !process.env.RT_ALLOW_PROD_DIR) {
+    throw new Error('Refusing to run --live inside /var/www/zapverde directly; use /tmp/rt_check staging copy!');
   }
 
   // Load .env from staging or prod read-only (never writes)
   loadDotEnvIfPresent(path.join(resolvedRoot, '.env'));
   if (!process.env.SUPABASE_URL || !process.env.GROQ_API_KEY) {
-    loadDotEnvIfPresent('/opt/zapverde/.env');
+    loadDotEnvIfPresent('/var/www/zapverde/.env');
   }
 
   const dbMod = require(DB_MODULE_PATH);
@@ -1210,7 +1402,7 @@ async function runLiveSuite() {
   const wsEntries = Object.entries(db.workspaces || {});
   const targetEntry =
     (process.env.RT_USER_ID && wsEntries.find(([uid]) => uid === process.env.RT_USER_ID)) ||
-    wsEntries.find(([, w]) => norm(w?.business?.name || '').includes('loja exemplo')) ||
+    wsEntries.find(([, w]) => norm(w?.business?.name || '').includes('Loja Exemplo')) ||
     wsEntries.sort((a, b) => (b[1]?.products?.length || 0) - (a[1]?.products?.length || 0))[0];
 
   if (!targetEntry) {
@@ -1255,18 +1447,23 @@ async function runLiveSuite() {
     return res;
   };
 
-  // 1. Broad / typo / category queries (10)
+  // 1. Broad / typo / category queries (10) — grouped brand/size order with up to 10 cards!
   const broadCases = [
-    { q: 'cooca cola', mustInclude: ['coca'], mustExclude: ['heineken', 'skol', 'brahma', 'amstel', 'aquavita', 'liquigas'], maxCards: 0 },
-    { q: 'quais cocas colas vc tem', mustInclude: ['coca'], mustExclude: ['heineken', 'skol', 'brahma', 'amstel', 'aquavita', 'liquigas'], maxCards: 0 },
-    { q: 'refri', mustInclude: ['coca', 'fanta', 'guarana', 'refrigerante'], mustExclude: ['heineken', 'skol', 'brahma', 'amstel', 'ecobier', 'kaiser', 'liquigas'], maxCards: 0 },
-    { q: 'refrigerantes', mustInclude: ['coca', 'fanta', 'guarana', 'refrigerante'], mustExclude: ['heineken', 'skol', 'brahma', 'amstel', 'ecobier', 'kaiser', 'liquigas'], maxCards: 0 },
-    { q: 'cervejas', mustInclude: ['heineken', 'skol', 'brahma', 'amstel', 'cerveja'], mustExclude: ['coca', 'fanta', 'aquavita', 'liquigas'], maxCards: 0 },
-    { q: 'cervaja skol', mustInclude: ['skol'], mustExclude: ['coca', 'fanta', 'aquavita', 'liquigas'], maxCards: 0 },
-    { q: 'heineke', mustInclude: ['heineken'], mustExclude: ['coca', 'fanta', 'skol', 'liquigas'], maxCards: 0 },
-    { q: 'antartica', mustInclude: ['antarctica'], mustExclude: ['heineken', 'skol', 'liquigas'], maxCards: 0 },
-    { q: 'aguas', mustInclude: ['agua', 'aquavita'], mustExclude: ['heineken', 'skol', 'coca', 'liquigas'], maxCards: 0 },
-    { q: 'gases', mustInclude: ['gas'], mustExclude: ['heineken', 'skol', 'coca', 'fanta'], maxCards: 0 }
+    { q: 'cooca cola', mustInclude: ['coca'], mustExclude: ['heineken', 'skol', 'brahma', 'amstel', 'aquavita', 'liquigas'], minCards: 1, maxCards: 10 },
+    { q: 'quais cocas colas vc tem', mustInclude: ['coca'], mustExclude: ['heineken', 'skol', 'brahma', 'amstel', 'aquavita', 'liquigas'], minCards: 1, maxCards: 10 },
+    { q: 'me manda todas as cocas q vc tem', mustInclude: ['coca'], mustExclude: ['heineken', 'skol', 'brahma', 'amstel', 'aquavita', 'liquigas'], minCards: 3, maxCards: 10 },
+    { q: 'refri', mustInclude: ['coca', 'fanta', 'guarana', 'refrigerante'], mustExclude: ['heineken', 'skol', 'brahma', 'amstel', 'ecobier', 'kaiser', 'liquigas'], minCards: 1, maxCards: 10 },
+    { q: 'refrigerantes', mustInclude: ['coca', 'fanta', 'guarana', 'refrigerante'], mustExclude: ['heineken', 'skol', 'brahma', 'amstel', 'ecobier', 'kaiser', 'liquigas'], minCards: 1, maxCards: 10 },
+    { q: 'guarana antartica', mustInclude: ['guarana', 'antarctica'], mustExclude: ['heineken', 'skol', 'brahma', 'fanta'], minCards: 3, maxCards: 10 },
+    { q: 'cervejas', mustInclude: ['heineken', 'skol', 'brahma', 'amstel', 'cerveja'], mustExclude: ['coca', 'fanta', 'aquavita', 'liquigas'], minCards: 3, maxCards: 10 },
+    { q: 'cervaja skol', mustInclude: ['skol'], mustExclude: ['coca', 'fanta', 'aquavita', 'liquigas'], minCards: 1, maxCards: 10 },
+    { q: 'heineke', mustInclude: ['heineken'], mustExclude: ['coca', 'fanta', 'skol', 'liquigas'], minCards: 1, maxCards: 10 },
+    { q: 'antartica', mustInclude: ['antarctica'], mustExclude: ['heineken', 'skol', 'liquigas'], minCards: 1, maxCards: 10 },
+    { q: 'aguas', mustInclude: ['agua', 'aquavita'], mustExclude: ['heineken', 'skol', 'coca', 'liquigas'], minCards: 1, maxCards: 10 },
+    { q: 'gases', mustInclude: ['gas'], mustExclude: ['heineken', 'skol', 'coca', 'fanta'], minCards: 1, maxCards: 10 },
+    { q: 'vc n tem acesso a todos os produtos', mustInclude: ['acesso', 'refrigerante', 'cerveja'], mustExclude: ['verificar'], minCards: 0, maxCards: 0 },
+    { q: 'o que vc tem ai?', mustInclude: ['refrigerante', 'cerveja'], mustExclude: ['verificar'], minCards: 0, maxCards: 0 },
+    { q: 'manda o cardápio', mustInclude: ['refrigerante', 'cerveja'], mustExclude: ['verificar'], minCards: 0, maxCards: 0 }
   ];
 
   for (const tc of broadCases) {
@@ -1276,10 +1473,28 @@ async function runLiveSuite() {
       assert.ok(!hasStoreInfoLeak(res.reply), `Store info leak in "${tc.q}": "${res.reply}"`);
       assert.ok(hasAnyWord(nr, tc.mustInclude), `Expected one of [${tc.mustInclude}] in: "${res.reply}"`);
       assert.ok(!hasAnyWord(nr, tc.mustExclude), `Cross-category leak in "${tc.q}": "${res.reply}"`);
+      assert.ok((res.matchedProducts || []).length >= (tc.minCards || 0), `Expected >=${tc.minCards || 0} cards, got ${(res.matchedProducts || []).length}`);
       assert.ok((res.matchedProducts || []).length <= tc.maxCards, `Expected <=${tc.maxCards} cards, got ${(res.matchedProducts || []).map(p => p.name).join(', ')}`);
       assert.notStrictEqual(res.intentType, 'stock_check', `Unexpected stock_check on in-menu query "${tc.q}"`);
+      assert.notStrictEqual(res.intentType, 'ask_owner', `Unexpected ask_owner on in-menu query "${tc.q}"`);
     });
   }
+
+  await record('ai-dev', 'L1b exact transcript recovery: "te fiz uma pergunta" after unanswered Coca query', async () => {
+    const res = await askLive('te fiz uma pergunta', {
+      history: [
+        { sender: 'customer', text: 'me manda todas as cocas q vc tem' },
+        { sender: 'assistant', text: 'Oi! Vou verificar aqui rapidinho se temos *Todas As Cocas Q Vc Tem* disponível e já te retorno! 😊' },
+        { sender: 'customer', text: 'oi' },
+        { sender: 'assistant', text: 'Oi! Seja bem-vindo! Como posso te ajudar hoje?' }
+      ],
+      pendingStockCheck: { status: 'awaiting_owner', kind: 'stock', itemName: 'Todas As Cocas Q Vc Tem', askedAt: new Date().toISOString() }
+    });
+    assert.strictEqual(res.intentType, 'lead', `Expected lead, got ${res.intentType}`);
+    assert.ok(!norm(res.reply).includes('todas as cocas q vc tem'), `Echoed bogus pending item: "${res.reply}"`);
+    assert.ok(norm(res.reply).includes('coca'), `Did not answer prior Coca query: "${res.reply}"`);
+    assert.ok((res.matchedProducts || []).length >= 3, `Expected Coca cards, got ${(res.matchedProducts || []).length}`);
+  });
 
   // 2. Exact & tricky pairs (8)
   await record('ai-dev/catalog-dev', 'L2 "quero ver a foto da coca cola 350ml lata" -> exact normal, NOT Zero', async () => {

@@ -8,6 +8,9 @@ const {
   retrieveCatalogForQuery,
   validateMatchedProductsForReply,
   buildDeterministicCatalogReply,
+  isMetaOrComplaintMessage,
+  isCourtesyOrAckMessage,
+  isSuspiciousStockItemLabel,
   isInternalCodeOnlyDesc,
   formatProductCardCaption,
   parseMoneyVal
@@ -470,6 +473,47 @@ function getCustomerFirstGreeting(customerName = '') {
   return `Oi ${firstName}!`;
 }
 
+function findLastUnansweredCatalogQuery(products = [], history = []) {
+  if (!Array.isArray(history) || history.length === 0) return null;
+  const maxLookback = Math.max(0, history.length - 6);
+  for (let i = history.length - 1; i >= maxLookback; i--) {
+    const msg = history[i];
+    if (!msg || msg.sender !== 'customer' || !msg.text) continue;
+    const ret = retrieveCatalogForQuery(products, { incomingText: msg.text, maxCount: 150 });
+    const qInt = ret?.classification?.intent;
+    if (
+      !ret.isOutOfMenu &&
+      ['brand_list', 'category_list', 'product_exact'].includes(qInt) &&
+      Array.isArray(ret.candidates) &&
+      ret.candidates.length > 0
+    ) {
+      // Confirm the assistant didn't already give a proper catalog answer right after this message
+      const nextMsg = history[i + 1];
+      const nextNorm = nextMsg?.sender === 'assistant' ? normalizeSearchText(nextMsg.text || '') : '';
+      const wasBogusStockCheck = /\b(vou verificar|verificando aqui|aguardando|retorno)\b/.test(nextNorm);
+      const answeredProperly = nextMsg?.sender === 'assistant' && !wasBogusStockCheck && nextMsg.text && nextMsg.text.includes('R$');
+      if (!answeredProperly) {
+        return { text: msg.text, retrieval: ret };
+      }
+    }
+  }
+  return null;
+}
+
+function isFreshValidPendingStockCheck(pendingStockCheck) {
+  if (!pendingStockCheck || !pendingStockCheck.itemName) return false;
+  if (pendingStockCheck.status === 'owner_confirmed') return true;
+  if (pendingStockCheck.status !== 'awaiting_owner') return false;
+  if (pendingStockCheck.kind !== 'faq' && isSuspiciousStockItemLabel(pendingStockCheck.itemName)) {
+    return false;
+  }
+  if (pendingStockCheck.askedAt) {
+    const ageMs = Date.now() - new Date(pendingStockCheck.askedAt).getTime();
+    if (Number.isFinite(ageMs) && ageMs > 12 * 60 * 60 * 1000) return false;
+  }
+  return true;
+}
+
 async function generateAssistantReply({
   workspace,
   customerName = 'Cliente',
@@ -482,6 +526,9 @@ async function generateAssistantReply({
   const biz = workspace.business || {};
   const auto = workspace.automations || {};
   const products = (workspace.products || []).filter(p => p && p.active !== false);
+
+  // Drop stale (>12h) or bogus/meta pendingStockCheck so it can NEVER hijack follow-up turns!
+  const effectivePendingStockCheck = isFreshValidPendingStockCheck(pendingStockCheck) ? pendingStockCheck : null;
 
   // Match registered CL client by phone so the AI knows their names and past product purchases!
   const cleanIncomingDigits = String(customerPhone || '').replace(/\D/g, '').slice(-8);
@@ -507,16 +554,18 @@ async function generateAssistantReply({
     incomingText,
     history,
     recentOpenOrder,
-    pendingStockCheck,
+    pendingStockCheck: effectivePendingStockCheck,
     maxCount: retrievalMax
   });
   const classification = retrieval.classification;
   const queryIntent = classification.intent;
+  const isMetaComplaint = Boolean(classification.isMetaComplaint || isMetaOrComplaintMessage(incomingText));
+  const isCourtesyAck = Boolean(classification.isCourtesyAck || isCourtesyOrAckMessage(incomingText));
   const isExplicitPhotoRequest = Boolean(classification.isExplicitPhotoRequest);
-  const isOwnerConfirmedItem = matchesOwnerConfirmedStockCheck(incomingText, pendingStockCheck);
+  const isOwnerConfirmedItem = matchesOwnerConfirmedStockCheck(incomingText, effectivePendingStockCheck);
   const openOrderFollowUp = isOpenOrderFollowUp(incomingText, recentOpenOrder);
   const learnedFaq = Array.isArray(biz.learnedFaq) ? biz.learnedFaq : [];
-  const learnedMatch = (!openOrderFollowUp && queryIntent !== 'order_candidate')
+  const learnedMatch = (!openOrderFollowUp && queryIntent !== 'order_candidate' && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview')
     ? findMatchingLearnedFaq(learnedFaq, incomingText)
     : null;
 
@@ -540,6 +589,91 @@ async function generateAssistantReply({
       detectedAppointment: null,
       detectedProductInterest: null,
       model: 'learned_memory'
+    };
+  }
+
+  // Deterministic 0-token shortcut for catalog_overview ("o que vc tem?", "cardápio", "menu", "catálogo", "quais produtos?")
+  if (queryIntent === 'catalog_overview' && !openOrderFollowUp) {
+    const det = buildDeterministicCatalogReply({
+      products,
+      retrieval,
+      customerName,
+      business: biz,
+      whatsapp: workspace.whatsapp || {},
+      incomingText
+    });
+    return {
+      intentType: det.intentType,
+      queryIntent: det.queryIntent,
+      isExplicitPhotoRequest: false,
+      reply: det.reply,
+      leadStatus: det.leadStatus,
+      leadSummary: det.leadSummary,
+      matchedProducts: [],
+      pendingStockCheck: null,
+      detectedOrder: null,
+      detectedAppointment: null,
+      detectedProductInterest: null,
+      model: 'deterministic_overview'
+    };
+  }
+
+  // Deterministic recovery for meta-complaints ("vc n tem acesso a todos os produtos", "te fiz uma pergunta", "vc n respondeu")
+  if (queryIntent === 'meta_complaint' && !openOrderFollowUp) {
+    const normIn = normalizeSearchText(incomingText);
+    const isAccessAsk = /\b(acesso|todos\s+os\s+produtos|todo\s+o\s+catalogo|nao\s+tem\s+acesso|n\s+tem\s+acesso|sem\s+acesso|produtos)\b/.test(normIn);
+    if (!isAccessAsk) {
+      const unanswered = findLastUnansweredCatalogQuery(products, history);
+      if (unanswered) {
+        const detAns = buildDeterministicCatalogReply({
+          products,
+          retrieval: unanswered.retrieval,
+          customerName,
+          business: biz,
+          whatsapp: workspace.whatsapp || {},
+          incomingText: unanswered.text
+        });
+        const hi = getCustomerFirstGreeting(customerName);
+        const bodyWithoutGreeting = String(detAns.reply || '').replace(/^Oi(?:\s+[^!\n]+)?!\s*/i, '');
+        return {
+          intentType: detAns.intentType,
+          queryIntent: detAns.queryIntent,
+          isExplicitPhotoRequest: Boolean(detAns.matchedProducts?.length),
+          reply: `${hi} Desculpa pela confusão! ${bodyWithoutGreeting}`.trim(),
+          leadStatus: detAns.leadStatus,
+          leadSummary: `Retomada: ${detAns.leadSummary}`.slice(0, 80),
+          matchedProducts: detAns.matchedProducts || [],
+          pendingStockCheck: null,
+          detectedOrder: null,
+          detectedAppointment: null,
+          detectedProductInterest: detAns.matchedProducts?.[0]
+            ? { productName: detAns.matchedProducts[0].name, price: detAns.matchedProducts[0].price }
+            : null,
+          model: 'deterministic_meta_recovery'
+        };
+      }
+    }
+    const detMeta = buildDeterministicCatalogReply({
+      products,
+      retrieval,
+      customerName,
+      business: biz,
+      whatsapp: workspace.whatsapp || {},
+      incomingText
+    });
+    return {
+      intentType: 'lead',
+      queryIntent: 'meta_complaint',
+      isExplicitPhotoRequest: false,
+      reply: detMeta.reply,
+      leadStatus: 'morno',
+      leadSummary: detMeta.leadSummary,
+      matchedProducts: [],
+      pendingStockCheck: null,
+      detectedOrder: null,
+      detectedAppointment: null,
+      detectedProductInterest: null,
+      model: 'deterministic_meta'
     };
   }
 
@@ -582,7 +716,9 @@ async function generateAssistantReply({
     retrieval.isOutOfMenu &&
     !isOwnerConfirmedItem &&
     !learnedMatch &&
-    !['store_info', 'payment_info', 'greeting'].includes(queryIntent)
+    !isMetaComplaint &&
+    !isCourtesyAck &&
+    !['store_info', 'payment_info', 'greeting', 'catalog_overview', 'meta_complaint'].includes(queryIntent)
   ) {
     const det = buildDeterministicCatalogReply({
       products,
@@ -628,19 +764,20 @@ ${(matchedClient.items || []).length > 0
     : '';
 
   const pendingStockBlock = (() => {
-    if (!pendingStockCheck || !pendingStockCheck.itemName) return '';
-    if (pendingStockCheck.status === 'owner_confirmed') {
+    if (!effectivePendingStockCheck || !effectivePendingStockCheck.itemName) return '';
+    if (effectivePendingStockCheck.status === 'owner_confirmed') {
       return `\nCONFIRMAÇÃO DO DONO SOBRE ITEM FORA DO MENU:
-- Item: ${pendingStockCheck.itemName}
+- Item: ${effectivePendingStockCheck.itemName}
 - Status: O DONO CONFIRMOU QUE TEMOS DISPONÍVEL!
-- Resposta do dono: ${pendingStockCheck.ownerReply || 'Confirmado disponível'}
-- Preço confirmado pelo dono: ${pendingStockCheck.ownerPrice ? `R$ ${pendingStockCheck.ownerPrice}` : 'conforme resposta do dono'}
-(NÃO abra nova verificação de estoque para "${pendingStockCheck.itemName}"! Se o cliente apenas perguntar dele, confirme que temos e informe o preço. Se o cliente quiser fechar o pedido deste item agora, retorne "intentType": "order" usando o nome "${pendingStockCheck.itemName}", o preço confirmado "${pendingStockCheck.ownerPrice || ''}" e "matchedProductIds": []!)`;
+- Resposta do dono: ${effectivePendingStockCheck.ownerReply || 'Confirmado disponível'}
+- Preço confirmado pelo dono: ${effectivePendingStockCheck.ownerPrice ? `R$ ${effectivePendingStockCheck.ownerPrice}` : 'conforme resposta do dono'}
+(NÃO abra nova verificação de estoque para "${effectivePendingStockCheck.itemName}"! Se o cliente apenas perguntar dele, confirme que temos e informe o preço. Se o cliente quiser fechar o pedido deste item agora, retorne "intentType": "order" usando o nome "${effectivePendingStockCheck.itemName}", o preço confirmado "${effectivePendingStockCheck.ownerPrice || ''}" e "matchedProductIds": []!)`;
     }
-    if (pendingStockCheck.status === 'awaiting_owner') {
+    if (effectivePendingStockCheck.status === 'awaiting_owner') {
       return `\nVERIFICAÇÃO PENDENTE COM O DONO:
-- Item já perguntado pelo cliente: ${pendingStockCheck.itemName}
-- Status: AINDA AGUARDANDO o dono confirmar se temos. NÃO diga que não tem e NÃO feche pedido desse item ainda! Se o cliente perguntar sobre ele de novo, diga que já está verificando com o responsável e retorna em instantes.`;
+- Item já perguntado pelo cliente: ${effectivePendingStockCheck.itemName}
+- Status: AINDA AGUARDANDO o dono confirmar se temos.
+(IMPORTANTE: SOMENTE mencione "${effectivePendingStockCheck.itemName}" se a mensagem atual do cliente realmente perguntar sobre esse item! Se o cliente mudou de assunto ou pediu outro produto, responda à nova mensagem diretamente e ignore esta pendência!)`;
     }
     return '';
   })();
@@ -848,8 +985,8 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
           const rawName = String(it?.product || it?.name || '').trim();
           const qty = Math.max(1, Math.min(999, parseInt(it?.qty || it?.quantity || 1, 10) || 1));
           const normRaw = normalizeSearchText(rawName);
-          const isThisItemOwnerConfirmed = pendingStockCheck?.status === 'owner_confirmed' &&
-            matchesOwnerConfirmedStockCheck(rawName, pendingStockCheck);
+          const isThisItemOwnerConfirmed = effectivePendingStockCheck?.status === 'owner_confirmed' &&
+            matchesOwnerConfirmedStockCheck(rawName, effectivePendingStockCheck);
 
           let catMatch = null;
           if (!isThisItemOwnerConfirmed) {
@@ -870,11 +1007,11 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
           }
 
           const resolvedName = isThisItemOwnerConfirmed
-            ? (pendingStockCheck.itemName || rawName)
+            ? (effectivePendingStockCheck.itemName || rawName)
             : (catMatch ? catMatch.name : rawName);
           const isPix = String(rawOrder.paymentMethod || '').toLowerCase().includes('pix');
           const ownerPriceStr = isThisItemOwnerConfirmed
-            ? String(pendingStockCheck.ownerPrice || '').replace(/^R\$\s*/i, '').trim()
+            ? String(effectivePendingStockCheck.ownerPrice || '').replace(/^R\$\s*/i, '').trim()
             : '';
           const resolvedUnitStr = isThisItemOwnerConfirmed
             ? (ownerPriceStr || String(it?.unitPrice || it?.price || '').replace(/^R\$\s*/i, '').trim())
@@ -920,13 +1057,14 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
       rawStockCheck?.itemName ||
       classification.extractedItemName ||
       parsed.detectedProductInterest?.productName ||
-      incomingText.trim().slice(0, 60)
+      ''
     ).trim();
     const stockItemIsActiveInCatalog = isKnownActiveCatalogItem(products, candidateStockItemLabel, recentOpenOrder);
+    const stockLabelIsSuspicious = isSuspiciousStockItemLabel(candidateStockItemLabel);
 
     const isAskOwnerDoubt = parsed.intentType === 'ask_owner' || rawStockCheck?.kind === 'faq';
-    const shouldTriggerAskOwner = !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !learnedMatch && isAskOwnerDoubt;
-    const shouldTriggerStockCheck = !shouldTriggerAskOwner && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !stockItemIsActiveInCatalog && (
+    const shouldTriggerAskOwner = !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !learnedMatch && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && isAskOwnerDoubt;
+    const shouldTriggerStockCheck = !shouldTriggerAskOwner && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && !stockItemIsActiveInCatalog && !stockLabelIsSuspicious && (
       parsed.intentType === 'stock_check' ||
       Boolean(rawStockCheck && rawStockCheck.itemName) ||
       (!detectedOrder && aiMatchedRaw.length === 0 && retrieval.candidates.length === 0 && deniedStockPhrase)
@@ -1141,14 +1279,14 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     });
     if (isOwnerConfirmedItem && det.intentType === 'stock_check') {
       const hi = getCustomerFirstGreeting(customerName);
-      const priceNote = pendingStockCheck.ownerPrice ? ` por *R$ ${pendingStockCheck.ownerPrice}*` : '';
+      const priceNote = effectivePendingStockCheck.ownerPrice ? ` por *R$ ${effectivePendingStockCheck.ownerPrice}*` : '';
       return {
         intentType: 'lead',
         queryIntent: det.queryIntent,
         isExplicitPhotoRequest,
-        reply: `${hi} Sim, temos *${pendingStockCheck.itemName}* disponível${priceNote}! Quantas unidades você gostaria de pedir? 😊`,
+        reply: `${hi} Sim, temos *${effectivePendingStockCheck.itemName}* disponível${priceNote}! Quantas unidades você gostaria de pedir? 😊`,
         leadStatus: 'quente',
-        leadSummary: `Item confirmado: ${pendingStockCheck.itemName}`.slice(0, 80),
+        leadSummary: `Item confirmado: ${effectivePendingStockCheck.itemName}`.slice(0, 80),
         matchedProducts: [],
         pendingStockCheck: null,
         detectedOrder: null,

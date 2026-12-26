@@ -1609,6 +1609,7 @@ function setupAppHandlers() {
 
   // Simulator Text
   document.getElementById('sim-send-btn')?.addEventListener('click', sendSimulatorMessage);
+  document.getElementById('sim-reset-btn')?.addEventListener('click', resetSimulatorChat);
   document.getElementById('sim-input')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -2058,17 +2059,25 @@ function appendSimBubble(sender, text, meta = '', productCards = []) {
     `;
   } else {
     const cardsHtml = Array.isArray(productCards) && productCards.length > 0
-      ? `<div class="mb-2 space-y-1.5">${productCards.filter(p => p.imageUrl).map(p => `
+      ? `<div class="mb-2 space-y-2">${productCards.map(p => {
+          const desc = p.description && !/^C[oó]d(?:igo)?:\s*\d+/i.test(p.description.trim()) ? p.description.trim() : '';
+          const availLabel = p.availability === 'esgotado'
+            ? 'Esgotado'
+            : (p.availability === 'ultimas_unidades' ? 'Últimas unidades' : 'Disponível');
+          return `
           <div class="rounded-xl bg-emerald-50/40 border border-emerald-200 overflow-hidden">
-            <div class="w-full h-36 bg-white flex items-center justify-center p-2 border-b border-emerald-100">
+            ${p.imageUrl ? `<div class="w-full h-36 bg-white flex items-center justify-center p-2 border-b border-emerald-100">
               <img src="${escapeHtml(p.imageUrl)}" onclick="openCouponLightbox('${escapeHtml(p.imageUrl)}')" class="max-h-full max-w-full object-contain rounded-lg cursor-pointer">
+            </div>` : ''}
+            <div class="px-3 py-2 text-[11px] space-y-0.5 text-slate-700">
+              <div class="font-extrabold text-emerald-950">📦 ${escapeHtml(p.name)}</div>
+              <div class="font-bold text-emerald-700">• Preço: ${p.price ? `R$ ${escapeHtml(p.price)}` : 'Sob consulta'}</div>
+              ${p.pixPrice ? `<div class="text-emerald-600 font-semibold">• No Pix: R$ ${escapeHtml(p.pixPrice)}</div>` : ''}
+              ${desc ? `<div class="text-slate-600">• Descrição: ${escapeHtml(desc)}</div>` : ''}
+              <div class="text-[10px] text-slate-500">• Status: ${availLabel}</div>
             </div>
-            <div class="px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-900 flex items-center justify-between gap-2">
-              <span class="truncate">📸 ${escapeHtml(p.name)}</span>
-              <span class="text-emerald-700 shrink-0">${p.price ? `R$ ${escapeHtml(p.price)}` : ''}</span>
-            </div>
-          </div>
-        `).join('')}</div>`
+          </div>`;
+        }).join('')}</div>`
       : '';
 
     div.className = 'flex justify-start';
@@ -2082,6 +2091,20 @@ function appendSimBubble(sender, text, meta = '', productCards = []) {
   }
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
+}
+
+async function resetSimulatorChat() {
+  try {
+    const res = await apiFetch('/api/simulator/reset', { method: 'POST' });
+    if (res.workspace) currentWorkspace = res.workspace;
+    const box = document.getElementById('sim-messages');
+    if (box) {
+      box.innerHTML = `<div class="flex items-start gap-2 max-w-[85%]"><div class="bg-white border border-emerald-100 rounded-2xl rounded-tl-sm px-4 py-2.5 shadow-sm text-xs sm:text-sm text-slate-800">Conversa de teste limpa! Pode mandar uma nova mensagem ou gravar um áudio para testar. 😊</div></div>`;
+    }
+    showToast('🧹 Simulador limpo!');
+  } catch (err) {
+    showToast(err.message);
+  }
 }
 
 async function sendSimulatorMessage() {
