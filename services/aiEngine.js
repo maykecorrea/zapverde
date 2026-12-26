@@ -746,9 +746,9 @@ REGRAS OBRIGATÓRIAS DO CATÁLOGO E FOTOS:
 1. Em consultas amplas de categoria ou marca (ex: "refrigerantes", "cervejas", "quais cocas você tem"), mantenha a lista ENXUTA: no máximo 8 a 10 opções principais (uma linha curta por item: "• *Nome* — R$ XX,XX"), avise se houver mais opções e pergunte qual tamanho/opção o cliente prefere (para o JSON nunca truncar!).${isBroadListQuery && !isExplicitPhotoRequest ? ' Como o cliente NÃO pediu foto agora, deixe "matchedProductIds": [].' : ''}
 2. Quando o cliente perguntar sobre 1 a 3 produtos específicos, responda em lista organizada com "•":
    📦 *Nome do Produto*
-   • Descrição: (copie fielmente se cadastrada!)
    • Preço: R$ XX,XX
    • No Pix: R$ XX,XX (inclua SOMENTE se cadastrado!)
+   • Descrição: (copie fielmente se cadastrada!)
    • Status: Disponível / Últimas unidades / Esgotado
    • Link: https://... (inclua SOMENTE se cadastrado!)
 3. REGRAS ESTRITAS DE "matchedProductIds":

@@ -1899,11 +1899,11 @@ function formatProductCardCaption(product) {
     ? 'Esgotado no momento'
     : (product.availability === 'ultimas_unidades' ? 'Últimas unidades' : 'Disponível');
   const lines = [`📦 *${product.name}*`];
+  lines.push(`• *Preço:* ${product.price ? `R$ ${product.price}` : 'Sob consulta'}`);
+  if (product.pixPrice) lines.push(`• *No Pix:* R$ ${product.pixPrice}`);
   if (product.description && !isInternalCodeOnlyDesc(product.description)) {
     lines.push(`• *Descrição:* ${product.description}`);
   }
-  lines.push(`• *Preço:* ${product.price ? `R$ ${product.price}` : 'Sob consulta'}`);
-  if (product.pixPrice) lines.push(`• *No Pix:* R$ ${product.pixPrice}`);
   lines.push(`• *Status:* ${availLabel}`);
   if (product.checkoutUrl) lines.push(`• *Link:* ${product.checkoutUrl}`);
   return lines.join('\n');

@@ -131,6 +131,7 @@ function saveDB(db) {
 
 const DEFAULT_DO_RULES = [
   '- Responder com educação, clareza e rapidez, como uma pessoa real no WhatsApp.',
+  '- Ao apresentar produtos, enviar sempre em sequência organizada por marca/tamanho: imagem, nome, preço e descrição de cada produto.',
   '- Confirmar todos os detalhes do pedido ou agendamento (item, quantidade, endereço ou horário) antes de finalizar.',
   '- Informar sempre as formas de pagamento aceitas antes de concluir.',
   '- Quando não tiver certeza de uma informação, avisar que vai confirmar com o responsável e retornar.',
