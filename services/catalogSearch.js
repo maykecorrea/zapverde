@@ -2133,10 +2133,17 @@ function retrieveCatalogForQuery(products = [], {
         ? prevCardProducts
         : (prevTextProducts.length > 0 ? prevTextProducts : (prevScopePool.length > 0 ? prevScopePool : openOrderProducts));
 
+      const isAllBrandsFollowUp = (
+        /\b(essas?|esses?|isso)\s+(?:sao\s+)?(?:todas|todos|tudo|as\s+unicas|os\s+unicos)\b/.test(normIn) ||
+        /\b(?:so|apenas|somente)\s+tem\s+(?:essas?|esses?|isso)\b/.test(normIn) ||
+        /\btem\s+(?:mais|outras?)\s+(?:marcas?|opcoes?|modelos?|tamanhos?|tipos?|sabores?|variedades?)\b/.test(normIn)
+      );
       let resolved = [];
       if (ordinalIdx >= 0) {
         const baseList = prevCardProducts.length > 0 ? prevCardProducts : (prevTextProducts.length > 0 ? prevTextProducts : prevScopePool);
         if (baseList[ordinalIdx]) resolved = [baseList[ordinalIdx]];
+      } else if (isAllBrandsFollowUp && prevScopePool.length > 0) {
+        resolved = deduplicateIdenticalSkus(prevScopePool);
       } else if (wantsPackagingOnlyFollowUp) {
         // Prefer filtering the exact offered cards/text first; broaden to prevScopePool if cards didn't contain that packaging
         resolved = applyPackagingFilter(contextBase);
@@ -2276,13 +2283,28 @@ function retrieveCatalogForQuery(products = [], {
   // Size filter (strict when matches exist; inherit prior turn size if omitted on short follow-up like "Agua 10L" -> "quero 2 aquavita")
   let inheritedSizes = [];
   let otherAvailableSizes = [];
+  const hasOwnPackagingOrVariantFilter = Boolean(
+    attrs.wantsLongNeck ||
+    attrs.wantsLitrao ||
+    attrs.wantsGarrafa ||
+    attrs.wantsVidro ||
+    attrs.wantsLata ||
+    attrs.wantsLatao ||
+    attrs.wantsBarril ||
+    attrs.wantsPack ||
+    attrs.wantsZero ||
+    attrs.wantsRetornavel ||
+    attrs.wantsDescartavel ||
+    attrs.wantsComGas ||
+    attrs.wantsSemGas
+  );
   if (attrs.sizes.length > 0) {
     const sizePool = pool.filter(p => {
       const pSizes = extractSizes(p?.name || '');
       return attrs.sizes.some(sz => pSizes.includes(sz));
     });
     if (sizePool.length > 0) pool = sizePool;
-  } else if (Array.isArray(history) && history.length > 0) {
+  } else if (Array.isArray(history) && history.length > 0 && (classification.matchedBrand || !hasOwnPackagingOrVariantFilter)) {
     // Scan back up to 10 customer turns past confusion/courtesy/meta-complaints and sizeless
     // same-category brand follow-ups (e.g. "Aguas 20l" -> "E a aqua vita" -> "pq n mando td junto" -> "faltou a levity").
     let prevSizeCls = null;
@@ -2306,8 +2328,14 @@ function retrieveCatalogForQuery(products = [], {
         prevSizeCls = candCls;
         break;
       }
-      // Stop on broad sizeless category reset (e.g. "todas as aguas")
-      if (candCls.intent === 'category_list' && !candCls.matchedBrand) {
+      // Stop on broad sizeless category reset (e.g. "todas as aguas") or packaging/variant switch (e.g. "cervejas long neck")
+      const ca = candCls.attributes || {};
+      const candHasPackagingOrVariant = Boolean(
+        ca.wantsLongNeck || ca.wantsLitrao || ca.wantsGarrafa || ca.wantsVidro ||
+        ca.wantsLata || ca.wantsLatao || ca.wantsBarril || ca.wantsPack ||
+        ca.wantsZero || ca.wantsRetornavel || ca.wantsDescartavel || ca.wantsComGas || ca.wantsSemGas
+      );
+      if (!candCls.matchedBrand && (candCls.intent === 'category_list' || candHasPackagingOrVariant)) {
         break;
       }
     }

@@ -1726,6 +1726,49 @@ async function runSweep() {
       assert.strictEqual(w20.matchedProducts.length, 5);
       assert.ok(!hasEmoji(w20.reply));
     });
+
+    // Sequential beer chain: 600ml -> long neck -> zero MUST NOT inherit stale 600ml size; "essas sao todas" keeps Levity 20lt
+    await record('regression_beer_map', 'sequential "cervejas 600ml" -> "cervejas long neck" -> "cervejas zero" does not inherit 600ml, and T7 keeps all 5 20L waters', async () => {
+      let llmCalls = 0;
+      global.fetch = async () => {
+        llmCalls++;
+        throw new Error('Should not call Groq in sequential beer browse');
+      };
+      const hist = [];
+      for (const [q, expectCount, forbidReplyRe, forbidCardRe] of [
+        ['cervejas', 7, /CERVAJA/i, /CERVAJA|ROMARINHO|250\s*ML|269\s*ML/i],
+        ['cervejas pack', 3, /600\s*ml/i, /600\s*ml/i],
+        ['cervejas 600ml', 7, /long\s+neck/i, /long\s+neck/i],
+        ['cervejas long neck', 7, /600\s*ml|litr[aã]o/i, /600\s*ml|litr[aã]o/i],
+        ['cervejas zero', 8, /600\s*ml/i, /600\s*ml/i]
+      ]) {
+        const res = await ai.generateAssistantReply({
+          workspace,
+          customerName: 'Cliente',
+          customerPhone: '5511999990001',
+          incomingText: q,
+          history: hist
+        });
+        assert.strictEqual(llmCalls, 0, `Unexpected Groq call on "${q}"`);
+        assert.strictEqual(res.matchedProducts.length, expectCount, `"${q}" expected ${expectCount} cards, got ${res.matchedProducts.length}:\n${res.reply}`);
+        assert.ok(!forbidReplyRe.test(res.reply), `"${q}" leaked forbidden reply text (${forbidReplyRe}):\n${res.reply}`);
+        assert.ok(!res.matchedProducts.some(p => forbidCardRe.test(p.name)), `"${q}" leaked forbidden card (${forbidCardRe}): ${res.matchedProducts.map(p => p.name).join(' | ')}`);
+        assert.ok(!hasEmoji(res.reply), `"${q}" leaked emoji`);
+        hist.push({ sender: 'customer', text: q, timestamp: new Date().toISOString() });
+        hist.push({ sender: 'assistant', text: res.reply, productCards: res.matchedProducts, timestamp: new Date().toISOString() });
+      }
+
+      const rAll = cs.retrieveCatalogForQuery(products, {
+        incomingText: 'essas sao todas as marcas q vc tem',
+        history: [
+          { sender: 'customer', text: 'oi, me envie 1 agua 20l' },
+          { sender: 'assistant', text: 'Temos: Aquátuba 20 litros, AGUA VANAGUA 20 L, AGUA IBIRA 20 L, Aquavita 20 litros, Levity 20 litros' }
+        ]
+      });
+      assert.strictEqual(rAll.isOutOfMenu, false);
+      assert.strictEqual(rAll.candidates.length, 5, `Expected all 5 20L waters incl. Levity, got ${rAll.candidates.map(p => p.name).join(' | ')}`);
+      assert.ok(rAll.candidates.some(p => /levity/i.test(p.name)), 'Missing Levity 20lt in T7 candidates');
+    });
   } finally {
     global.fetch = origFetch;
     if (origGroqKey === undefined) delete process.env.GROQ_API_KEY;
