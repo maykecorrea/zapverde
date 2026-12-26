@@ -750,20 +750,33 @@ function renderActiveWhatsAppChat() {
         const cards = Array.isArray(m.productCards) && m.productCards.length > 0
           ? m.productCards
           : (m.productCard ? [m.productCard] : []);
+        const msgTextNorm = String(m.text || '').toLowerCase();
         const prodHtml = cards.length > 0 ? `
-          <div class="mb-2 space-y-1.5">
-            ${cards.map(pc => `
-              <div class="rounded-xl bg-white/95 border border-emerald-200 overflow-hidden text-slate-800 shadow-xs">
-                ${pc.imageUrl ? `<div class="w-full h-32 bg-white flex items-center justify-center p-1.5 border-b border-emerald-100"><img src="${escapeHtml(pc.imageUrl)}" onclick="openCouponLightbox('${escapeHtml(pc.imageUrl)}')" class="max-h-full max-w-full object-contain rounded-lg cursor-pointer"></div>` : ''}
-                <div class="p-2 flex items-center gap-2">
-                  ${!pc.imageUrl ? `<div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0"><i data-lucide="package" class="w-4 h-4"></i></div>` : ''}
-                  <div class="min-w-0">
-                    <strong class="text-xs block truncate">${escapeHtml(pc.name)}</strong>
-                    <span class="text-[11px] font-bold text-emerald-700">${pc.price ? `R$ ${escapeHtml(pc.price)}` : 'Sob consulta'}${pc.pixPrice ? ` • Pix R$ ${escapeHtml(pc.pixPrice)}` : ''}</span>
+          <div class="mt-2 ${cards.length > 1 ? 'grid grid-cols-2 gap-1.5' : 'space-y-1.5 w-44 sm:w-56 max-w-full'}">
+            ${cards.map(pc => {
+              const nameLower = String(pc.name || '').trim().toLowerCase();
+              const alreadyInText = Boolean(pc.imageUrl && nameLower && msgTextNorm.includes(nameLower));
+              const tip = `${pc.name || ''}${pc.price ? ` — R$ ${pc.price}` : ''}`;
+              if (alreadyInText) {
+                return `
+                  <button type="button" onclick="openCouponLightbox('${escapeHtml(pc.imageUrl)}')" title="${escapeHtml(tip)}" class="relative block w-full min-w-0 aspect-square rounded-xl bg-white border border-emerald-200 overflow-hidden cursor-pointer hover:border-emerald-400 transition shadow-xs">
+                    <img src="${escapeHtml(pc.imageUrl)}" alt="${escapeHtml(pc.name || 'Produto')}" loading="lazy" class="absolute inset-0 w-full h-full object-contain p-1.5 transition-transform duration-200 hover:scale-105">
+                  </button>
+                `;
+              }
+              return `
+                <div class="rounded-xl bg-white/95 border border-emerald-200 overflow-hidden text-slate-800 shadow-xs min-w-0">
+                  ${pc.imageUrl ? `<button type="button" onclick="openCouponLightbox('${escapeHtml(pc.imageUrl)}')" title="${escapeHtml(tip)}" class="relative block w-full aspect-[4/3] bg-white overflow-hidden border-b border-emerald-100 cursor-pointer"><img src="${escapeHtml(pc.imageUrl)}" alt="${escapeHtml(pc.name || 'Produto')}" loading="lazy" class="absolute inset-0 w-full h-full object-contain p-1.5 transition-transform duration-200 hover:scale-105"></button>` : ''}
+                  <div class="p-2 flex items-center gap-2">
+                    ${!pc.imageUrl ? `<div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0"><i data-lucide="package" class="w-4 h-4"></i></div>` : ''}
+                    <div class="min-w-0">
+                      <strong class="text-xs block truncate">${escapeHtml(pc.name)}</strong>
+                      <span class="text-[11px] font-bold text-emerald-700">${pc.price ? `R$ ${escapeHtml(pc.price)}` : 'Sob consulta'}${pc.pixPrice ? ` • Pix R$ ${escapeHtml(pc.pixPrice)}` : ''}</span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         ` : '';
 
@@ -777,10 +790,10 @@ function renderActiveWhatsAppChat() {
         if (isOut) {
           return `
             <div class="flex justify-end">
-              <div class="bg-[#dcfce7] border border-emerald-200 text-slate-900 rounded-2xl rounded-tr-sm px-3.5 py-2.5 shadow-sm max-w-[82%] text-xs sm:text-sm">
+              <div class="bg-[#dcfce7] border border-emerald-200 text-slate-900 rounded-2xl rounded-tr-sm px-3.5 py-2.5 shadow-sm ${cards.length > 1 ? 'w-full max-w-[92%] sm:max-w-[82%]' : 'max-w-[88%] sm:max-w-[82%]'} min-w-0 text-xs sm:text-sm">
                 ${orderTagHtml}
+                <div class="whitespace-pre-line leading-relaxed break-words">${escapeHtml(m.text)}</div>
                 ${prodHtml}
-                <div class="whitespace-pre-line leading-relaxed">${escapeHtml(m.text)}</div>
                 <div class="flex items-center justify-end gap-1.5 mt-1 text-[10px] font-bold text-emerald-700">
                   <span>${m.by === 'ai' ? '🤖 IA' : '👤 Você'}</span>
                   <span>${t}</span>
@@ -987,10 +1000,10 @@ function renderProducts() {
         : '<span class="text-[10px] font-extrabold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">🟢 Disponível</span>');
 
     const imgHtml = p.imageUrl
-      ? `<div class="w-full aspect-[4/3] sm:h-44 bg-white flex items-center justify-center p-2.5 overflow-hidden border-b border-emerald-100">
-           <img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.name)}" onclick="openCouponLightbox('${escapeHtml(p.imageUrl)}')" title="Clique para ampliar a foto" class="max-w-full max-h-full w-auto h-auto object-contain rounded-lg cursor-pointer transition-transform duration-200 hover:scale-105">
+      ? `<div class="relative w-full aspect-[4/3] bg-white overflow-hidden border-b border-emerald-100">
+           <img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.name)}" loading="lazy" onclick="openCouponLightbox('${escapeHtml(p.imageUrl)}')" title="Clique para ampliar a foto" class="absolute inset-0 w-full h-full object-contain p-2.5 cursor-pointer transition-transform duration-200 hover:scale-105">
          </div>`
-      : `<div class="w-full aspect-[4/3] sm:h-44 bg-gradient-to-br from-emerald-50 to-green-100 flex flex-col items-center justify-center text-emerald-600 border-b border-emerald-100">
+      : `<div class="w-full aspect-[4/3] bg-gradient-to-br from-emerald-50 to-green-100 flex flex-col items-center justify-center text-emerald-600 border-b border-emerald-100">
            <i data-lucide="package" class="w-9 h-9 opacity-80"></i>
            <span class="text-[10px] font-bold text-emerald-700 mt-1">${escapeHtml(p.category || 'Produto')}</span>
          </div>`;
@@ -2058,33 +2071,31 @@ function appendSimBubble(sender, text, meta = '', productCards = []) {
       </div>
     `;
   } else {
-    const cardsHtml = Array.isArray(productCards) && productCards.length > 0
-      ? `<div class="mb-2 space-y-2">${productCards.map(p => {
-          const desc = p.description && !/^C[oó]d(?:igo)?:\s*\d+/i.test(p.description.trim()) ? p.description.trim() : '';
-          const availLabel = p.availability === 'esgotado'
-            ? 'Esgotado'
-            : (p.availability === 'ultimas_unidades' ? 'Últimas unidades' : 'Disponível');
-          return `
-          <div class="rounded-xl bg-emerald-50/40 border border-emerald-200 overflow-hidden">
-            ${p.imageUrl ? `<div class="w-full h-36 bg-white flex items-center justify-center p-2 border-b border-emerald-100">
-              <img src="${escapeHtml(p.imageUrl)}" onclick="openCouponLightbox('${escapeHtml(p.imageUrl)}')" class="max-h-full max-w-full object-contain rounded-lg cursor-pointer">
-            </div>` : ''}
-            <div class="px-3 py-2 text-[11px] space-y-0.5 text-slate-700">
-              <div class="font-extrabold text-emerald-950">📦 ${escapeHtml(p.name)}</div>
-              <div class="font-bold text-emerald-700">• Preço: ${p.price ? `R$ ${escapeHtml(p.price)}` : 'Sob consulta'}</div>
-              ${p.pixPrice ? `<div class="text-emerald-600 font-semibold">• No Pix: R$ ${escapeHtml(p.pixPrice)}</div>` : ''}
-              ${desc ? `<div class="text-slate-600">• Descrição: ${escapeHtml(desc)}</div>` : ''}
-              <div class="text-[10px] text-slate-500">• Status: ${availLabel}</div>
-            </div>
-          </div>`;
-        }).join('')}</div>`
+    const cardsWithImg = Array.isArray(productCards) ? productCards.filter(p => p && p.imageUrl) : [];
+    const cardsHtml = cardsWithImg.length > 0
+      ? (cardsWithImg.length === 1
+          ? (() => {
+              const p = cardsWithImg[0];
+              const tip = `${p.name || ''}${p.price ? ` — R$ ${p.price}` : ''}`;
+              return `<div class="mt-2.5 w-44 sm:w-56 max-w-full">
+                <button type="button" onclick="openCouponLightbox('${escapeHtml(p.imageUrl)}')" title="${escapeHtml(tip)}" class="relative block w-full aspect-square bg-white rounded-xl border border-emerald-200 overflow-hidden cursor-pointer hover:border-emerald-400 transition shadow-xs">
+                  <img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.name || 'Produto')}" loading="lazy" class="absolute inset-0 w-full h-full object-contain p-2 transition-transform duration-200 hover:scale-105">
+                </button>
+              </div>`;
+            })()
+          : `<div class="mt-2.5 grid grid-cols-2 sm:grid-cols-3 gap-2 w-full">${cardsWithImg.map(p => {
+              const tip = `${p.name || ''}${p.price ? ` — R$ ${p.price}` : ''}`;
+              return `<button type="button" onclick="openCouponLightbox('${escapeHtml(p.imageUrl)}')" title="${escapeHtml(tip)}" class="relative block w-full min-w-0 aspect-square bg-white rounded-xl border border-emerald-200 overflow-hidden cursor-pointer hover:border-emerald-400 transition shadow-xs">
+                <img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.name || 'Produto')}" loading="lazy" class="absolute inset-0 w-full h-full object-contain p-1.5 transition-transform duration-200 hover:scale-105">
+              </button>`;
+            }).join('')}</div>`)
       : '';
 
     div.className = 'flex justify-start';
     div.innerHTML = `
-      <div class="bg-white border border-emerald-100 text-slate-800 rounded-2xl rounded-tl-sm px-4 py-2.5 shadow-sm text-xs sm:text-sm max-w-[85%]">
+      <div class="bg-white border border-emerald-100 text-slate-800 rounded-2xl rounded-tl-sm px-4 py-2.5 shadow-sm text-xs sm:text-sm ${cardsWithImg.length > 1 ? 'w-full max-w-[92%] sm:max-w-[85%]' : 'max-w-[85%]'} min-w-0">
+        <div class="whitespace-pre-line leading-relaxed break-words">${escapeHtml(text)}</div>
         ${cardsHtml}
-        <div class="whitespace-pre-line leading-relaxed">${escapeHtml(text)}</div>
         ${meta ? `<span class="block text-[10px] text-emerald-600 font-bold mt-1.5">${escapeHtml(meta)}</span>` : ''}
       </div>
     `;
@@ -2124,9 +2135,7 @@ async function sendSimulatorMessage() {
     const metaParts = [];
     if (ai?.createdOrder) {
       metaParts.push(`🛍️ Pedido #${String(ai.createdOrder.orderNumber || 1).padStart(3, '0')} salvo na aba Pedidos!`);
-    } else if (ai?.matchedProducts?.length) {
-      metaParts.push(`📦 ${ai.matchedProducts.map(p => p.name).join(', ')}`);
-    } else if (ai?.detectedProductInterest?.productName) {
+    } else if (!ai?.matchedProducts?.length && ai?.detectedProductInterest?.productName) {
       metaParts.push(`🛍️ Produto: ${ai.detectedProductInterest.productName}`);
     }
     if (ai?.detectedAppointment) {
