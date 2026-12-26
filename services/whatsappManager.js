@@ -163,15 +163,18 @@ function getConversationQueueKey(userId, { jid = '', lid = '', phone = '', ws = 
 
 function compactProductCard(p) {
   if (!p || typeof p !== 'object') return null;
-  const id = p.id !== undefined && p.id !== null ? String(p.id).trim() : '';
-  const name = p.name !== undefined && p.name !== null ? String(p.name).trim() : '';
+  const id = p.id !== undefined && p.id !== null ? String(p.id).trim().slice(0, 120) : '';
+  const name = p.name !== undefined && p.name !== null ? String(p.name).trim().slice(0, 200) : '';
   if (!id && !name) return null;
   const card = {
     id,
     name,
-    price: p.price !== undefined && p.price !== null ? String(p.price).trim() : ''
+    price: p.price !== undefined && p.price !== null ? String(p.price).trim().slice(0, 60) : ''
   };
-  if (p.imageUrl) card.imageUrl = String(p.imageUrl).trim();
+  const category = p.category !== undefined && p.category !== null ? String(p.category).trim().slice(0, 80) : '';
+  if (category) card.category = category;
+  const imageUrl = p.imageUrl !== undefined && p.imageUrl !== null ? String(p.imageUrl).trim().slice(0, 500) : '';
+  if (imageUrl) card.imageUrl = imageUrl;
   return card;
 }
 
@@ -195,8 +198,8 @@ function pruneWorkspaceKeepingProductCards(ws, nowMs = Date.now()) {
   if (!ws || !Array.isArray(ws.conversations)) {
     return pruneEphemeralData(ws, nowMs);
   }
-  // db.js compactMessageForStorage preserves singular productCard but strips productCards;
-  // snapshot compact productCards across the active tail and re-attach after pruning.
+  // Defensively snapshot compact productCards across the active tail and re-attach after pruning
+  // in case a mocked or legacy pruneEphemeralData omits productCards.
   const cardsByConvId = new Map();
   for (const conv of ws.conversations) {
     if (!conv || !Array.isArray(conv.messages)) continue;
@@ -1720,8 +1723,6 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
   const safeReplyText = effectiveNoEmoji ? stripEmojis(replyText) : replyText;
   const isSuppressedIntent = MEDIA_SUPPRESSED_INTENTS.has(aiResult?.intentType) || Boolean(aiResult?.createdOrder);
   const matched = Array.isArray(aiResult?.matchedProducts) ? aiResult.matchedProducts : [];
-  const isGroupedList = aiResult?.queryIntent === 'category_list' || aiResult?.queryIntent === 'brand_list';
-  const maxMediaCount = isGroupedList ? 10 : 3;
 
   // Suppress media on non-lead intents, orders, or empty matches
   if (isSuppressedIntent || matched.length === 0) {
@@ -1748,6 +1749,16 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
     seenImageKeys.add(filePath);
     withExistingFiles.push({ product: p, filePath });
   }
+
+  const uniqueCount = withExistingFiles.length;
+  const isGroupedList =
+    aiResult?.isGroupedList === true ||
+    ['category_list', 'brand_list'].includes(aiResult?.queryIntent) ||
+    (Number(aiResult?.maxMediaCount) > 3) ||
+    (uniqueCount >= 4 && /foto de cada item|cada op[cç][aã]o|todas as fotos|em ordem logo abaixo/i.test(String(replyText || '')));
+  const maxMediaCount = isGroupedList
+    ? Math.min(10, Math.max(3, Number(aiResult?.maxMediaCount) || 10))
+    : 3;
 
   // Case 1: Single matched product with image -> send ONE crisp WhatsApp image with the full organized reply as caption!
   if (matched.length === 1 && withExistingFiles.length === 1) {

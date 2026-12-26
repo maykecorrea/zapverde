@@ -443,6 +443,23 @@ function findRecentCategorySizeContext(products = [], filteredHistory = [], inco
 function buildHistoryContextCategoryRecovery({ products = [], filteredHistory = [], incomingText = '', customerName = 'Cliente', noEmoji = false, allowCategoryOnly = true } = {}) {
   const ctx = findRecentCategorySizeContext(products, filteredHistory, incomingText, { allowCategoryOnly });
   if (!ctx || !Array.isArray(ctx.items) || ctx.items.length === 0) return null;
+  let requestedQty = extractRequestedQtyFromText(incomingText);
+  if (!requestedQty) {
+    const recent = Array.isArray(filteredHistory) ? filteredHistory.slice(-8) : [];
+    for (let i = recent.length - 1; i >= 0; i--) {
+      const msg = recent[i];
+      if (!msg || msg.sender !== 'customer' || !msg.text) continue;
+      const q = extractRequestedQtyFromText(msg.text);
+      if (q) {
+        requestedQty = q;
+        break;
+      }
+    }
+  }
+  const qtyNum = requestedQty ? parseInt(requestedQty, 10) : 0;
+  const qtySuffix = qtyNum > 1
+    ? ` para as ${qtyNum} unidades`
+    : (qtyNum === 1 ? ' para 1 unidade' : '');
   const hi = getCustomerFirstGreeting(customerName);
   const missingCue = isMissingItemsComplaintCue(incomingText);
   const lines = [
@@ -460,8 +477,12 @@ function buildHistoryContextCategoryRecovery({ products = [], filteredHistory = 
     lines.push(`• *${p.name}* — ${priceStr}${pixStr}${statusStr}`);
   }
   const closing = ctx.items.length >= 3
-    ? `Qual dessas opções você prefere?${noEmoji ? '' : ' 😊'}`
-    : (ctx.items.length === 2 ? `Qual das duas você prefere?${noEmoji ? '' : ' 😊'}` : `Posso separar o seu pedido?${noEmoji ? '' : ' 😊'}`);
+    ? `Qual dessas opções você prefere${qtySuffix}?${noEmoji ? '' : ' 😊'}`
+    : (ctx.items.length === 2
+      ? `Qual das duas você prefere${qtySuffix}?${noEmoji ? '' : ' 😊'}`
+      : (qtyNum > 1
+        ? `Posso separar as ${qtyNum} unidades?${noEmoji ? '' : ' 😊'}`
+        : `Posso separar o seu pedido?${noEmoji ? '' : ' 😊'}`));
   lines.push('', closing);
   return {
     reply: lines.join('\n'),
@@ -586,7 +607,13 @@ function buildConversationContextSummary({ filteredHistory = [], incomingText = 
     parts.push(`Tema: ${tema.trim()}`);
   }
   if (requestedQty) {
-    parts.push(`Qtd: ${requestedQty}`);
+    const qtyNum = parseInt(requestedQty, 10) || 0;
+    const isMetaOrMiss = isMetaOrComplaintMessage(incomingText) || isMissingItemsComplaintCue(incomingText);
+    parts.push(
+      isMetaOrMiss && qtyNum > 1
+        ? `Qtd pedida: ${qtyNum} unidades (preserve no fechamento)`
+        : `Qtd: ${requestedQty}`
+    );
   }
   if (shownBrandMap.size > 0) {
     parts.push(`Já mostradas: ${Array.from(shownBrandMap.values()).slice(0, 6).join(', ')}`);
@@ -601,6 +628,268 @@ function buildConversationContextSummary({ filteredHistory = [], incomingText = 
   let line = parts.join(' | ');
   if (line.length > 260) line = `${line.slice(0, 257).trim()}...`;
   return `\n- CONTEXTO DA CONVERSA: ${line}`;
+}
+
+const GROUPED_PHOTO_PROMISE_RE = /foto de cada item|cada op[cç][aã]o|todas as fotos|em ordem logo abaixo|a foto de cada/i;
+
+function toProductCardSafe(p) {
+  return {
+    id: p.id,
+    name: p.name,
+    category: p.category || 'Produto',
+    price: p.price || '',
+    pixPrice: p.pixPrice || '',
+    availability: p.availability || 'disponivel',
+    description: p.description || '',
+    checkoutUrl: p.checkoutUrl || '',
+    imageUrl: p.imageUrl || ''
+  };
+}
+
+function shouldSetGroupedMedia({
+  matchedProducts = [],
+  replyText = '',
+  queryIntent = '',
+  isCategorySizeQuery = false,
+  isCategoryVariantQuery = false,
+  isExplicitPhotoRequest = false,
+  isContextPhotoListRequest = false
+} = {}) {
+  const count = Array.isArray(matchedProducts) ? matchedProducts.length : 0;
+  if (count === 0) return false;
+  if (isContextPhotoListRequest && count >= 2) return true;
+  if (count >= 4) {
+    return Boolean(
+      ['category_list', 'brand_list'].includes(queryIntent) ||
+      isCategorySizeQuery ||
+      isCategoryVariantQuery ||
+      isExplicitPhotoRequest ||
+      GROUPED_PHOTO_PROMISE_RE.test(String(replyText || ''))
+    );
+  }
+  return false;
+}
+
+function extractProductsFromAssistantTextOrdered(text = '', activeProducts = []) {
+  const raw = String(text || '');
+  if (!raw || !Array.isArray(activeProducts) || activeProducts.length === 0) return [];
+  const metaBulletRe = /^[•\-*]?\s*\*?(?:descri[cç][aã]o|pre[cç]o|no\s+pix|status|link|valor|total|pagamento)\s*:?\*?/i;
+  const sortedByLen = [...activeProducts]
+    .filter(p => p && p.active !== false && normalizeSearchText(p.name || '').length >= 5)
+    .sort((a, b) => normalizeSearchText(b.name || '').length - normalizeSearchText(a.name || '').length);
+
+  const found = [];
+  const seenIds = new Set();
+  const lines = raw.split(/\r?\n/);
+  let cursor = 0;
+
+  for (const line of lines) {
+    const lineStart = cursor;
+    cursor += line.length + 1;
+    const trimmed = line.trim();
+    if (!trimmed || metaBulletRe.test(trimmed)) continue;
+    const lineNorm = normalizeSearchText(line);
+    if (!lineNorm) continue;
+
+    const spans = [];
+    for (const p of sortedByLen) {
+      if (seenIds.has(p.id)) continue;
+      const pNorm = normalizeSearchText(p.name);
+      if (pNorm.length > lineNorm.length) continue;
+      let searchFrom = 0;
+      let matchedPos = -1;
+      while (searchFrom <= lineNorm.length - pNorm.length) {
+        const idx = lineNorm.indexOf(pNorm, searchFrom);
+        if (idx === -1) break;
+        const end = idx + pNorm.length;
+        const boundaryOk = (idx === 0 || lineNorm[idx - 1] === ' ') && (end === lineNorm.length || lineNorm[end] === ' ');
+        const overlaps = spans.some(([s, e]) => idx < e && end > s);
+        if (boundaryOk && !overlaps) {
+          matchedPos = idx;
+          spans.push([idx, end]);
+          break;
+        }
+        searchFrom = idx + 1;
+      }
+      if (matchedPos >= 0) {
+        seenIds.add(p.id);
+        found.push({ p, pos: lineStart + matchedPos });
+      }
+    }
+  }
+  return found
+    .sort((a, b) => a.pos - b.pos)
+    .map(x => x.p);
+}
+
+function resolveActiveContextProducts({
+  products = [],
+  filteredHistory = [],
+  incomingText = '',
+  retrieval = null,
+  maxItems = 10,
+  preferMulti = true
+} = {}) {
+  const activeProducts = (Array.isArray(products) ? products : []).filter(p => p && p.active !== false);
+  if (activeProducts.length === 0) return [];
+  const byId = new Map(activeProducts.map(p => [String(p.id), p]));
+
+  const resolveCards = (rawCards = []) => {
+    const out = [];
+    const seen = new Set();
+    for (const c of rawCards) {
+      if (!c) continue;
+      const cid = String(c.id || c.productId || '').trim();
+      let found = cid ? byId.get(cid) : null;
+      if (!found && c.name) {
+        const cnameNorm = normalizeSearchText(c.name);
+        if (cnameNorm.length >= 4) {
+          found = activeProducts.find(p => normalizeSearchText(p.name) === cnameNorm) || null;
+        }
+      }
+      if (found && !seen.has(found.id)) {
+        seen.add(found.id);
+        out.push(found);
+      }
+    }
+    return dedupIdenticalPromptSkus(out);
+  };
+
+  const recent = Array.isArray(filteredHistory) ? filteredHistory.slice(-10) : [];
+  let singleFallback = [];
+
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const msg = recent[i];
+    if (!msg || msg.sender !== 'assistant') continue;
+    const rawCards = Array.isArray(msg.productCards) && msg.productCards.length > 0
+      ? msg.productCards
+      : (Array.isArray(msg.matchedProducts) && msg.matchedProducts.length > 0
+        ? msg.matchedProducts
+        : (msg.productCard ? [msg.productCard] : []));
+    const fromCards = resolveCards(rawCards);
+    if (fromCards.length >= 2) {
+      return fromCards.slice(0, maxItems);
+    }
+    const fromText = msg.text ? dedupIdenticalPromptSkus(extractProductsFromAssistantTextOrdered(msg.text, activeProducts)) : [];
+    if (fromText.length >= 2) {
+      return fromText.slice(0, maxItems);
+    }
+    if (singleFallback.length === 0) {
+      if (fromCards.length === 1) singleFallback = fromCards;
+      else if (fromText.length === 1) singleFallback = fromText;
+    }
+  }
+
+  const ctxPool = findRecentCategorySizeContext(activeProducts, filteredHistory, incomingText, { allowCategoryOnly: false });
+  if (ctxPool && Array.isArray(ctxPool.items) && ctxPool.items.length >= 2) {
+    return dedupIdenticalPromptSkus(ctxPool.items).slice(0, maxItems);
+  }
+
+  if (retrieval?.isFollowUpResolved && Array.isArray(retrieval.candidates) && retrieval.candidates.length >= 2) {
+    return dedupIdenticalPromptSkus(retrieval.candidates).slice(0, maxItems);
+  }
+
+  if (!preferMulti && singleFallback.length > 0) {
+    return singleFallback.slice(0, maxItems);
+  }
+
+  const wideCtx = findRecentCategorySizeContext(activeProducts, filteredHistory, incomingText, { allowCategoryOnly: true });
+  if (wideCtx && Array.isArray(wideCtx.items) && wideCtx.items.length >= 2) {
+    return dedupIdenticalPromptSkus(wideCtx.items).slice(0, maxItems);
+  }
+
+  if (singleFallback.length > 0) return singleFallback.slice(0, maxItems);
+  if (Array.isArray(retrieval?.candidates) && retrieval.candidates.length > 0 && retrieval?.isFollowUpResolved) {
+    return dedupIdenticalPromptSkus(retrieval.candidates).slice(0, maxItems);
+  }
+  return [];
+}
+
+function formatCompactPriceBullet(p) {
+  const priceStr = p.price ? `R$ ${p.price}` : 'Sob consulta';
+  const pixStr = p.pixPrice ? ` (Pix: R$ ${p.pixPrice})` : '';
+  const statusStr = p.availability === 'esgotado'
+    ? ' _[Esgotado]_'
+    : (p.availability === 'ultimas_unidades' ? ' _[Últimas unid.]_' : '');
+  return `• *${p.name}* — ${priceStr}${pixStr}${statusStr}`;
+}
+
+function buildPriceExtremeReply({
+  pool = [],
+  wantsCheapest = true,
+  category = '',
+  incomingText = '',
+  customerName = 'Cliente',
+  noEmoji = false
+} = {}) {
+  const deduped = dedupIdenticalPromptSkus(pool || []);
+  const withPrices = deduped.filter(p => parseMoneyVal(p?.price || '') > 0);
+  if (withPrices.length === 0) return null;
+
+  const available = withPrices.filter(p => p?.availability !== 'esgotado');
+  const base = available.length > 0 ? available : withPrices;
+
+  const sorted = [...base].sort((a, b) => {
+    const pa = parseMoneyVal(a.price);
+    const pb = parseMoneyVal(b.price);
+    if (pa !== pb) return wantsCheapest ? pa - pb : pb - pa;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR');
+  });
+
+  const bestPrice = parseMoneyVal(sorted[0].price);
+  const winners = sorted.filter(p => Math.abs(parseMoneyVal(p.price) - bestPrice) < 0.001);
+  const winnerPriceStr = sorted[0].price;
+
+  const normIn = normalizeSearchText(incomingText);
+  const explicitMasc = /\b(?:o\s+mais\s+(?:barato|caro)|barato|caro|menor\s+(?:preco|valor)|maior\s+(?:preco|valor))\b/.test(normIn);
+  const explicitFem = /\b(?:a\s+mais\s+(?:barata|cara)|barata|cara)\b/.test(normIn);
+  const isMasc = explicitMasc && !explicitFem
+    ? true
+    : (explicitFem ? false : ['Refrigerante', 'Gás'].includes(category));
+
+  const hi = getCustomerFirstGreeting(customerName);
+  let headline = '';
+  if (winners.length === 1) {
+    const w = winners[0];
+    const pixNote = w.pixPrice && parseMoneyVal(w.pixPrice) > 0 ? ` (Pix: R$ ${w.pixPrice})` : '';
+    const adj = wantsCheapest
+      ? (isMasc ? 'O mais barato' : 'A mais barata')
+      : (isMasc ? 'O mais caro' : 'A mais cara');
+    headline = `${hi} ${adj} é *${w.name}* — R$ ${w.price}${pixNote}.`;
+  } else {
+    const adjPl = wantsCheapest
+      ? (isMasc ? 'Os mais baratos' : 'As mais baratas')
+      : (isMasc ? 'Os mais caros' : 'As mais caras');
+    headline = `${hi} ${adjPl} (empatados em R$ ${winnerPriceStr}) são: ${winners.map(w => `*${w.name}*`).join(', ')}.`;
+  }
+
+  const ranked = sorted.slice(0, 10);
+  const orderLabel = wantsCheapest
+    ? 'Opções em ordem de preço (do menor para o maior):'
+    : 'Opções em ordem de preço (do maior para o menor):';
+  const closing = ranked.length >= 3
+    ? `Qual dessas opções você prefere?${noEmoji ? '' : ' 😊'}`
+    : (ranked.length === 2
+      ? `Qual das duas você prefere?${noEmoji ? '' : ' 😊'}`
+      : `Posso separar o seu pedido?${noEmoji ? '' : ' 😊'}`);
+
+  const lines = [headline];
+  if (ranked.length >= 2) {
+    lines.push('', orderLabel, ...ranked.map(formatCompactPriceBullet));
+  }
+  lines.push('', closing);
+
+  const matchedProducts = orderMatchedProductsByReply(
+    winners.slice(0, 3).map(toProductCardSafe),
+    lines.join('\n')
+  );
+
+  return {
+    reply: lines.join('\n'),
+    matchedProducts,
+    winner: winners[0],
+    leadSummary: `${wantsCheapest ? 'Mais barato' : 'Mais caro'}: ${winners[0].name} (R$ ${winnerPriceStr})`.slice(0, 80)
+  };
 }
 
 function buildDedupedItemAnalysisPromptBlock(itemAnalysis) {
@@ -1482,7 +1771,67 @@ async function generateAssistantReplyInner({
   const isPureCancel = isPureCancelCue(incomingText);
   const isOrderCorrection = Boolean(recentOpenOrder && checkOrderCorrectionOrCancelCue(incomingText) && !isPureCancel);
   const isBareOptionFollowUp = hasRealHistory && isBareOptionModifierMessage(incomingText);
-  const isExplicitPhotoRequest = Boolean(classification.isExplicitPhotoRequest);
+  const normInGate = normalizeSearchText(incomingText);
+  const isOrderCandidate = queryIntent === 'order_candidate';
+  const attrsForGate = classification.attributes || {};
+  const hasAnyVariantModifier = Boolean(
+    (attrsForGate.sizes && attrsForGate.sizes.length > 0) ||
+    attrsForGate.wantsZero ||
+    attrsForGate.wantsRetornavel ||
+    attrsForGate.wantsDescartavel ||
+    attrsForGate.wantsBarril ||
+    attrsForGate.wantsLatao ||
+    attrsForGate.wantsLata ||
+    attrsForGate.wantsPet ||
+    attrsForGate.wantsVidro ||
+    attrsForGate.wantsComGas ||
+    attrsForGate.wantsSemGas
+  );
+  const isCategoryVariantQuery = Boolean(
+    !classification.matchedBrand &&
+    classification.matchedCategory &&
+    hasAnyVariantModifier
+  );
+  const isDeliveryOrPaymentAction = /\b(frete|taxa|entrega|entregar|entregam|pra\s+entregar|retira|retirada|endereco|rua|av|avenida|bairro|horario|aberto|fecha|pix|piks|dinheiro|cartao|debito|credito|convenio|convenho|marcar|fiado|pendura|troco|desconto|atacado|prazo|feriado|chega|demora)\b/.test(normInGate);
+  const isComparisonOrRankingQuery = /\b(qual\s+(?:a|o)\s+(?:mais|melhor|menor|maior)|mais\s+barat[ao]?s?|mais\s+car[ao]?s?|melhor(?:es)?|pior(?:es)?|menor(?:\s+(?:preco|valor))?|maior(?:\s+(?:preco|valor))?|diferenca|compara|comparar|baratinh[ao]s?|em\s+conta|recomenda|indica)\b/.test(normInGate);
+  const wantsCheapestCue = /\b(?:mais\s+barat[ao]?s?|menor\s+(?:preco|valor)|em\s+conta|baratinh[ao]s?)\b/.test(normInGate);
+  const wantsMostExpensiveCue = /\b(?:mais\s+car[ao]?s?|maior\s+(?:preco|valor))\b/.test(normInGate);
+  const isPriceExtremeQuestion = Boolean(
+    (wantsCheapestCue !== wantsMostExpensiveCue) &&
+    (
+      /\b(?:qual|quais|q|qul|me\s+diz|me\s+fala|diga|mostra|mostre|saber|ver)\b/.test(normInGate) ||
+      String(incomingText || '').includes('?')
+    )
+  );
+  const isExplicitPhotoRequest = Boolean(
+    classification.isExplicitPhotoRequest ||
+    /\b(foto|fotos|imagem|imagens|manda\s+a[s]?\s+foto|envi[ae]\s+a[s]?\s+foto|quero\s+ver\s+(?:a[s]?\s+)?foto)\b/.test(normInGate)
+  );
+  const hasPluralOrListPhotoCue = /\b(fotos|imagens|todas|todos|tudo|cada|delas|deles|dessas|desses|essas|esses|da\s+lista|das\s+\d+|dos\s+\d+|as\s+\d+|os\s+\d+)\b/.test(normInGate);
+  const isSingularPhotoPick = !hasPluralOrListPhotoCue &&
+    /\b(primeir[ao]|segund[ao]|terceir[ao]|quart[ao]|quint[ao]|ultim[ao]|opcao\s+[1-9]|(?:da|do|a|o)\s+[1-9]|dessa|desse|essa|esse|ela|ele|mais\s+barat[ao]|mais\s+car[ao])\b/.test(normInGate);
+  const isContextPhotoListRequest = Boolean(
+    isExplicitPhotoRequest &&
+    hasRealHistory &&
+    !classification.matchedBrand &&
+    !classification.matchedCategory &&
+    !hasAnyVariantModifier &&
+    !retrieval.isOutOfMenu &&
+    !isSingularPhotoPick &&
+    !isMetaComplaint &&
+    !isConfusionCue &&
+    !isPureCancel
+  );
+  const contextPhotoItems = isContextPhotoListRequest
+    ? resolveActiveContextProducts({
+        products,
+        filteredHistory,
+        incomingText,
+        retrieval,
+        maxItems: 10,
+        preferMulti: true
+      })
+    : [];
   const isOwnerConfirmedItem = matchesOwnerConfirmedStockCheck(incomingText, effectivePendingStockCheck);
   const openOrderFollowUp = isOpenOrderFollowUp(incomingText, recentOpenOrder);
 
@@ -1490,6 +1839,7 @@ async function generateAssistantReplyInner({
   const shouldRunItemAnalysis = (
     !openOrderFollowUp &&
     !retrieval.isFollowUpResolved &&
+    !isContextPhotoListRequest &&
     !isMetaComplaint &&
     !isCourtesyAck &&
     !isConfusionCue &&
@@ -1545,7 +1895,8 @@ async function generateAssistantReplyInner({
       customerName,
       business: biz,
       whatsapp: workspace.whatsapp || {},
-      incomingText
+      incomingText,
+      noEmoji
     });
     return {
       intentType: det.intentType,
@@ -1609,7 +1960,8 @@ async function generateAssistantReplyInner({
       customerName,
       business: biz,
       whatsapp: workspace.whatsapp || {},
-      incomingText
+      incomingText,
+      noEmoji
     });
     return {
       intentType: 'lead',
@@ -1642,23 +1994,35 @@ async function generateAssistantReplyInner({
           customerName,
           business: biz,
           whatsapp: workspace.whatsapp || {},
-          incomingText: unanswered.text
+          incomingText: unanswered.text,
+          noEmoji
         });
         const hi = getCustomerFirstGreeting(customerName);
         const bodyWithoutGreeting = String(detAns.reply || '').replace(/^Oi(?:\s+[^!\n]+)?!\s*/i, '');
+        const recoveryMatched = detAns.matchedProducts || [];
+        const recoveryReply = `${hi} Desculpa pela confusão! ${bodyWithoutGreeting}`.trim();
+        const recoveryGrouped = shouldSetGroupedMedia({
+          matchedProducts: recoveryMatched,
+          replyText: recoveryReply,
+          queryIntent: detAns.queryIntent,
+          isCategorySizeQuery: false,
+          isCategoryVariantQuery: false,
+          isExplicitPhotoRequest: Boolean(recoveryMatched.length)
+        });
         return {
           intentType: detAns.intentType,
           queryIntent: detAns.queryIntent,
-          isExplicitPhotoRequest: Boolean(detAns.matchedProducts?.length),
-          reply: `${hi} Desculpa pela confusão! ${bodyWithoutGreeting}`.trim(),
+          isExplicitPhotoRequest: Boolean(recoveryMatched.length),
+          ...(recoveryGrouped ? { isGroupedList: true, maxMediaCount: 10 } : {}),
+          reply: recoveryReply,
           leadStatus: detAns.leadStatus,
           leadSummary: `Retomada: ${detAns.leadSummary}`.slice(0, 80),
-          matchedProducts: detAns.matchedProducts || [],
+          matchedProducts: recoveryMatched,
           pendingStockCheck: null,
           detectedOrder: null,
           detectedAppointment: null,
-          detectedProductInterest: detAns.matchedProducts?.[0]
-            ? { productName: detAns.matchedProducts[0].name, price: detAns.matchedProducts[0].price }
+          detectedProductInterest: recoveryMatched[0]
+            ? { productName: recoveryMatched[0].name, price: recoveryMatched[0].price }
             : null,
           model: 'deterministic_meta_recovery'
         };
@@ -1671,7 +2035,8 @@ async function generateAssistantReplyInner({
         customerName,
         business: biz,
         whatsapp: workspace.whatsapp || {},
-        incomingText
+        incomingText,
+        noEmoji
       });
       return {
         intentType: 'lead',
@@ -1690,24 +2055,93 @@ async function generateAssistantReplyInner({
     }
   }
 
+  // Deterministic 0-token shortcut for cheapest / most expensive questions ("qual a mais barata", "qual a mais cara")
+  if (
+    isPriceExtremeQuestion &&
+    !isOrderCandidate &&
+    !isDeliveryOrPaymentAction &&
+    !openOrderFollowUp &&
+    !isOwnerConfirmedItem &&
+    !isMetaComplaint &&
+    !isConfusionCue &&
+    !isPureCancel &&
+    !isMultiOrContinued &&
+    !retrieval.isOutOfMenu
+  ) {
+    let extremePool = [];
+    let extremeCategory = classification.matchedCategory || '';
+    if (isCategorySizeQuery) {
+      extremePool = getCategorySizePool(products, classification.matchedCategory, classification.attributes.sizes, classification, 20);
+    } else if (classification.matchedBrand) {
+      const bToks = canonicalizeQueryTokens(classification.matchedBrand).filter(t => t.length >= 2);
+      extremePool = products.filter(p => {
+        if (classification.matchedCategory && !productMatchesCategoryLocal(p, classification.matchedCategory)) return false;
+        const pSet = new Set(canonicalizeQueryTokens(p.name || ''));
+        if (!(bToks.length > 0 && bToks.every(bt => pSet.has(bt)))) return false;
+        if (attrsForGate.sizes?.length > 0) {
+          const pSizes = extractSizes(p.name || '');
+          if (!attrsForGate.sizes.some(sz => pSizes.includes(sz))) return false;
+        }
+        if (attrsForGate.wantsZero && !hasZeroFlag(p.name || '')) return false;
+        if (attrsForGate.excludesZero && hasZeroFlag(p.name || '')) return false;
+        if (attrsForGate.wantsRetornavel && !hasRetornavelFlag(p.name || '')) return false;
+        if (attrsForGate.wantsDescartavel && hasRetornavelFlag(p.name || '')) return false;
+        if (attrsForGate.wantsComGas && !hasComGasFlag(p.name || '')) return false;
+        if (attrsForGate.wantsSemGas && !hasSemGasFlag(p.name || '')) return false;
+        return true;
+      });
+    } else if (classification.matchedCategory) {
+      extremePool = getCategorySizePool(products, classification.matchedCategory, attrsForGate.sizes || [], classification, 100);
+    } else if (hasRealHistory) {
+      extremePool = resolveActiveContextProducts({
+        products,
+        filteredHistory,
+        incomingText,
+        retrieval,
+        maxItems: 20,
+        preferMulti: true
+      });
+      if (extremePool.length === 0 && retrieval.isFollowUpResolved && Array.isArray(retrieval.candidates)) {
+        extremePool = retrieval.candidates;
+      }
+      if (!extremeCategory && extremePool[0]?.category) {
+        if (productMatchesCategoryLocal(extremePool[0], 'Refrigerante')) extremeCategory = 'Refrigerante';
+        else if (productMatchesCategoryLocal(extremePool[0], 'Gás')) extremeCategory = 'Gás';
+      }
+    }
+    if (extremePool.length > 0) {
+      const extremeReply = buildPriceExtremeReply({
+        pool: extremePool,
+        wantsCheapest: wantsCheapestCue,
+        category: extremeCategory,
+        incomingText,
+        customerName,
+        noEmoji
+      });
+      if (extremeReply) {
+        return {
+          intentType: 'lead',
+          queryIntent: retrieval.isFollowUpResolved ? queryIntent : 'product_exact',
+          isExplicitPhotoRequest: false,
+          reply: extremeReply.reply,
+          leadStatus: 'morno',
+          leadSummary: extremeReply.leadSummary,
+          matchedProducts: extremeReply.matchedProducts,
+          pendingStockCheck: null,
+          detectedOrder: null,
+          detectedAppointment: null,
+          detectedProductInterest: extremeReply.winner
+            ? { productName: extremeReply.winner.name, price: extremeReply.winner.price }
+            : null,
+          model: 'deterministic_price_extreme'
+        };
+      }
+    }
+  }
+
   // Short-circuit deterministically on broad category/brand lists, pure category+size browse ("Aguas 20l"),
   // and broad ambiguous category order_candidates without brand/size/modifier ("Me envie 2 águas")
-  const normInGate = normalizeSearchText(incomingText);
   const hasExtraQuestionOrAction = /\b(quanto|qto|qnt|valor|preco|precos|custa|custam|qual\s+(?:a|o)\s+mais|mais\s+barat|mais\s+car|diferenca|compara|frete|taxa|entrega|entregar|entregam|retira|retirada|endereco|rua|av|avenida|bairro|horario|aberto|fecha|pix|piks|dinheiro|cartao|debito|credito|convenio|convenho|marcar|fiado|pendura|troco|desconto|atacado|prazo|feriado|chega|demora)\b/.test(normInGate);
-  const attrsForGate = classification.attributes || {};
-  const hasAnyVariantModifier = Boolean(
-    (attrsForGate.sizes && attrsForGate.sizes.length > 0) ||
-    attrsForGate.wantsZero ||
-    attrsForGate.wantsRetornavel ||
-    attrsForGate.wantsDescartavel ||
-    attrsForGate.wantsBarril ||
-    attrsForGate.wantsLatao ||
-    attrsForGate.wantsLata ||
-    attrsForGate.wantsPet ||
-    attrsForGate.wantsVidro ||
-    attrsForGate.wantsComGas ||
-    attrsForGate.wantsSemGas
-  );
   const isPureCategorySizeBrowse = (
     isCategorySizeQuery &&
     !isMultiOrContinued &&
@@ -1718,6 +2152,8 @@ async function generateAssistantReplyInner({
     !isConfusionCue &&
     !isPureCancel &&
     !hasExtraQuestionOrAction &&
+    !isComparisonOrRankingQuery &&
+    !isDeliveryOrPaymentAction &&
     queryIntent !== 'order_candidate' &&
     retrieval.candidates.length > 0
   );
@@ -1763,10 +2199,19 @@ async function generateAssistantReplyInner({
     const detMatched = isBroadAmbiguousOrderCandidate
       ? []
       : orderMatchedProductsByReply(dedupIdenticalPromptSkus(det.matchedProducts || []), det.reply);
+    const detGrouped = !isBroadAmbiguousOrderCandidate && shouldSetGroupedMedia({
+      matchedProducts: detMatched,
+      replyText: det.reply,
+      queryIntent: det.queryIntent,
+      isCategorySizeQuery,
+      isCategoryVariantQuery,
+      isExplicitPhotoRequest: detMatched.length > 0 && isExplicitPhotoRequest
+    });
     return {
       intentType: det.intentType,
       queryIntent: det.queryIntent,
       isExplicitPhotoRequest: !isBroadAmbiguousOrderCandidate && detMatched.length > 0,
+      ...(detGrouped ? { isGroupedList: true, maxMediaCount: 10 } : {}),
       reply: det.reply,
       leadStatus: det.leadStatus,
       leadSummary: det.leadSummary,
@@ -1802,7 +2247,8 @@ async function generateAssistantReplyInner({
       customerName,
       business: biz,
       whatsapp: workspace.whatsapp || {},
-      incomingText
+      incomingText,
+      noEmoji
     });
     return {
       intentType: det.intentType,
@@ -1907,6 +2353,15 @@ ${(matchedClient.items || []).length > 0
                 seenIds.add(cp.id);
                 merged.push(cp);
               }
+            }
+          }
+        }
+        // On explicit photo requests referencing the active list ("manda as fotos das 5"), include all active context products!
+        if (isContextPhotoListRequest && contextPhotoItems.length > 0) {
+          for (const cp of contextPhotoItems) {
+            if (cp && cp.id && !seenIds.has(cp.id)) {
+              seenIds.add(cp.id);
+              merged.push(cp);
             }
           }
         }
@@ -2048,7 +2503,7 @@ ${biz.faq || 'Atendimento rápido e personalizado.'}${learnedKnowledgeBlock}${ow
 
 INTELIGÊNCIA CONVERSACIONAL:
 - Confusão ("que", "que?", "oq", "o que", "?", "hein", "como assim", "não entendi"): o cliente não entendeu sua msg anterior. Peça desculpa rápida e reformule o ponto-chave/escolha em 1 frase curta e clara (ex.: "Desculpa, fiquei confuso! Só preciso saber se você quer a Coca 1L de Vidro (R$ 6,50) ou Descartável (R$ 8,75) para fechar."). NUNCA despeje categorias nem abra stock_check.
-- Reclamação/meta com histórico ("eu te fiz uma pergunta", "vc não respondeu", "para de repetir", "isso n foi oq eu pedi"): NÃO comece com "Oi!" nem mande ficha ("Seguem os detalhes"). Peça desculpa curta, resuma TODOS os itens/contexto do pedido pendente e repita a pergunta ou escolha em aberto (ex.: "Desculpa! Para fechar seus 3x Aquavita 20L (R$ 15,00) e 2x Coca 1L, só falta: Vidro (R$ 6,50) ou Descartável (R$ 8,75)?"), com "matchedProductIds":[].
+- Reclamação/meta com histórico ("eu te fiz uma pergunta", "vc não respondeu", "para de repetir", "isso n foi oq eu pedi"): NÃO comece com "Oi!" nem mande ficha ("Seguem os detalhes"). Peça desculpa curta, resuma TODOS os itens/contexto do pedido pendente e repita a pergunta ou escolha em aberto (se houver Qtd pedida no contexto, como "2 unidades", preserve-a naturalmente no fechamento — ex.: "Qual dessas opções você prefere para as 2 unidades?"), com "matchedProductIds":[].
 - Gírias, typos e falas curtas ("qto", "coquinha", "convenho", "piks", "na vdd bota só 2", "troca por", "tira", "esquece", "deixa quieto"): interprete a intenção humana naturalmente. Ao corrigir item/qtd/pagamento de pedido aberto, use "intentType":"order" com "isUpdateToOpenOrder":true; ao cancelar ("esquece"/"deixa quieto"/"mudei de ideia"), nunca diga que já cancelou pedido no sistema (se houver pedido aberto, diga que anotou e o responsável vai confirmar), sem abrir stock_check.
 - Respostas curtas a opções já oferecidas ("vidro", "descartável", "lata", "zero", "normal", "pode ser", "essa", "a primeira", "a segunda"): resolva pelo histórico, sem stock_check/ask_owner.
 - Várias perguntas na mesma msg: responda cada uma de forma curta e em ordem.
@@ -2211,7 +2666,7 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
     const hasMultiCatalogHits = Boolean(isMultiOrContinued && itemAnalysis && (itemAnalysis.availableMatches.length > 0 || itemAnalysis.soldOutMatches.length > 0));
     const isAskOwnerDoubt = parsed.intentType === 'ask_owner' || rawStockCheck?.kind === 'faq';
     const isStoreInfoFaqEscalation = queryIntent === 'store_info' && isAskOwnerDoubt;
-    const baseBlockEscalation = isConfusionReaction || isBareOptionFollowUp || isPureCancel || isOwnerConfirmedItem || openOrderFollowUp || Boolean(learnedMatch) || isMetaComplaint || isCourtesyAck || queryIntent === 'catalog_overview';
+    const baseBlockEscalation = isConfusionReaction || isBareOptionFollowUp || isPureCancel || isOwnerConfirmedItem || openOrderFollowUp || Boolean(learnedMatch) || isMetaComplaint || isCourtesyAck || queryIntent === 'catalog_overview' || (isContextPhotoListRequest && contextPhotoItems.length > 0);
     const shouldTriggerAskOwner = !hasMultiCatalogHits && !baseBlockEscalation && (!isNonCatalogIntent || isStoreInfoFaqEscalation) && isAskOwnerDoubt;
     const shouldTriggerStockCheck = !hasMultiCatalogHits && !shouldTriggerAskOwner && !baseBlockEscalation && !isNonCatalogIntent && !strictCatalogMatch && !stockItemIsActiveInCatalog && !stockLabelIsSuspicious && (
       parsed.intentType === 'stock_check' ||
@@ -2301,7 +2756,8 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
             customerName,
             business: biz,
             whatsapp: workspace.whatsapp || {},
-            incomingText
+            incomingText,
+            noEmoji
           });
           replyText = detMeta.reply;
         }
@@ -2312,7 +2768,8 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
           customerName,
           business: biz,
           whatsapp: workspace.whatsapp || {},
-          incomingText
+          incomingText,
+          noEmoji
         });
         replyText = detMeta.reply;
       }
@@ -2456,7 +2913,8 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
         customerName,
         business: biz,
         whatsapp: workspace.whatsapp || {},
-        incomingText
+        incomingText,
+        noEmoji
       });
       replyText = safeDet.reply;
     }
@@ -2475,7 +2933,7 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
           intentType: finalIntentType,
           queryIntent,
           isExplicitPhotoRequest,
-          maxImages: (isBroadListQuery || isCategorySizeQuery) ? 10 : 3
+          maxImages: (isBroadListQuery || isCategorySizeQuery || isCategoryVariantQuery || isContextPhotoListRequest || isExplicitPhotoRequest) ? 10 : 3
         });
     if (matchedProducts.length > 1) {
       matchedProducts = dedupIdenticalPromptSkus(matchedProducts);
@@ -2490,6 +2948,8 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       !openOrderFollowUp &&
       !isMetaComplaint &&
       !isCourtesyAck &&
+      !isContextPhotoListRequest &&
+      !isComparisonOrRankingQuery &&
       !suppressOrderCandidateCards &&
       finalIntentType === 'lead' &&
       strictCatalogMatch &&
@@ -2507,7 +2967,8 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
         customerName,
         business: biz,
         whatsapp: workspace.whatsapp || {},
-        incomingText
+        incomingText,
+        noEmoji
       });
       if (safeDet.intentType === 'lead' && safeDet.matchedProducts.length > 0) {
         replyText = safeDet.reply;
@@ -2516,6 +2977,7 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
     }
 
     // Guarantee complete category+size coverage even when LLM returned matchedProducts: [] with R$ prices in text!
+    // Strictly ONLY for genuine category+size listing/price-overview queries — NEVER override comparisons, delivery/payment/pickup actions, or specific order_candidates!
     const catSizeCompletePool = isCategorySizeQuery
       ? getCategorySizePool(products, classification.matchedCategory, classification.attributes.sizes, classification, 10)
       : [];
@@ -2524,6 +2986,12 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       catSizeCompletePool.length >= 2 &&
       !detectedOrder &&
       finalIntentType === 'lead' &&
+      !isOrderCandidate &&
+      !isComparisonOrRankingQuery &&
+      !isDeliveryOrPaymentAction &&
+      !openOrderFollowUp &&
+      !isOwnerConfirmedItem &&
+      !isContextPhotoListRequest &&
       !isBroadListQuery &&
       !hasMultiCatalogHits &&
       !isMetaComplaint &&
@@ -2550,21 +3018,11 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
           : `Posso separar o seu pedido?${noEmoji ? '' : ' 😊'}`;
         replyText = `${hi} Seguem todas as opções disponíveis:\n\n${catSizeCompletePool.map(p => formatCardCaptionSafe(p, { noEmoji })).join('\n\n')}\n\n${closingQuestion}`;
         matchedProducts = orderMatchedProductsByReply(
-          catSizeCompletePool.map(p => ({
-            id: p.id,
-            name: p.name,
-            category: p.category || 'Produto',
-            price: p.price || '',
-            pixPrice: p.pixPrice || '',
-            availability: p.availability || 'disponivel',
-            description: p.description || '',
-            checkoutUrl: p.checkoutUrl || '',
-            imageUrl: p.imageUrl || ''
-          })),
+          catSizeCompletePool.map(toProductCardSafe),
           replyText
         );
       }
-    } else if (!detectedOrder && finalIntentType === 'lead' && matchedProducts.length > 0 && !isBroadListQuery && !hasMultiCatalogHits && !isMetaComplaint && !isConfusionCue && !isPureCancel) {
+    } else if (!detectedOrder && finalIntentType === 'lead' && matchedProducts.length > 0 && !isOrderCandidate && !isComparisonOrRankingQuery && !isDeliveryOrPaymentAction && !isContextPhotoListRequest && !isBroadListQuery && !hasMultiCatalogHits && !isMetaComplaint && !isConfusionCue && !isPureCancel) {
       // Guarantee organized card details ONLY for specific lead queries without EVER silently dropping a 4th/5th product!
       const missingDetails = matchedProducts.some(p => {
         const hasDesc = Boolean(p.description && p.description.trim().length > 3 && !isInternalCodeOnlyDesc(p.description));
@@ -2610,23 +3068,58 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
           const isCardStyle = /•\s*\*?pre[cç]o\*?\s*:/i.test(replyText);
           const extraBlock = isCardStyle
             ? omittedCatSize.map(p => formatCardCaptionSafe(p, { noEmoji })).join('\n\n')
-            : omittedCatSize.map(p => {
-                const priceStr = p.price ? `R$ ${p.price}` : 'Sob consulta';
-                const pixStr = p.pixPrice ? ` (Pix: R$ ${p.pixPrice})` : '';
-                const statusStr = p.availability === 'esgotado'
-                  ? ' _[Esgotado]_'
-                  : (p.availability === 'ultimas_unidades' ? ' _[Últimas unid.]_' : '');
-                return `• *${p.name}* — ${priceStr}${pixStr}${statusStr}`;
-              }).join('\n');
+            : omittedCatSize.map(formatCompactPriceBullet).join('\n');
           replyText = `${replyText.trim()}\n\n${extraBlock}`.trim();
+        }
+      }
+    }
+
+    // Rescue explicit photo requests referencing the active list ("manda as fotos das 5", "manda as fotos", "envia a foto de cada")
+    // even if the LLM returned matchedProductIds: [] or omitted item names from replyText!
+    let rescuedContextPhotos = false;
+    if (isContextPhotoListRequest && contextPhotoItems.length > 0 && !detectedOrder && !pendingStockCheckOut && finalIntentType !== 'stock_check' && finalIntentType !== 'ask_owner') {
+      const ctxUnique = dedupIdenticalPromptSkus(contextPhotoItems).slice(0, 10);
+      if (ctxUnique.length > 0 && matchedProducts.length < ctxUnique.length) {
+        matchedProducts = ctxUnique.map(toProductCardSafe);
+        finalIntentType = 'lead';
+        rescuedContextPhotos = true;
+      } else if (ctxUnique.length > 0 && matchedProducts.length === ctxUnique.length) {
+        finalIntentType = 'lead';
+        rescuedContextPhotos = true;
+      }
+      if (rescuedContextPhotos) {
+        const missingFromReply = ctxUnique.filter(p => findProductPositionInReply(p, replyText) < 0);
+        if (missingFromReply.length > 0) {
+          const introBase = deniedStockPhrase || /\b(vou verificar|verificando aqui|nao encontrei)\b/.test(normalizeSearchText(replyText))
+            ? `${getCustomerFirstGreeting(customerName)} Seguem as fotos de cada item em ordem logo abaixo:`
+            : replyText.trim();
+          const missingBullets = missingFromReply.map(formatCompactPriceBullet).join('\n');
+          replyText = `${introBase}\n\n${missingBullets}`.trim();
         }
       }
     }
 
     // Keep matchedProducts strictly in the exact appearance order inside the final replyText
     if (matchedProducts.length > 1) {
-      matchedProducts = orderMatchedProductsByReply(dedupIdenticalPromptSkus(matchedProducts), replyText);
+      if (rescuedContextPhotos && contextPhotoItems.some(p => findProductPositionInReply(p, replyText) < 0)) {
+        // Preserve exact contextPhotoItems order if any name still could not be located in replyText
+        const posMap = new Map(contextPhotoItems.map((p, idx) => [String(p.id), idx]));
+        matchedProducts = dedupIdenticalPromptSkus(matchedProducts)
+          .sort((a, b) => (posMap.get(String(a.id)) ?? 999) - (posMap.get(String(b.id)) ?? 999));
+      } else {
+        matchedProducts = orderMatchedProductsByReply(dedupIdenticalPromptSkus(matchedProducts), replyText);
+      }
     }
+
+    const finalIsGroupedList = shouldSetGroupedMedia({
+      matchedProducts,
+      replyText,
+      queryIntent,
+      isCategorySizeQuery,
+      isCategoryVariantQuery,
+      isExplicitPhotoRequest,
+      isContextPhotoListRequest: rescuedContextPhotos || isContextPhotoListRequest
+    });
 
     const finalLeadStatus = (finalIntentType === 'stock_check' || finalIntentType === 'ask_owner')
       ? 'aguardando_resposta'
@@ -2646,6 +3139,7 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       intentType: finalIntentType,
       queryIntent,
       isExplicitPhotoRequest,
+      ...(finalIsGroupedList ? { isGroupedList: true, maxMediaCount: 10 } : {}),
       reply: replyText,
       leadStatus: finalLeadStatus,
       leadSummary: pendingStockCheckOut
@@ -2708,7 +3202,8 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
         customerName,
         business: biz,
         whatsapp: workspace.whatsapp || {},
-        incomingText
+        incomingText,
+        noEmoji
       });
       return {
         intentType: 'lead',
@@ -2779,13 +3274,39 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
         model: 'fallback'
       };
     }
+    if (isContextPhotoListRequest && contextPhotoItems.length > 0) {
+      const ctxUnique = dedupIdenticalPromptSkus(contextPhotoItems).slice(0, 10);
+      const hi = getCustomerFirstGreeting(customerName);
+      const intro = ctxUnique.length >= 2
+        ? `${hi} Vou mandar a foto de cada item em ordem logo abaixo:`
+        : `${hi} Segue a foto logo abaixo:`;
+      const reply = `${intro}\n\n${ctxUnique.map(formatCompactPriceBullet).join('\n')}`;
+      const cards = ctxUnique.map(toProductCardSafe);
+      return {
+        intentType: 'lead',
+        queryIntent,
+        isExplicitPhotoRequest: true,
+        isGroupedList: true,
+        maxMediaCount: 10,
+        reply,
+        leadStatus: 'morno',
+        leadSummary: `Fotos da lista anterior (${cards.length} itens)`.slice(0, 80),
+        matchedProducts: cards,
+        pendingStockCheck: null,
+        detectedOrder: null,
+        detectedAppointment: null,
+        detectedProductInterest: cards[0] ? { productName: cards[0].name, price: cards[0].price } : null,
+        model: 'fallback_context_photos'
+      };
+    }
     const det = buildDeterministicCatalogReply({
       products,
       retrieval,
       customerName,
       business: biz,
       whatsapp: workspace.whatsapp || {},
-      incomingText
+      incomingText,
+      noEmoji
     });
     if (
       det.intentType === 'lead' &&
@@ -2840,10 +3361,20 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
     const fallbackMatchedProducts = (queryIntent === 'order_candidate' && !isExplicitPhotoRequest)
       ? []
       : orderMatchedProductsByReply(det.matchedProducts, det.reply);
+    const fallbackIsGroupedList = shouldSetGroupedMedia({
+      matchedProducts: fallbackMatchedProducts,
+      replyText: det.reply,
+      queryIntent: det.queryIntent,
+      isCategorySizeQuery,
+      isCategoryVariantQuery,
+      isExplicitPhotoRequest,
+      isContextPhotoListRequest
+    });
     return {
       intentType: det.intentType,
       queryIntent: det.queryIntent,
       isExplicitPhotoRequest,
+      ...(fallbackIsGroupedList ? { isGroupedList: true, maxMediaCount: 10 } : {}),
       reply: det.reply,
       leadStatus: det.leadStatus,
       leadSummary: det.leadSummary,

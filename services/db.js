@@ -439,6 +439,31 @@ function normalizeMessageTimestamp(ts) {
   return new Date().toISOString();
 }
 
+const MAX_STORED_PRODUCT_CARDS = 12;
+
+function compactProductCardsForStorage(list) {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const out = [];
+  for (const c of list) {
+    if (!c || typeof c !== 'object') continue;
+    const id = c.id !== undefined && c.id !== null ? String(c.id).trim().slice(0, 120) : '';
+    const name = c.name !== undefined && c.name !== null ? String(c.name).trim().slice(0, 200) : '';
+    if (!id && !name) continue;
+    const entry = {
+      id,
+      name,
+      price: c.price !== undefined && c.price !== null ? String(c.price).trim().slice(0, 60) : ''
+    };
+    const category = c.category !== undefined && c.category !== null ? String(c.category).trim().slice(0, 80) : '';
+    if (category) entry.category = category;
+    const imageUrl = c.imageUrl !== undefined && c.imageUrl !== null ? String(c.imageUrl).trim().slice(0, 500) : '';
+    if (imageUrl) entry.imageUrl = imageUrl;
+    out.push(entry);
+    if (out.length >= MAX_STORED_PRODUCT_CARDS) break;
+  }
+  return out;
+}
+
 function compactMessageForStorage(m) {
   if (!m || typeof m !== 'object') return m;
   const out = {
@@ -468,6 +493,12 @@ function compactMessageForStorage(m) {
       price: m.productCard.price || ''
     };
     if (m.productCard.imageUrl) out.productCard.imageUrl = String(m.productCard.imageUrl);
+  }
+  if (Array.isArray(m.productCards) && m.productCards.length > 0) {
+    const compactedCards = compactProductCardsForStorage(m.productCards);
+    if (compactedCards.length > 0) {
+      out.productCards = compactedCards;
+    }
   }
   return out;
 }

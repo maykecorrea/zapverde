@@ -969,6 +969,7 @@ function isMetaOrComplaintMessage(raw = '') {
     /\b(?:pq|por\s*que|porque)\b(?:\s+[a-z0-9]+){0,4}\s+\b(?:n|nao|num)\b(?:\s+[a-z0-9]+){0,3}\s+\b(?:mando|mandou|envio|enviou|mostro|mostrou|responde|respondeu|coloco|colocou|incluiu|listou)\b/.test(norm) ||
     /\b(?:mando|mandou|envio|enviou)\s+(?:(?:tudo|td)\s+junto|separado)\b/.test(norm) ||
     /\b(?:faltou|ta\s+faltando|esta\s+faltando|ficou\s+faltando|veio\s+faltando|nao\s+veio|n\s+veio|num\s+veio)\b/.test(norm) ||
+    /\b(?:nao|n|num)\s+(?:mandou|mando|enviou|envio|colocou|incluiu|listou)\b/.test(norm) ||
     /\b(?:cade|kd)\s+(?:a|o|as|os)\b/.test(norm)
   ) {
     return true;
@@ -1057,7 +1058,25 @@ function hasLataoFlag(str = '') {
 
 function hasLataOnlyFlag(str = '') {
   const toks = canonicalizeQueryTokens(str);
-  return toks.includes('lata') && !toks.includes('latao');
+  const tokSet = new Set(toks);
+  if (tokSet.has('latao') || tokSet.has('550ml')) return false;
+  if (tokSet.has('lata') || tokSet.has('sleek') || tokSet.has('latinha') || tokSet.has('palito')) return true;
+  if (
+    tokSet.has('long') ||
+    tokSet.has('neck') ||
+    tokSet.has('garrafa') ||
+    tokSet.has('pet') ||
+    tokSet.has('ks') ||
+    tokSet.has('retornavel') ||
+    tokSet.has('litrao') ||
+    tokSet.has('vidro') ||
+    tokSet.has('barril') ||
+    tokSet.has('romarinho')
+  ) {
+    return false;
+  }
+  const sizes = extractSizes(str);
+  return sizes.some(sz => sz === '350ml' || sz === '269ml' || sz === '473ml');
 }
 
 function hasPetFlag(str = '') {
@@ -1065,10 +1084,52 @@ function hasPetFlag(str = '') {
   return toks.includes('pet') || toks.includes('plastico');
 }
 
-function hasVidroFlag(str = '') {
+function hasLongNeckFlag(str = '') {
   const norm = normalizeSearchText(str);
+  if (/\blong\s+necks?\b/.test(norm)) return true;
+  if (/\blong\b/.test(norm) && !/\b(?:lata|latao|litrao|barril|pet|garrafa\s+600)\b/.test(norm)) return true;
+  return false;
+}
+
+function hasLitraoFlag(str = '') {
   const toks = canonicalizeQueryTokens(str);
-  return toks.includes('vidro') || toks.includes('litrao') || /\blong\s+neck\b/.test(norm);
+  return toks.includes('litrao');
+}
+
+function hasGarrafaFlag(str = '') {
+  const toks = canonicalizeQueryTokens(str);
+  const tokSet = new Set(toks);
+  if (
+    tokSet.has('lata') ||
+    tokSet.has('latao') ||
+    tokSet.has('palito') ||
+    tokSet.has('sleek') ||
+    tokSet.has('latinha') ||
+    tokSet.has('barril')
+  ) {
+    return false;
+  }
+  if (
+    tokSet.has('garrafa') ||
+    tokSet.has('vidro') ||
+    tokSet.has('litrao') ||
+    tokSet.has('romarinho') ||
+    tokSet.has('ks') ||
+    hasLongNeckFlag(str)
+  ) {
+    return true;
+  }
+  const sizes = extractSizes(str);
+  // Exclude implicit cans (350ml/269ml/473ml/550ml)
+  if (sizes.some(sz => sz === '350ml' || sz === '269ml' || sz === '473ml' || sz === '550ml')) {
+    return false;
+  }
+  return sizes.some(sz => sz === '600ml' || sz === '1l' || sz === '1.5l' || sz === '2l' || sz === '2.5l' || sz === '3l');
+}
+
+function hasVidroFlag(str = '') {
+  const toks = canonicalizeQueryTokens(str);
+  return toks.includes('vidro') || toks.includes('litrao') || hasLongNeckFlag(str);
 }
 
 function hasComGasFlag(str = '') {
@@ -1143,9 +1204,12 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   const wantsDescartavel = hasDescartavelFlag(raw);
   const wantsBarril = hasBarrilFlag(raw);
   const wantsLatao = hasLataoFlag(raw);
-  const wantsLata = hasLataOnlyFlag(raw);
+  const wantsLata = (tokenSet.has('lata') || tokenSet.has('sleek') || tokenSet.has('latinha') || tokenSet.has('palito')) && !tokenSet.has('latao');
   const wantsPet = hasPetFlag(raw);
-  const wantsVidro = hasVidroFlag(raw);
+  const wantsLongNeck = hasLongNeckFlag(raw);
+  const wantsLitrao = hasLitraoFlag(raw);
+  const wantsGarrafa = tokenSet.has('garrafa') && !wantsLata && !wantsLatao && !wantsBarril;
+  const wantsVidro = tokenSet.has('vidro') && !wantsLongNeck && !wantsLitrao;
   const wantsComGas = hasComGasFlag(raw);
   const wantsSemGas = hasSemGasFlag(raw);
   const isWaterGasModifier = wantsComGas || wantsSemGas;
@@ -1286,6 +1350,9 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     wantsLatao ||
     wantsLata ||
     wantsPet ||
+    wantsLongNeck ||
+    wantsLitrao ||
+    wantsGarrafa ||
     wantsVidro ||
     wantsComGas ||
     wantsSemGas ||
@@ -1388,6 +1455,9 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
       wantsRetornavel,
       wantsDescartavel,
       wantsVidro,
+      wantsLongNeck,
+      wantsLitrao,
+      wantsGarrafa,
       wantsLata,
       wantsLatao,
       wantsPet,
@@ -1597,6 +1667,9 @@ function scoreProductForQuery(product, { tokens, classification, primarySet }) {
   if (attrs.wantsLatao) score += hasLataoFlag(product?.name || '') ? 20 : -15;
   if (attrs.wantsLata && !attrs.wantsLatao) score += hasLataOnlyFlag(product?.name || '') ? 20 : -12;
   if (attrs.wantsPet) score += hasPetFlag(product?.name || '') ? 18 : -6;
+  if (attrs.wantsLongNeck) score += hasLongNeckFlag(product?.name || '') ? 22 : -18;
+  if (attrs.wantsLitrao) score += hasLitraoFlag(product?.name || '') ? 22 : -18;
+  if (attrs.wantsGarrafa) score += hasGarrafaFlag(product?.name || '') ? 20 : -16;
   if (attrs.wantsVidro) score += hasVidroFlag(product?.name || '') ? 18 : -8;
   if (attrs.wantsComGas) score += hasComGasFlag(product?.name || '') ? 22 : -18;
   if (attrs.wantsSemGas) score += hasSemGasFlag(product?.name || '') ? 22 : -18;
@@ -1850,6 +1923,9 @@ function retrieveCatalogForQuery(products = [], {
       attrs.wantsLata ||
       attrs.wantsLatao ||
       attrs.wantsPet ||
+      attrs.wantsLongNeck ||
+      attrs.wantsLitrao ||
+      attrs.wantsGarrafa ||
       attrs.wantsVidro ||
       attrs.wantsComGas ||
       attrs.wantsSemGas
@@ -1866,6 +1942,9 @@ function retrieveCatalogForQuery(products = [], {
     attrs.wantsLata ||
     attrs.wantsLatao ||
     attrs.wantsPet ||
+    attrs.wantsLongNeck ||
+    attrs.wantsLitrao ||
+    attrs.wantsGarrafa ||
     attrs.wantsVidro ||
     attrs.wantsComGas ||
     attrs.wantsSemGas
@@ -2004,6 +2083,9 @@ function retrieveCatalogForQuery(products = [], {
       const applyPackagingFilter = (basePool) => {
         if (!Array.isArray(basePool) || basePool.length === 0) return [];
         let out = basePool;
+        if (attrs.wantsLongNeck) out = out.filter(p => hasLongNeckFlag(p?.name || ''));
+        if (attrs.wantsLitrao) out = out.filter(p => hasLitraoFlag(p?.name || ''));
+        if (attrs.wantsGarrafa) out = out.filter(p => hasGarrafaFlag(p?.name || ''));
         if (attrs.wantsVidro) out = out.filter(p => hasVidroFlag(p?.name || ''));
         if (attrs.wantsRetornavel) out = out.filter(p => hasRetornavelFlag(p?.name || ''));
         if (attrs.wantsDescartavel) {
@@ -2178,20 +2260,41 @@ function retrieveCatalogForQuery(products = [], {
     });
     if (sizePool.length > 0) pool = sizePool;
   } else if (Array.isArray(history) && history.length > 0) {
-    const prevCust = [...history].reverse().find(m =>
-      m && m.sender === 'customer' && m.text &&
-      normalizeSearchText(m.text) !== normIn &&
-      !isConfusionOrClarificationCue(m.text) &&
-      !isCourtesyOrAckMessage(m.text)
-    );
-    if (prevCust?.text) {
-      const prevCls = classifyQueryIntent(prevCust.text);
-      const prevSizes = prevCls?.attributes?.sizes || [];
-      const sameCategory = !prevCls?.matchedCategory || !classification.matchedCategory || prevCls.matchedCategory === classification.matchedCategory;
-      if (prevSizes.length > 0 && sameCategory) {
+    // Scan back up to 10 customer turns past confusion/courtesy/meta-complaints and sizeless
+    // same-category brand follow-ups (e.g. "Aguas 20l" -> "E a aqua vita" -> "pq n mando td junto" -> "faltou a levity").
+    let prevSizeCls = null;
+    let scannedCust = 0;
+    for (let i = history.length - 1; i >= 0 && scannedCust < 10; i--) {
+      const m = history[i];
+      if (!m || m.sender !== 'customer' || !m.text) continue;
+      if (normalizeSearchText(m.text) === normIn) continue;
+      scannedCust++;
+      if (isConfusionOrClarificationCue(m.text) || isCourtesyOrAckMessage(m.text)) continue;
+      const candCls = classifyQueryIntent(m.text);
+      if (candCls.intent === 'catalog_overview' || candCls.intent === 'meta_complaint') continue;
+      if (candCls.isMetaComplaint && !candCls.matchedCategory && !candCls.matchedBrand && (candCls.attributes?.sizes || []).length === 0) {
+        continue;
+      }
+      // Stop on explicit category switch so beer size doesn't leak into water or vice-versa
+      if (candCls.matchedCategory && classification.matchedCategory && candCls.matchedCategory !== classification.matchedCategory) {
+        break;
+      }
+      if (Array.isArray(candCls.attributes?.sizes) && candCls.attributes.sizes.length > 0) {
+        prevSizeCls = candCls;
+        break;
+      }
+      // Stop on broad sizeless category reset (e.g. "todas as aguas")
+      if (candCls.intent === 'category_list' && !candCls.matchedBrand) {
+        break;
+      }
+    }
+    if (prevSizeCls) {
+      const prevSizes = prevSizeCls.attributes.sizes;
+      const sameCategory = !prevSizeCls.matchedCategory || !classification.matchedCategory || prevSizeCls.matchedCategory === classification.matchedCategory;
+      if (sameCategory) {
         const preSizePool = pool;
         const inheritedPool = pool.filter(p => {
-          if (prevCls.matchedCategory && !productMatchesCategory(p, prevCls.matchedCategory)) return false;
+          if (prevSizeCls.matchedCategory && !productMatchesCategory(p, prevSizeCls.matchedCategory)) return false;
           const pSizes = extractSizes(p?.name || '');
           return prevSizes.some(sz => pSizes.includes(sz));
         });
@@ -2214,28 +2317,7 @@ function retrieveCatalogForQuery(products = [], {
     }
   }
 
-  // Zero vs Normal filter
-  if (attrs.wantsZero) {
-    const zeroPool = pool.filter(p => hasZeroFlag(p?.name || ''));
-    if (zeroPool.length > 0) pool = zeroPool;
-  } else if (attrs.excludesZero) {
-    const nonZeroPool = pool.filter(p => !hasZeroFlag(p?.name || ''));
-    if (nonZeroPool.length > 0) pool = nonZeroPool;
-  }
-
-  // Retornável vs Descartável/Normal filter
-  if (attrs.wantsRetornavel) {
-    const retPool = pool.filter(p => hasRetornavelFlag(p?.name || ''));
-    if (retPool.length > 0) pool = retPool;
-  } else if (attrs.wantsDescartavel) {
-    const descPool = pool.filter(p => !hasRetornavelFlag(p?.name || ''));
-    if (descPool.length > 0) pool = descPool;
-  } else if (classification.intent === 'product_exact' || classification.intent === 'order_candidate') {
-    const nonRetPool = pool.filter(p => !hasRetornavelFlag(p?.name || ''));
-    if (nonRetPool.length > 0) pool = nonRetPool;
-  }
-
-  // Packaging filters
+  // Packaging filters (applied before Zero/Retornável so excludedVariantCounts stays accurate for the slice!)
   if (attrs.wantsBarril) {
     const bPool = pool.filter(p => hasBarrilFlag(p?.name || ''));
     if (bPool.length > 0) pool = bPool;
@@ -2251,17 +2333,74 @@ function retrieveCatalogForQuery(products = [], {
     const petPool = pool.filter(p => hasPetFlag(p?.name || ''));
     if (petPool.length > 0) pool = petPool;
   }
+  if (attrs.wantsLongNeck) {
+    const lnPool = pool.filter(p => hasLongNeckFlag(p?.name || ''));
+    if (lnPool.length > 0) pool = lnPool;
+  }
+  if (attrs.wantsLitrao) {
+    const ltrPool = pool.filter(p => hasLitraoFlag(p?.name || ''));
+    if (ltrPool.length > 0) pool = ltrPool;
+  }
+  if (attrs.wantsGarrafa) {
+    const grfPool = pool.filter(p => hasGarrafaFlag(p?.name || ''));
+    if (grfPool.length > 0) pool = grfPool;
+  }
   if (attrs.wantsVidro) {
     const vPool = pool.filter(p => hasVidroFlag(p?.name || ''));
     if (vPool.length > 0) pool = vPool;
   }
-  if (attrs.wantsComGas) {
+
+  let unmatchedGasModifier = null;
+  if (attrs.wantsComGas && !attrs.wantsSemGas) {
     const cgPool = pool.filter(p => hasComGasFlag(p?.name || ''));
-    if (cgPool.length > 0) pool = cgPool;
+    if (cgPool.length > 0) {
+      pool = cgPool;
+    } else {
+      const unmarked = pool.filter(p => !hasSemGasFlag(p?.name || ''));
+      pool = unmarked;
+      if (unmarked.length > 0) unmatchedGasModifier = 'com_gas';
+    }
   }
-  if (attrs.wantsSemGas) {
+  if (attrs.wantsSemGas && !attrs.wantsComGas) {
     const sgPool = pool.filter(p => hasSemGasFlag(p?.name || ''));
-    if (sgPool.length > 0) pool = sgPool;
+    if (sgPool.length > 0) {
+      pool = sgPool;
+    } else {
+      const unmarked = pool.filter(p => !hasComGasFlag(p?.name || ''));
+      pool = unmarked;
+      if (unmarked.length > 0) unmatchedGasModifier = 'sem_gas';
+    }
+  }
+
+  // Zero vs Normal filter (track excluded counts for honest category+size/variant notes)
+  const excludedVariantCounts = { zero: 0, retornavel: 0 };
+  if (attrs.wantsZero) {
+    const zeroPool = pool.filter(p => hasZeroFlag(p?.name || ''));
+    if (zeroPool.length > 0) pool = zeroPool;
+  } else if (attrs.excludesZero) {
+    const nonZeroPool = pool.filter(p => !hasZeroFlag(p?.name || ''));
+    if (nonZeroPool.length > 0) {
+      excludedVariantCounts.zero = deduplicateIdenticalSkus(pool.filter(p => hasZeroFlag(p?.name || ''))).length;
+      pool = nonZeroPool;
+    }
+  }
+
+  // Retornável vs Descartável/Normal filter
+  if (attrs.wantsRetornavel) {
+    const retPool = pool.filter(p => hasRetornavelFlag(p?.name || ''));
+    if (retPool.length > 0) pool = retPool;
+  } else if (attrs.wantsDescartavel) {
+    const descPool = pool.filter(p => !hasRetornavelFlag(p?.name || ''));
+    if (descPool.length > 0) {
+      excludedVariantCounts.retornavel = deduplicateIdenticalSkus(pool.filter(p => hasRetornavelFlag(p?.name || ''))).length;
+      pool = descPool;
+    }
+  } else if (classification.intent === 'product_exact' || classification.intent === 'order_candidate') {
+    const nonRetPool = pool.filter(p => !hasRetornavelFlag(p?.name || ''));
+    if (nonRetPool.length > 0) {
+      excludedVariantCounts.retornavel = deduplicateIdenticalSkus(pool.filter(p => hasRetornavelFlag(p?.name || ''))).length;
+      pool = nonRetPool;
+    }
   }
 
   // Sort deterministically
@@ -2298,6 +2437,8 @@ function retrieveCatalogForQuery(products = [], {
     isOutOfMenu: false,
     inheritedSizes,
     otherAvailableSizes,
+    unmatchedGasModifier,
+    excludedVariantCounts,
     formattedSummaryText
   };
 }
@@ -2341,6 +2482,8 @@ function findCoherentReplyLineIndex(product, replyText = '') {
 
   const pIsComGas = hasComGasFlag(product.name);
   const pIsSemGas = hasSemGasFlag(product.name);
+  const pIsLongNeck = hasLongNeckFlag(product.name);
+  const pIsLitrao = hasLitraoFlag(product.name);
   const pIsSubzero = pSet.has('subzero');
   const pIsMalzbier = pSet.has('malzbier');
   const pIsUltimate = pSet.has('ultimate');
@@ -2372,6 +2515,8 @@ function findCoherentReplyLineIndex(product, replyText = '') {
     const lIsBarril = hasBarrilFlag(line);
     const lIsLatao = hasLataoFlag(line);
     const lIsLata = hasLataOnlyFlag(line);
+    const lIsLongNeck = hasLongNeckFlag(line);
+    const lIsLitrao = hasLitraoFlag(line);
     const lIsComGas = hasComGasFlag(line);
     const lIsSemGas = hasSemGasFlag(line);
     const lFlavors = lToks.filter(t => FLAVOR_TOKENS.has(t));
@@ -2384,6 +2529,8 @@ function findCoherentReplyLineIndex(product, replyText = '') {
     if (lIsLatao && !pIsLatao) continue;
     if (pIsLatao && lIsLata && !lIsLatao) continue;
     if (pIsLata && !pIsLatao && lIsLatao) continue;
+    if (pIsLongNeck && lIsLitrao) continue;
+    if (pIsLitrao && lIsLongNeck) continue;
     if (pIsComGas && lIsSemGas) continue;
     if (pIsSemGas && lIsComGas) continue;
     if (pIsComGas !== lIsComGas && (pIsComGas || lIsComGas)) continue;
@@ -2486,9 +2633,14 @@ function productSatisfiesQueryConstraints(product, classification, matchedBrands
   if (attrs.wantsLatao && !hasLataoFlag(product.name || '')) return false;
   if (attrs.wantsLata && !attrs.wantsLatao && !hasLataOnlyFlag(product.name || '')) return false;
   if (attrs.wantsPet && !hasPetFlag(product.name || '')) return false;
+  if (attrs.wantsLongNeck && !hasLongNeckFlag(product.name || '')) return false;
+  if (attrs.wantsLitrao && !hasLitraoFlag(product.name || '')) return false;
+  if (attrs.wantsGarrafa && !hasGarrafaFlag(product.name || '')) return false;
   if (attrs.wantsVidro && !hasVidroFlag(product.name || '')) return false;
   if (attrs.wantsComGas && !hasComGasFlag(product.name || '')) return false;
   if (attrs.wantsSemGas && !hasSemGasFlag(product.name || '')) return false;
+  if (attrs.rejectComGas && hasComGasFlag(product.name || '')) return false;
+  if (attrs.rejectSemGas && hasSemGasFlag(product.name || '')) return false;
 
   if (attrs.sizes && attrs.sizes.length > 0 && pSizes.length > 0) {
     if (!attrs.sizes.some(sz => pSizes.includes(sz))) return false;
@@ -2621,6 +2773,8 @@ function buildSkuDedupKey(product) {
     hasZeroFlag(rawName) ? 'Z' : '',
     hasRetornavelFlag(rawName) ? 'R' : '',
     hasDescartavelFlag(rawName) ? 'D' : '',
+    hasLongNeckFlag(rawName) ? 'LN' : '',
+    hasLitraoFlag(rawName) ? 'LTR' : '',
     hasVidroFlag(rawName) ? 'V' : '',
     hasLataoFlag(rawName) ? 'LT' : (hasLataOnlyFlag(rawName) ? 'L' : ''),
     hasPetFlag(rawName) ? 'P' : '',
@@ -2726,8 +2880,8 @@ function selectOrderedShowcaseProducts(candidates = [], { queryIntent = 'categor
 
   const brandNames = Array.from(groups.keys());
   const isSingleBrand = brandNames.length === 1 || queryIntent === 'brand_list';
-  const perBrandMax = isSingleBrand
-    ? Math.min(maxTotal, 9)
+  const perBrandMax = (isSingleBrand || sorted.length <= maxTotal)
+    ? maxTotal
     : Math.max(1, Math.min(3, Math.floor(maxTotal / brandNames.length)));
 
   const showcase = [];
@@ -2770,14 +2924,16 @@ function validateMatchedProductsForReply({
   intentType = 'lead',
   queryIntent = null,
   isExplicitPhotoRequest = false,
-  maxImages = 3
+  maxImages = 3,
+  history = [],
+  allowUnmarkedGasFallback = false
 } = {}) {
   // Never attach product photos to non-lead intents
   if (['order', 'stock_check', 'ask_owner', 'store_info', 'greeting', 'payment_info'].includes(intentType)) {
     return [];
   }
 
-  const classification = classifyQueryIntent(incomingText);
+  const classification = classifyQueryIntent(incomingText, { history });
   const effectiveQueryIntent = queryIntent || classification.intent;
   const effectiveExplicitPhoto = Boolean(isExplicitPhotoRequest || classification.isExplicitPhotoRequest);
 
@@ -2832,6 +2988,7 @@ function validateMatchedProductsForReply({
     if (!hasRealProduct) return [];
   }
 
+  const effectiveMaxImages = Number.isFinite(Number(maxImages)) ? Number(maxImages) : 3;
   const isCategoryMultiVariant = !classification.matchedBrand && Boolean(classification.matchedCategory) && (
     (classification.attributes?.sizes || []).length > 0 ||
     classification.attributes?.wantsComGas ||
@@ -2839,11 +2996,27 @@ function validateMatchedProductsForReply({
     classification.attributes?.wantsZero ||
     classification.attributes?.wantsLata ||
     classification.attributes?.wantsLatao ||
+    classification.attributes?.wantsLongNeck ||
+    classification.attributes?.wantsLitrao ||
+    classification.attributes?.wantsGarrafa ||
     classification.attributes?.wantsVidro ||
     classification.attributes?.wantsPet
   );
-  const maxAllowed = isCategoryMultiVariant ? 10 : 3;
-  const cap = Math.max(0, Math.min(maxAllowed, Number.isFinite(Number(maxImages)) ? Number(maxImages) : 3));
+  const hasHistoryCategoryMulti = effectiveExplicitPhoto && !classification.matchedCategory && !classification.matchedBrand && Array.isArray(history) && history.some(m => {
+    if (!m || m.sender !== 'customer' || !m.text) return false;
+    const pc = classifyQueryIntent(m.text);
+    return !pc.matchedBrand && Boolean(pc.matchedCategory);
+  });
+  const isContextMultiPhoto = effectiveExplicitPhoto && (
+    (Array.isArray(aiMatchedIds) && aiMatchedIds.length >= 4) ||
+    effectiveMaxImages > 3 ||
+    hasHistoryCategoryMulti ||
+    (Array.isArray(candidates) && candidates.length >= 4 && !classification.matchedBrand && !classification.matchedCategory)
+  );
+  const maxAllowed = (isCategoryMultiVariant || isContextMultiPhoto) ? 10 : 3;
+  const cap = effectiveMaxImages <= 0
+    ? 0
+    : Math.max(0, Math.min(maxAllowed, (isContextMultiPhoto && effectiveMaxImages >= 3) ? (effectiveMaxImages > 3 ? effectiveMaxImages : 10) : effectiveMaxImages));
   if (cap === 0) return [];
 
   const activeById = new Map();
@@ -2888,6 +3061,58 @@ function validateMatchedProductsForReply({
 
   const inTokens = canonicalizeQueryTokens(incomingText);
   const matchedBrands = getAllMatchedBrands(inTokens, inTokens.join(' '));
+  let validationCls = classification;
+  const cAttrs = classification.attributes || {};
+  const matchesGasCheckScope = (p) => {
+    if (!p || p.active === false) return false;
+    if (classification.matchedCategory && !productMatchesCategory(p, classification.matchedCategory)) return false;
+    if (classification.matchedBrand && !productMatchesBrand(p, classification.matchedBrand)) return false;
+    if (Array.isArray(cAttrs.sizes) && cAttrs.sizes.length > 0) {
+      const pSizes = extractSizes(p.name || '');
+      if (!cAttrs.sizes.some(sz => pSizes.includes(sz))) return false;
+    }
+    return true;
+  };
+  if (cAttrs.wantsSemGas && !cAttrs.wantsComGas) {
+    const scopeProds = Array.isArray(products) && products.length > 0
+      ? products.filter(matchesGasCheckScope)
+      : (Array.isArray(candidates) ? candidates : []);
+    const hasExactSemGas = scopeProds.some(p => hasSemGasFlag(p?.name || '')) ||
+      (Array.isArray(candidates) && candidates.some(p => p && hasSemGasFlag(p.name || '')));
+    if (allowUnmarkedGasFallback || (candidateIdSet.size > 0 && !hasExactSemGas)) {
+      validationCls = {
+        ...classification,
+        attributes: { ...cAttrs, wantsSemGas: false, rejectComGas: true }
+      };
+    }
+  } else if (cAttrs.wantsComGas && !cAttrs.wantsSemGas) {
+    const scopeProds = Array.isArray(products) && products.length > 0
+      ? products.filter(matchesGasCheckScope)
+      : (Array.isArray(candidates) ? candidates : []);
+    const hasExactComGas = scopeProds.some(p => hasComGasFlag(p?.name || '')) ||
+      (Array.isArray(candidates) && candidates.some(p => p && hasComGasFlag(p.name || '')));
+    if (allowUnmarkedGasFallback || (candidateIdSet.size > 0 && !hasExactComGas)) {
+      validationCls = {
+        ...classification,
+        attributes: { ...cAttrs, wantsComGas: false, rejectSemGas: true }
+      };
+    }
+  }
+  if (
+    effectiveExplicitPhoto &&
+    !validationCls.matchedCategory &&
+    !validationCls.matchedBrand &&
+    validationCls.attributes?.excludesZero &&
+    Array.isArray(candidates) &&
+    candidates.length > 0 &&
+    !candidates.some(p => p && !hasZeroFlag(p.name || ''))
+  ) {
+    validationCls = {
+      ...validationCls,
+      attributes: { ...validationCls.attributes, excludesZero: false }
+    };
+  }
+
   const verified = [];
   const hasNonRetornavelCandidate = poolToCheck.some(p => !hasRetornavelFlag(p?.name || '')) ||
     (Array.isArray(candidates) && candidates.some(p => p && !hasRetornavelFlag(p.name || '')));
@@ -2902,15 +3127,15 @@ function validateMatchedProductsForReply({
     if (candidateIdSet.size > 0 && !candidateIdSet.has(prod.id)) continue;
 
     // 3. Must satisfy query category/brand/size/zero/retornável constraints even standalone
-    if (!productSatisfiesQueryConstraints(prod, classification, matchedBrands)) continue;
+    if (!productSatisfiesQueryConstraints(prod, validationCls, matchedBrands)) continue;
 
     // 4. Reject Retornável when customer didn't ask for it and non-retornável exists
-    if (!classification.attributes.wantsRetornavel && hasRetornavelFlag(prod.name || '') && hasNonRetornavelCandidate) {
+    if (!validationCls.attributes.wantsRetornavel && hasRetornavelFlag(prod.name || '') && hasNonRetornavelCandidate) {
       continue;
     }
 
     // 5. Reject Zero when customer didn't ask for it on exact query and non-zero exists
-    if (!classification.attributes.wantsZero && classification.attributes.excludesZero && hasZeroFlag(prod.name || '') && hasNonZeroCandidate) {
+    if (!validationCls.attributes.wantsZero && validationCls.attributes.excludesZero && hasZeroFlag(prod.name || '') && hasNonZeroCandidate) {
       continue;
     }
 
@@ -2962,7 +3187,7 @@ function formatMoneyPtBr(num) {
   return `R$ ${Number(num || 0).toFixed(2).replace('.', ',')}`;
 }
 
-function buildCategoryFilterLabel(classification = {}, incomingText = '') {
+function buildCategoryFilterLabel(classification = {}, incomingText = '', { omitGasModifier = false } = {}) {
   const parts = [];
   if (classification.matchedCategory) parts.push(classification.matchedCategory);
   const attrs = classification.attributes || {};
@@ -2970,11 +3195,14 @@ function buildCategoryFilterLabel(classification = {}, incomingText = '') {
     parts.push(attrs.sizes.map(formatSizeLabel).join('/'));
   }
   const normIn = normalizeSearchText(incomingText);
-  if (/\blong\s+neck\b/.test(normIn)) parts.push('long neck');
+  if (attrs.wantsLongNeck || /\blong\s+neck\b/.test(normIn)) parts.push('long neck');
+  else if (attrs.wantsLitrao) parts.push('litrão');
+  else if (attrs.wantsGarrafa) parts.push('garrafa');
+  else if (attrs.wantsVidro) parts.push('vidro');
   else if (attrs.wantsLatao) parts.push('latão');
   else if (attrs.wantsLata) parts.push('lata');
-  if (attrs.wantsComGas) parts.push('com gás');
-  if (attrs.wantsSemGas) parts.push('sem gás');
+  if (!omitGasModifier && attrs.wantsComGas) parts.push('com gás');
+  if (!omitGasModifier && attrs.wantsSemGas) parts.push('sem gás');
   if (attrs.wantsZero) parts.push('zero');
   if (attrs.wantsRetornavel) parts.push('retornável');
   if (attrs.wantsDescartavel) parts.push('descartável');
@@ -2982,28 +3210,67 @@ function buildCategoryFilterLabel(classification = {}, incomingText = '') {
   return parts.join(' ').trim() || 'produtos';
 }
 
+function formatExcludedVariantsNote(excludedVariantCounts = null, label = '') {
+  if (!excludedVariantCounts || typeof excludedVariantCounts !== 'object') return '';
+  const retCount = Number(excludedVariantCounts.retornavel || 0);
+  const zeroCount = Number(excludedVariantCounts.zero || 0);
+  if (retCount <= 0 && zeroCount <= 0) return '';
+  const parts = [];
+  if (retCount > 0) parts.push(`${retCount} ${retCount === 1 ? 'opção retornável' : 'opções retornáveis'}`);
+  if (zeroCount > 0) parts.push(`${zeroCount} ${zeroCount === 1 ? 'opção Zero/sem açúcar' : 'opções Zero/sem açúcar'}`);
+  const suffix = label ? ` de *${label}*` : '';
+  return `Também temos ${parts.join(' e ')}${suffix} — se quiser ver, é só pedir!`;
+}
+
 function formatOrderCategorySummary(dedupedCandidates = [], { category = '', requestedQty = '' } = {}) {
-  const bucketDefs = category === 'Água'
+  const catNorm = normalizeSearchText(category);
+  const isGasCat = catNorm === 'gas';
+  const isAguaCat = catNorm === 'agua';
+
+  const bucketDefs = isGasCat
     ? [
-        { key: '20l', label: '20L', match: (ml) => ml === 20000 },
-        { key: '10l', label: '10L', match: (ml) => ml === 10000 },
-        { key: '5-7l', label: '5L a 7L', match: (ml) => ml >= 5000 && ml <= 7000 },
-        { key: '1.5-2l', label: '1,5L a 2L', match: (ml) => ml >= 1500 && ml <= 2000 },
-        { key: 'small', label: '310ml a 510ml', match: (ml) => ml > 0 && ml < 1000 },
-        { key: 'other', label: 'Outros', match: () => true }
+        {
+          key: '13kg',
+          label: 'Recarga 13kg',
+          match: (_ml, p) => !/\b(casco|vasilhame)\b/.test(normalizeSearchText(p?.name || '')) && extractSizes(p?.name || '').includes('13kg')
+        },
+        {
+          key: 'other_kg',
+          label: 'Outras recargas',
+          match: (_ml, p) => !/\b(casco|vasilhame)\b/.test(normalizeSearchText(p?.name || '')) && extractSizes(p?.name || '').some(sz => sz.endsWith('kg'))
+        },
+        {
+          key: 'other',
+          label: 'Outros',
+          match: (_ml, p) => !/\b(casco|vasilhame)\b/.test(normalizeSearchText(p?.name || ''))
+        },
+        {
+          key: 'casco',
+          label: 'Casco / Botijão',
+          match: (_ml, p) => /\b(casco|vasilhame)\b/.test(normalizeSearchText(p?.name || ''))
+        }
       ]
-    : [
-        { key: '1l+', label: '1L ou mais', match: (ml) => ml >= 1000 && ml < 999999 },
-        { key: '600ml', label: '600ml', match: (ml) => ml >= 560 && ml <= 650 },
-        { key: '473-550ml', label: '473ml a 550ml', match: (ml) => ml >= 470 && ml <= 555 },
-        { key: '200-355ml', label: '200ml a 355ml', match: (ml) => ml > 0 && ml < 470 },
-        { key: 'other', label: 'Outros', match: () => true }
-      ];
+    : (isAguaCat
+        ? [
+            { key: '20l', label: '20L', match: (ml) => ml === 20000 },
+            { key: '10l', label: '10L', match: (ml) => ml === 10000 },
+            { key: '5-7l', label: '5L a 7L', match: (ml) => ml >= 5000 && ml <= 7000 },
+            { key: '1.5-2l', label: '1,5L a 2L', match: (ml) => ml >= 1500 && ml <= 2000 },
+            { key: 'small', label: '310ml a 510ml', match: (ml) => ml > 0 && ml < 1000 },
+            { key: 'other', label: 'Outros', match: () => true }
+          ]
+        : [
+            { key: '1l+', label: '1L ou mais', match: (ml) => ml >= 1000 && ml < 999999 },
+            { key: '600ml', label: '600ml', match: (ml) => ml >= 560 && ml <= 650 },
+            { key: '473-550ml', label: '473ml a 550ml', match: (ml) => ml >= 470 && ml <= 555 },
+            { key: '200-355ml', label: '200ml a 355ml', match: (ml) => ml > 0 && ml < 470 },
+            { key: 'other', label: 'Outros', match: () => true }
+          ]);
 
   const buckets = new Map();
   for (const p of dedupedCandidates) {
     const ml = extractSortableSizeMl(p?.name || '');
-    const def = bucketDefs.find(b => b.match(ml)) || bucketDefs[bucketDefs.length - 1];
+    const def = bucketDefs.find(b => b.match(ml, p)) || bucketDefs[bucketDefs.length - 1];
     if (!buckets.has(def.key)) buckets.set(def.key, { label: def.label, items: [] });
     buckets.get(def.key).items.push(p);
   }
@@ -3022,7 +3289,14 @@ function formatOrderCategorySummary(dedupedCandidates = [], { category = '', req
               : `de ${formatMoneyPtBr(prices[0])} a ${formatMoneyPtBr(prices[prices.length - 1])}`));
     const brands = [];
     for (const p of bucket.items) {
+      if (isGasCat && def.key === 'casco') continue;
       const b = detectDisplayBrand(p);
+      const bNorm = normalizeSearchText(b);
+      if (isGasCat && (bNorm === 'gas' || bNorm === 'gaz' || bNorm === 'casco')) {
+        const cleanName = String(p?.name || '').trim();
+        if (cleanName && !brands.includes(cleanName)) brands.push(cleanName);
+        continue;
+      }
       if (b && !brands.includes(b)) brands.push(b);
     }
     const brandText = brands.length === 0
@@ -3032,11 +3306,13 @@ function formatOrderCategorySummary(dedupedCandidates = [], { category = '', req
     lines.push(`• *${bucket.label}* (${countLabel}, ${priceDesc})${brandText}`);
   }
 
-  const extraTip = category === 'Água' ? ' (e se prefere com ou sem gás)' : '';
+  const extraTip = isAguaCat ? ' (e se prefere com ou sem gás)' : '';
   const qtySuffix = requestedQty ? ` para eu separar as ${requestedQty} unidades` : '';
   return {
     lines,
-    closing: `Qual tamanho e marca você prefere${extraTip}${qtySuffix}?`
+    closing: isGasCat
+      ? `Qual opção ou marca você prefere${qtySuffix}?`
+      : `Qual tamanho e marca você prefere${extraTip}${qtySuffix}?`
   };
 }
 
@@ -3272,9 +3548,24 @@ function buildDeterministicCatalogReply({
     }
 
     const printedOrder = [];
-    const header = showcase.length === 1
-      ? `${hi} Segue nossa opção de *${label}*:`
-      : `${hi} Seguem nossas opções de *${label}*, organizadas por marca:`;
+    const normInSec5 = normalizeSearchText(incomingText);
+    const isOmissionBrandCue = (
+      classification.intent === 'brand_list' &&
+      classification.isMetaComplaint &&
+      Array.isArray(effRetrieval.inheritedSizes) &&
+      effRetrieval.inheritedSizes.length > 0 &&
+      /\b(?:faltou|faltando|nao\s+(?:mandou|mando|enviou|veio|colocou|incluiu|listou)|n\s+(?:mandou|mando|enviou|veio|colocou|incluiu|listou))\b/.test(normInSec5)
+    );
+    const inhSizeLabel = isOmissionBrandCue
+      ? effRetrieval.inheritedSizes.map(formatSizeLabel).join('/')
+      : '';
+    const header = isOmissionBrandCue
+      ? (showcase.length === 1
+          ? `${hi} Desculpa por não ter incluído antes! Aqui está a opção de *${label}* em *${inhSizeLabel}*:`
+          : `${hi} Desculpa por não ter incluído antes! Seguem as opções de *${label}* em *${inhSizeLabel}*:`)
+      : (showcase.length === 1
+          ? `${hi} Segue nossa opção de *${label}*:`
+          : `${hi} Seguem nossas opções de *${label}*, organizadas por marca:`);
     const lines = [header];
     for (const [brand, items] of grouped.entries()) {
       lines.push('', `*${brand}*`);
@@ -3345,12 +3636,17 @@ function buildDeterministicCatalogReply({
       attrs.wantsZero ||
       attrs.wantsLata ||
       attrs.wantsLatao ||
+      attrs.wantsLongNeck ||
+      attrs.wantsLitrao ||
+      attrs.wantsGarrafa ||
       attrs.wantsVidro ||
       attrs.wantsPet ||
       attrs.wantsRetornavel ||
       attrs.wantsDescartavel ||
       attrs.wantsBarril
     );
+    const unmatchedGasMod = effRetrieval.unmatchedGasModifier || null;
+    const gasModLabel = unmatchedGasMod === 'sem_gas' ? 'sem gás' : (unmatchedGasMod === 'com_gas' ? 'com gás' : '');
 
     // 6b. Category + size/variant query (e.g. "Aguas 20l", "aguas 10l", "refrigerantes 2l", "cervejas lata"):
     // list ALL deduplicated options (up to 10) sorted by ascending price so no SKU (Aquavita 20L / Levity 20lt) is dropped!
@@ -3362,9 +3658,12 @@ function buildDeterministicCatalogReply({
         return String(a?.name || '').localeCompare(String(b?.name || ''), 'pt-BR');
       });
       const shown = sortedByPrice.slice(0, 10);
-      const label = buildCategoryFilterLabel(classification, incomingText);
+      const label = buildCategoryFilterLabel(classification, incomingText, { omitGasModifier: Boolean(unmatchedGasMod) });
+      const headerLine = unmatchedGasMod
+        ? `${hi} No catálogo, nossas opções de *${label}* não especificam "${gasModLabel}" no nome — seguem as opções disponíveis (ordenadas por preço):`
+        : `${hi} Seguem nossas opções de *${label}* (ordenadas por preço):`;
       const lines = [
-        `${hi} Seguem nossas opções de *${label}* (ordenadas por preço):`,
+        headerLine,
         '',
         ...shown.map(formatCompactListItem)
       ];
@@ -3372,14 +3671,11 @@ function buildDeterministicCatalogReply({
       if (remaining > 0) {
         lines.push('', `_...e mais ${remaining} opção(ões) disponível(is)!_`);
       }
-      const hasAnyPhoto = shown.some(p => Boolean(p && p.imageUrl));
-      lines.push(
-        '',
-        hasAnyPhoto
-          ? 'Vou mandar a foto de cada item em ordem logo abaixo! Qual dessas opções você prefere? 😊'
-          : 'Qual dessas opções você prefere? 😊'
-      );
-      const reply = lines.join('\n');
+      const excludedNote = formatExcludedVariantsNote(effRetrieval.excludedVariantCounts, label);
+      if (excludedNote) {
+        lines.push('', excludedNote);
+      }
+      const bodyReply = lines.join('\n');
       const matchedProducts = effRetrieval.isFollowUpResolved
         ? []
         : validateMatchedProductsForReply({
@@ -3387,12 +3683,21 @@ function buildDeterministicCatalogReply({
             candidates,
             aiMatchedIds: shown.map(p => p.id),
             incomingText,
-            replyText: reply,
+            replyText: bodyReply,
             intentType: 'lead',
             queryIntent: 'product_exact',
             isExplicitPhotoRequest: classification.isExplicitPhotoRequest,
-            maxImages: 10
+            maxImages: 10,
+            allowUnmarkedGasFallback: Boolean(unmatchedGasMod)
           });
+      const willSendPhoto = matchedProducts.some(p => Boolean(p && p.imageUrl));
+      lines.push(
+        '',
+        willSendPhoto
+          ? 'Vou mandar a foto de cada item em ordem logo abaixo! Qual dessas opções você prefere? 😊'
+          : 'Qual dessas opções você prefere? 😊'
+      );
+      const reply = lines.join('\n');
 
       return finalize({
         intentType: 'lead',
@@ -3401,6 +3706,7 @@ function buildDeterministicCatalogReply({
         leadStatus: 'morno',
         leadSummary: `Consultou opções de ${label}`.slice(0, 80),
         matchedProducts,
+        ...(matchedProducts.length >= 4 ? { isGroupedList: true, maxMediaCount: 10 } : {}),
         pendingStockCheck: null
       });
     }
@@ -3420,8 +3726,9 @@ function buildDeterministicCatalogReply({
           requestedQty: qtyMatch ? qtyMatch[1] : ''
         }
       );
+      const isGasCat = normalizeSearchText(classification.matchedCategory) === 'gas';
       const reply = [
-        `${hi} Temos várias opções de *${classification.matchedCategory}*, organizadas por tamanho:`,
+        `${hi} Temos várias opções de *${classification.matchedCategory}*, organizadas por ${isGasCat ? 'tipo' : 'tamanho'}:`,
         '',
         ...summary.lines,
         '',
@@ -3440,22 +3747,23 @@ function buildDeterministicCatalogReply({
 
     // 6d. Specific 1–3 detailed cards
     const topCards = dedupedCandidates.slice(0, 3);
-    const hasSinglePhoto = topCards.length === 1 && Boolean(topCards[0]?.imageUrl);
+    const label6d = unmatchedGasMod
+      ? buildCategoryFilterLabel(classification, incomingText, { omitGasModifier: true })
+      : '';
+    const header6d = unmatchedGasMod
+      ? (topCards.length === 1
+          ? `${hi} No catálogo, essa opção de *${label6d}* não especifica "${gasModLabel}" no nome — aqui está:`
+          : `${hi} No catálogo, essas opções de *${label6d}* não especificam "${gasModLabel}" no nome — aqui estão:`)
+      : `${hi} ${topCards.length === 1 ? 'Aqui está o item encontrado:' : 'Aqui estão as opções encontradas:'}`;
     const lines = [
-      `${hi} ${topCards.length === 1 ? 'Aqui está o item encontrado:' : 'Aqui estão as opções encontradas:'}`,
+      header6d,
       '',
       topCards.map(p => formatProductCardCaption(p, { noEmoji: effectiveNoEmoji })).join('\n\n')
     ];
     if (otherSizesNote) {
       lines.push('', otherSizesNote);
     }
-    const closing = classification.intent === 'order_candidate'
-      ? 'Me confirma a quantidade, o endereço e a forma de pagamento (*Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*) para eu registrar o seu pedido? 😊'
-      : (hasSinglePhoto
-          ? 'Vou mandar a foto logo abaixo! Posso separar o seu pedido? 😊'
-          : 'Posso separar o seu pedido? 😊');
-    lines.push('', closing);
-    const reply = lines.join('\n');
+    const bodyReply = lines.join('\n');
     const matchedProducts = effRetrieval.isFollowUpResolved
       ? []
       : validateMatchedProductsForReply({
@@ -3463,12 +3771,21 @@ function buildDeterministicCatalogReply({
           candidates,
           aiMatchedIds: topCards.map(p => p.id),
           incomingText,
-          replyText: reply,
+          replyText: bodyReply,
           intentType: 'lead',
           queryIntent: 'product_exact',
           isExplicitPhotoRequest: classification.isExplicitPhotoRequest,
-          maxImages: 3
+          maxImages: 3,
+          allowUnmarkedGasFallback: Boolean(unmatchedGasMod)
         });
+    const willSendSinglePhoto = topCards.length === 1 && matchedProducts.some(p => Boolean(p && p.imageUrl));
+    const closing = classification.intent === 'order_candidate'
+      ? 'Me confirma a quantidade, o endereço e a forma de pagamento (*Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*) para eu registrar o seu pedido? 😊'
+      : (willSendSinglePhoto
+          ? 'Vou mandar a foto logo abaixo! Posso separar o seu pedido? 😊'
+          : 'Posso separar o seu pedido? 😊');
+    lines.push('', closing);
+    const reply = lines.join('\n');
 
     return finalize({
       intentType: 'lead',
@@ -3854,6 +4171,11 @@ module.exports = {
   hasRetornavelFlag,
   hasComGasFlag,
   hasSemGasFlag,
+  hasLataOnlyFlag,
+  hasLongNeckFlag,
+  hasLitraoFlag,
+  hasGarrafaFlag,
+  hasVidroFlag,
   isInternalCodeOnlyDesc,
   formatProductCardCaption,
   parseMoneyVal

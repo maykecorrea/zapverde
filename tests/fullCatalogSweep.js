@@ -159,7 +159,7 @@ function loadProducts() {
 function installOptionalOfflineStubs() {
   const origLoad = Module._load;
   Module._load = function patchedLoad(request, parent, isMain) {
-    if (request === 'qrcode' || request === 'pino' || request === 'stripe') {
+    if (request === 'qrcode' || request === 'pino' || request === 'stripe' || request === '@supabase/supabase-js') {
       try {
         return origLoad.call(this, request, parent, isMain);
       } catch (err) {
@@ -170,6 +170,9 @@ function installOptionalOfflineStubs() {
             return () => ({ info: noop, warn: noop, error: noop, debug: noop, trace: noop, fatal: noop, child: () => ({ info: noop, warn: noop, error: noop, debug: noop }) });
           }
           if (request === 'stripe') return function StripeStub() {};
+          if (request === '@supabase/supabase-js') {
+            return { createClient: () => { throw new Error('Supabase client must not be created offline'); } };
+          }
         }
         throw err;
       }
@@ -510,6 +513,8 @@ async function runSweep() {
   process.env.GROQ_API_KEY = 'gsk_offline_mock_00000000000000000000';
 
   const restoreModuleLoad = installOptionalOfflineStubs();
+  const realDbStorage = require(DB_MODULE_PATH);
+  const realSupabaseStore = require(path.join(SERVICES_DIR, 'supabaseStore.js'));
   const workspace = buildTopBeerWorkspace(products);
   const env = installIsolatedDbEnv({
     users: [{ id: workspace.userId, email: 'sweep@topbeer.invalid', role: 'admin' }],
@@ -1110,6 +1115,474 @@ async function runSweep() {
         assert.ok(cap.includes(water20s[i].name), `Image #${i + 1} out of order: expected "${water20s[i].name}", got caption "${cap}"`);
         assert.ok(!hasEmoji(cap), `Emoji leaked in WA image caption #${i + 1}: ${cap}`);
       }
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. REGRESSIONS (#87, #88, #89)
+    // -----------------------------------------------------------------------
+    const t3ListNoCards = [
+      '• *AGUA VANAGUA 20 L* — R$ 9,00',
+      '• *AGUA IBIRA 20 L* — R$ 11,50',
+      '• *Aquátuba 20 litros* — R$ 13,00',
+      '• *Aquavita 20 litros* — R$ 15,00',
+      '• *Levity 20lt* — R$ 18,00'
+    ].join('\n');
+    const historyAfterT3NoCards = [
+      { role: 'user', text: t1User },
+      { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
+      { role: 'user', text: t2User },
+      { role: 'assistant', text: 'Temos águas 20L, 10L, 5L, 1,5L e 500ml. Qual tamanho prefere?' },
+      { role: 'user', text: t3User },
+      { role: 'assistant', text: `Temos estas opções de Água 20L:\n${t3ListNoCards}` }
+    ];
+    const historyAfterT5NoCards = [
+      ...historyAfterT3NoCards,
+      { role: 'user', text: t4User },
+      { role: 'assistant', text: '• *Aquavita 20 litros* — R$ 15,00' },
+      { role: 'user', text: t5User },
+      { role: 'assistant', text: `Desculpe por separar! Seguem todas as 5 águas 20L em ordem:\n${t3ListNoCards}\nQual dessas opções você prefere para as 2 unidades?` }
+    ];
+    const expectedWater20Order = [
+      'AGUA VANAGUA 20 L',
+      'AGUA IBIRA 20 L',
+      'Aquátuba 20 litros',
+      'Aquavita 20 litros',
+      'Levity 20lt'
+    ];
+    const isFullCatalog = loaded.source !== 'fallback_fixture';
+
+    // BUG 1A: Cheapest / most expensive deterministic shortcuts (0 LLM calls)
+    await record('regression_87_89', 'BUG 1A "qual a mais barata das aguas 20l?" -> 0 LLM calls, AGUA VANAGUA 20 L R$ 9,00, not generic 5-list', async () => {
+      let llmCalls = 0;
+      global.fetch = async () => {
+        llmCalls++;
+        throw new Error('LLM must not be called for deterministic price extreme');
+      };
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: 'qual a mais barata das aguas 20l?',
+        history: []
+      });
+      assert.strictEqual(llmCalls, 0, `Expected 0 LLM calls, got ${llmCalls}`);
+      assert.strictEqual(res.model, 'deterministic_price_extreme', `Expected deterministic_price_extreme, got ${res.model}`);
+      assert.ok(/AGUA VANAGUA 20 L/i.test(res.reply), `Missing AGUA VANAGUA 20 L in reply:\n${res.reply}`);
+      assert.ok(/R\$\s*9,00/.test(res.reply), `Missing R$ 9,00 in reply:\n${res.reply}`);
+      assert.strictEqual((res.matchedProducts || []).length, 1, `Expected single winner match, got ${(res.matchedProducts || []).length}`);
+      assert.ok(/vanagua/i.test(res.matchedProducts[0].name), `Wrong winner matched: ${res.matchedProducts[0].name}`);
+      assert.ok(!/organizadas por/i.test(norm(res.reply)), `Returned generic grouped list:\n${res.reply}`);
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
+    });
+
+    await record('regression_87_89', 'BUG 1A "qual a mais cara" after T3 w/o productCards -> 0 LLM calls, Levity 20lt R$ 18,00', async () => {
+      let llmCalls = 0;
+      global.fetch = async () => {
+        llmCalls++;
+        throw new Error('LLM must not be called for deterministic price extreme after T3');
+      };
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: 'qual a mais cara',
+        history: historyAfterT3NoCards
+      });
+      assert.strictEqual(llmCalls, 0, `Expected 0 LLM calls, got ${llmCalls}`);
+      assert.strictEqual(res.model, 'deterministic_price_extreme', `Expected deterministic_price_extreme, got ${res.model}`);
+      assert.ok(/Levity 20lt/i.test(res.reply), `Missing Levity 20lt in reply:\n${res.reply}`);
+      assert.ok(/R\$\s*18,00/.test(res.reply), `Missing R$ 18,00 in reply:\n${res.reply}`);
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
+    });
+
+    // BUG 1A: Specific orders & comparison questions must NOT be overwritten by shouldCheckCatSizeOmission
+    const bug1aGuardCases = [
+      {
+        text: 'quero 2 agua 20l',
+        sentinel: 'SENTINEL_QUERO_2_AGUA_20L_QUAL_MARCA'
+      },
+      {
+        text: 'quero 2 agua 20l no pix',
+        sentinel: 'SENTINEL_QUERO_2_AGUA_20L_PIX'
+      },
+      {
+        text: 'me envia 2 gas 13kg',
+        sentinel: 'SENTINEL_ME_ENVIA_2_GAS_13KG'
+      },
+      {
+        text: 'qual a melhor agua 20l?',
+        sentinel: 'SENTINEL_QUAL_MELHOR_AGUA_20L'
+      }
+    ];
+    for (const gc of bug1aGuardCases) {
+      await record('regression_87_89', `BUG 1A "${gc.text}" NOT overwritten by shouldCheckCatSizeOmission`, async () => {
+        global.fetch = async () => makeMockGroqResponse({
+          intentType: 'lead',
+          reply: `${gc.sentinel}: posso confirmar os detalhes agora mesmo?`,
+          leadStatus: 'quente',
+          leadSummary: gc.text,
+          matchedProductIds: []
+        });
+        const res = await ai.generateAssistantReply({
+          workspace,
+          customerName: 'Maria Antônia',
+          customerPhone: '5511999990001',
+          incomingText: gc.text,
+          history: []
+        });
+        assert.ok(res && res.reply && res.reply.includes(gc.sentinel), `Reply was overwritten for "${gc.text}":\n${res?.reply}`);
+        assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
+      });
+    }
+
+    await record('regression_87_89', 'BUG 1A "quanto ta as aguas 20l?" rescues bad 3-item LLM w/ R$ to all 5 unique 20L waters', async () => {
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'lead',
+        reply: 'Temos 3 opções de água 20L:\n• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00',
+        leadStatus: 'morno',
+        leadSummary: 'Preço águas 20L',
+        matchedProductIds: []
+      });
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: 'quanto ta as aguas 20l?',
+        history: []
+      });
+      const setCheck = checkWater20LSet(res.matchedProducts || []);
+      assert.ok(setCheck.ok, `Expected all 5 unique 20L waters: missing=[${setCheck.missing.join(',')}] dupes=[${setCheck.dupes.join(',')}] got=[${(res.matchedProducts || []).map(p => p.name).join(' | ')}]`);
+      const textCheck = checkTextWater20LBrands(res.reply);
+      assert.ok(textCheck.ok, `Reply missing 20L brands [${textCheck.missing.join(',')}]:\n${res.reply}`);
+      const ord = checkReplyOrderMatchesProducts(res.reply, res.matchedProducts || []);
+      assert.ok(ord.ok, ord.reason);
+      assert.strictEqual(res.isGroupedList, true, `Expected isGroupedList=true, got ${res.isGroupedList}`);
+      assert.strictEqual(res.maxMediaCount, 10, `Expected maxMediaCount=10, got ${res.maxMediaCount}`);
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
+    });
+
+    // BUG 1B: Unmarked gas fallback on water 20L
+    await record('regression_87_89', 'BUG 1B "tem agua 20l sem gas?" honest unmarked fallback, no false header, 5 items, grouped', () => {
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: 'tem agua 20l sem gas?', maxCount: 35 });
+      assert.strictEqual(r.unmatchedGasModifier, 'sem_gas', `Expected unmatchedGasModifier='sem_gas', got ${r.unmatchedGasModifier}`);
+      const d = cs.buildDeterministicCatalogReply({
+        products,
+        retrieval: r,
+        customerName: 'Maria Antônia',
+        business: workspace.business,
+        whatsapp: workspace.whatsapp,
+        incomingText: 'tem agua 20l sem gas?'
+      });
+      assert.ok(d && d.reply, 'Empty BUG 1B reply');
+      assert.ok(!/\*Água 20L sem gás\*/i.test(d.reply), `False header leaked:\n${d.reply}`);
+      assert.ok(/nao especificam?\s+["']?sem gas["']?/.test(norm(d.reply)), `Missing honest unmarked fallback note:\n${d.reply}`);
+      assert.strictEqual((d.matchedProducts || []).length, 5, `Expected 5 matchedProducts, got ${(d.matchedProducts || []).length}`);
+      const setCheck = checkWater20LSet(d.matchedProducts || []);
+      assert.ok(setCheck.ok, `20L set mismatch: missing=[${setCheck.missing.join(',')}] dupes=[${setCheck.dupes.join(',')}]`);
+      assert.strictEqual(d.isGroupedList, true, `Expected isGroupedList=true, got ${d.isGroupedList}`);
+      assert.strictEqual(d.maxMediaCount, 10, `Expected maxMediaCount=10, got ${d.maxMediaCount}`);
+      assert.ok(!hasEmoji(d.reply), `Emoji leaked:\n${d.reply}`);
+    });
+
+    // BUG 1C: Dedicated gas buckets
+    await record('regression_87_89', 'BUG 1C "manda 2 gas" uses Recarga 13kg / Casco / Botijão, no "1L ou mais", "organizadas por tipo:"', () => {
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: 'manda 2 gas', maxCount: 35 });
+      const d = cs.buildDeterministicCatalogReply({
+        products,
+        retrieval: r,
+        customerName: 'Maria Antônia',
+        business: workspace.business,
+        whatsapp: workspace.whatsapp,
+        incomingText: 'manda 2 gas'
+      });
+      assert.ok(d && d.reply, 'Empty BUG 1C reply');
+      assert.ok(/Recarga 13kg/i.test(d.reply), `Missing "Recarga 13kg":\n${d.reply}`);
+      if (products.some(p => /casco|botij/i.test(norm(p.name)))) {
+        assert.ok(/Casco\s*\/\s*Botij[aã]o/i.test(d.reply), `Missing "Casco / Botijão":\n${d.reply}`);
+      }
+      assert.ok(!/1\s*l\s+ou\s+mais/i.test(norm(d.reply)), `Leaked "1L ou mais" in gas reply:\n${d.reply}`);
+      assert.ok(/organizadas por tipo:/i.test(norm(d.reply)), `Missing "organizadas por tipo:":\n${d.reply}`);
+      assert.ok(!hasEmoji(d.reply), `Emoji leaked:\n${d.reply}`);
+    });
+
+    // BUG 2A: Active-list photo follow-ups after T5 without productCards & empty LLM IDs
+    for (const photoPrompt of ['manda as fotos das 5', 'manda as fotos']) {
+      await record('regression_87_89', `BUG 2A "${photoPrompt}" after T5 (no productCards, empty LLM IDs) rescues all 5 in ascending price order`, async () => {
+        global.fetch = async () => makeMockGroqResponse({
+          intentType: 'lead',
+          reply: 'Claro, aqui estão as opções de água 20L.',
+          leadStatus: 'quente',
+          leadSummary: 'Pediu fotos das águas 20L',
+          matchedProductIds: []
+        });
+        const res = await ai.generateAssistantReply({
+          workspace,
+          customerName: 'Maria Antônia',
+          customerPhone: '5511999990001',
+          incomingText: photoPrompt,
+          history: historyAfterT5NoCards
+        });
+        const gotNames = (res.matchedProducts || []).map(p => p.name);
+        assert.deepStrictEqual(gotNames, expectedWater20Order, `Expected exact ascending order, got [${gotNames.join(' | ')}]`);
+        assert.strictEqual(res.isExplicitPhotoRequest, true, `Expected isExplicitPhotoRequest=true, got ${res.isExplicitPhotoRequest}`);
+        assert.strictEqual(res.isGroupedList, true, `Expected isGroupedList=true, got ${res.isGroupedList}`);
+        assert.strictEqual(res.maxMediaCount, 10, `Expected maxMediaCount=10, got ${res.maxMediaCount}`);
+        const ord = checkReplyOrderMatchesProducts(res.reply, res.matchedProducts || []);
+        assert.ok(ord.ok, `Reply order mismatch: ${ord.reason}\nReply:\n${res.reply}`);
+        assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
+      });
+    }
+
+    // BUG 2B: sendAiReplyWithProductMedia grouped (explicit flag + promise text) vs ordinary cap at 3
+    await record('regression_87_89', 'BUG 2B sendAiReplyWithProductMedia sends 5/5 for Aguas 20l (product_exact w/ flag & promise text), zero 📦, caps ordinary at 3', async () => {
+      const water20s = expectedWater20Order.map(targetName =>
+        products.find(p => norm(p.name) === norm(targetName))
+      );
+      assert.ok(water20s.every(Boolean), 'Missing one or more 20L water SKUs for BUG 2B test');
+      const dupCard = { ...water20s[2], id: 'dup_water_20_card', name: 'AGUA ACQUATUBA 20L DUP' };
+      const sixCardsWithDup = [...water20s, dupCard];
+
+      // (a) Explicit isGroupedList: true with neutral text
+      const sockFlag = makeFakeSock();
+      await wa.sendAiReplyWithProductMedia(
+        sockFlag,
+        '5511999990001@s.whatsapp.net',
+        'Aguas 20l disponíveis:',
+        {
+          intentType: 'lead',
+          queryIntent: 'product_exact',
+          isGroupedList: true,
+          matchedProducts: sixCardsWithDup
+        },
+        { noEmoji: true }
+      );
+      const flagImgs = sockFlag.sent.filter(m => m.payload && m.payload.image);
+      assert.strictEqual(flagImgs.length, 5, `(a) Expected 5 unique images with isGroupedList:true, got ${flagImgs.length}`);
+      for (let i = 0; i < water20s.length; i++) {
+        const cap = String(flagImgs[i].payload.caption || '');
+        assert.ok(cap.includes(water20s[i].name), `(a) Image #${i + 1} expected "${water20s[i].name}", got "${cap}"`);
+        assert.ok(!cap.includes('📦') && !hasEmoji(cap), `(a) Emoji/📦 leaked in caption #${i + 1}: ${cap}`);
+      }
+      for (const m of sockFlag.sent) {
+        const body = String(m.payload?.text || m.payload?.caption || '');
+        assert.ok(!body.includes('📦') && !hasEmoji(body), `(a) Emoji/📦 leaked in sent msg: ${body}`);
+      }
+
+      // (b) Without isGroupedList, rescued via promise text
+      const sockPromise = makeFakeSock();
+      await wa.sendAiReplyWithProductMedia(
+        sockPromise,
+        '5511999990001@s.whatsapp.net',
+        'Aqui estão as 5 águas 20L — foto de cada item em ordem logo abaixo:',
+        {
+          intentType: 'lead',
+          queryIntent: 'product_exact',
+          matchedProducts: sixCardsWithDup
+        },
+        { noEmoji: true }
+      );
+      const promiseImgs = sockPromise.sent.filter(m => m.payload && m.payload.image);
+      assert.strictEqual(promiseImgs.length, 5, `(b) Expected 5 unique images via promise text, got ${promiseImgs.length}`);
+      for (let i = 0; i < water20s.length; i++) {
+        const cap = String(promiseImgs[i].payload.caption || '');
+        assert.ok(cap.includes(water20s[i].name), `(b) Image #${i + 1} expected "${water20s[i].name}", got "${cap}"`);
+        assert.ok(!cap.includes('📦') && !hasEmoji(cap), `(b) Emoji/📦 leaked in caption #${i + 1}: ${cap}`);
+      }
+
+      // (c) Ordinary non-grouped query stays capped at 3
+      const sockCap = makeFakeSock();
+      await wa.sendAiReplyWithProductMedia(
+        sockCap,
+        '5511999990001@s.whatsapp.net',
+        'Algumas opções que temos:',
+        {
+          intentType: 'lead',
+          queryIntent: 'product_exact',
+          matchedProducts: water20s
+        },
+        { noEmoji: true }
+      );
+      const capImgs = sockCap.sent.filter(m => m.payload && m.payload.image);
+      assert.strictEqual(capImgs.length, 3, `(c) Expected ordinary non-grouped cap of 3, got ${capImgs.length}`);
+      for (const m of sockCap.sent) {
+        const body = String(m.payload?.text || m.payload?.caption || '');
+        assert.ok(!body.includes('📦') && !hasEmoji(body), `(c) Emoji/📦 leaked in capped msg: ${body}`);
+      }
+    });
+
+    // BUG 2C: Omission complaints keep 20L context
+    for (const omissionText of ['faltou a levity', 'nao mandou a levity']) {
+      await record('regression_87_89', `BUG 2C "${omissionText}" after T5 keeps 20L context (Levity 20lt)`, () => {
+        const r = cs.retrieveCatalogForQuery(products, {
+          incomingText: omissionText,
+          history: historyAfterT5NoCards,
+          maxCount: 35
+        });
+        assert.strictEqual(r.isOutOfMenu, false, `Unexpected isOutOfMenu=true for "${omissionText}"`);
+        assert.ok(r.candidates.some(p => /levity\s*20\s*(l|lt)/i.test(p.name)), `Candidates missing Levity 20lt: ${r.candidates.map(p => p.name).join(' | ')}`);
+        const d = cs.buildDeterministicCatalogReply({
+          products,
+          retrieval: r,
+          customerName: 'Maria Antônia',
+          business: workspace.business,
+          whatsapp: workspace.whatsapp,
+          incomingText: omissionText
+        });
+        assert.ok(d && /Levity 20lt/i.test(d.reply), `Deterministic reply missing Levity 20lt:\n${d?.reply}`);
+        assert.ok(!hasEmoji(d.reply), `Emoji leaked:\n${d.reply}`);
+      });
+    }
+
+    // BUG 3A & 3B: Packaging & ERP naming precision
+    await record('regression_87_89', 'BUG 3A "cervejas long neck" has 0 LITRÃO and includes HEINEKEN ULTIMATE LONG 330 ML', () => {
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: 'cervejas long neck', maxCount: 35 });
+      const litraoHits = r.candidates.filter(p => /litrao|litr[aã]o/i.test(p.name));
+      assert.strictEqual(litraoHits.length, 0, `LITRÃO leaked into cervejas long neck: ${litraoHits.map(p => p.name).join(' | ')}`);
+      if (isFullCatalog || products.some(p => norm(p.name) === norm('HEINEKEN ULTIMATE LONG 330 ML'))) {
+        assert.ok(r.candidates.some(p => norm(p.name) === norm('HEINEKEN ULTIMATE LONG 330 ML')), `Missing HEINEKEN ULTIMATE LONG 330 ML in: ${r.candidates.map(p => p.name).join(' | ')}`);
+      }
+      const d = cs.buildDeterministicCatalogReply({ products, retrieval: r, customerName: 'Maria', business: workspace.business, incomingText: 'cervejas long neck' });
+      assert.strictEqual((d.matchedProducts || []).filter(p => /litrao|litr[aã]o/i.test(p.name)).length, 0, 'LITRÃO leaked into deterministic reply matches');
+      assert.ok(!hasEmoji(d.reply), `Emoji leaked:\n${d.reply}`);
+    });
+
+    await record('regression_87_89', 'BUG 3B "cervejas garrafa" has 0 cans/LATA/BARRIL', () => {
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: 'cervejas garrafa', maxCount: 35 });
+      const bad = r.candidates.filter(p => cs.hasLataOnlyFlag(p.name) || /\b(lata|latao|latinha|sleek|palito|barril)\b/.test(norm(p.name)));
+      assert.strictEqual(bad.length, 0, `Cans/LATA/BARRIL leaked into cervejas garrafa: ${bad.map(p => p.name).join(' | ')}`);
+    });
+
+    await record('regression_87_89', 'BUG 3B "refri lata" includes GUARANÁ ANTARCTICA 350ML and FANTA MARACUJA 350ML', () => {
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: 'refri lata', maxCount: 35 });
+      const required = ['GUARANÁ ANTARCTICA 350ML', 'FANTA MARACUJA 350ML'];
+      for (const reqName of required) {
+        if (isFullCatalog || products.some(p => norm(p.name) === norm(reqName))) {
+          assert.ok(r.candidates.some(p => norm(p.name) === norm(reqName)), `Missing "${reqName}" in refri lata: ${r.candidates.map(p => p.name).join(' | ')}`);
+        }
+      }
+    });
+
+    await record('regression_87_89', 'BUG 3B "cervejas lata" includes SKOL PURO MALTE SLEEK 350ML and AMSTEL LAGER 350 ML', () => {
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: 'cervejas lata', maxCount: 35 });
+      const required = ['SKOL PURO MALTE SLEEK 350ML', 'AMSTEL LAGER 350 ML'];
+      for (const reqName of required) {
+        if (isFullCatalog || products.some(p => norm(p.name) === norm(reqName))) {
+          assert.ok(r.candidates.some(p => norm(p.name) === norm(reqName)), `Missing "${reqName}" in cervejas lata: ${r.candidates.map(p => p.name).join(' | ')}`);
+        }
+      }
+    });
+
+    await record('regression_87_89', 'BUG 3B "gas" returns all 7/7 gas SKUs incl. LIQUI GAZ', () => {
+      const allGas = products.filter(p => norm(p.category).includes('gas'));
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: 'gas', maxCount: 35 });
+      const d = cs.buildDeterministicCatalogReply({ products, retrieval: r, customerName: 'Maria', business: workspace.business, incomingText: 'gas' });
+      const expectedCount = isFullCatalog ? 7 : allGas.length;
+      assert.strictEqual(allGas.length, expectedCount, `Catalog gas count mismatch: expected ${expectedCount}, got ${allGas.length}`);
+      assert.strictEqual(r.candidates.length, expectedCount, `Retrieval gas count mismatch: expected ${expectedCount}, got ${r.candidates.length}`);
+      assert.strictEqual((d.matchedProducts || []).length, expectedCount, `Deterministic gas matchedProducts mismatch: expected ${expectedCount}, got ${(d.matchedProducts || []).length}`);
+      assert.ok(r.candidates.some(p => norm(p.name).includes('liqui gaz')), 'Missing LIQUI GAZ in retrieval');
+      assert.ok((d.matchedProducts || []).some(p => norm(p.name).includes('liqui gaz')), 'Missing LIQUI GAZ in deterministic matchedProducts');
+      assert.ok(!hasEmoji(d.reply), `Emoji leaked:\n${d.reply}`);
+    });
+
+    await record('regression_87_89', 'BUG 3B "refri 2l" notes retornáveis and Zero', () => {
+      const r = cs.retrieveCatalogForQuery(products, { incomingText: 'refri 2l', maxCount: 35 });
+      const d = cs.buildDeterministicCatalogReply({ products, retrieval: r, customerName: 'Maria', business: workspace.business, incomingText: 'refri 2l' });
+      assert.ok(d && d.reply, 'Empty refri 2l reply');
+      const nReply = norm(d.reply);
+      if (isFullCatalog || products.some(p => norm(p.category).includes('refrigerante') && (cs.extractSizes(p.name) || []).includes('2l') && cs.hasRetornavelFlag(p.name))) {
+        assert.ok(/retornave(l|is)/.test(nReply), `Missing "retornáveis" note in refri 2l:\n${d.reply}`);
+      }
+      if (isFullCatalog || products.some(p => norm(p.category).includes('refrigerante') && (cs.extractSizes(p.name) || []).includes('2l') && cs.hasZeroFlag(p.name))) {
+        assert.ok(/zero/.test(nReply), `Missing "Zero" note in refri 2l:\n${d.reply}`);
+      }
+      assert.ok(!hasEmoji(d.reply), `Emoji leaked:\n${d.reply}`);
+    });
+
+    // Storage compaction: db.js compactMessageForStorage & supabaseStore.js compactMessageForSync
+    await record('regression_87_89', 'Storage compactMessageForStorage & compactMessageForSync keep compact productCards (max 12, strict keys) alongside productCard', () => {
+      const longStr = ch => ch.repeat(600);
+      const rawCards = [];
+      for (let i = 1; i <= 15; i++) {
+        rawCards.push({
+          id: i === 1 ? longStr('i') : `prod_${i}`,
+          name: i === 1 ? longStr('n') : `Produto ${i}`,
+          price: i === 1 ? longStr('p') : `${i},00`,
+          category: i === 1 ? longStr('c') : 'Água & Galão',
+          imageUrl: i === 1 ? longStr('u') : `/uploads/products/p${i}.png`,
+          description: 'SHOULD_BE_STRIPPED',
+          pixPrice: '9,00',
+          extraField: { huge: true }
+        });
+      }
+      rawCards.unshift(null, 'invalid', { id: '', name: '' });
+      const singular = { id: 'p_single', name: 'Levity 20lt', price: '18,00', imageUrl: '/uploads/products/levity.png' };
+      const msg = {
+        id: 'm1',
+        sender: 'assistant',
+        text: 'Aqui estão as opções',
+        timestamp: '2026-12-26T18:00:00.000Z',
+        productCard: singular,
+        productCards: rawCards
+      };
+      const emptyCardsMsg = {
+        id: 'm2',
+        sender: 'assistant',
+        text: 'Sem cards',
+        timestamp: '2026-12-26T18:00:00.000Z',
+        productCards: [null, { id: '', name: '' }]
+      };
+
+      const allowedKeys = new Set(['id', 'name', 'price', 'category', 'imageUrl']);
+      for (const [label, compactFn] of [
+        ['compactMessageForStorage', realDbStorage.compactMessageForStorage],
+        ['compactMessageForSync', realSupabaseStore.compactMessageForSync]
+      ]) {
+        assert.strictEqual(typeof compactFn, 'function', `${label} is not exported`);
+        const out = compactFn(msg);
+        assert.deepStrictEqual(out.productCard, singular, `${label} dropped/altered singular productCard`);
+        assert.ok(Array.isArray(out.productCards), `${label} stripped productCards`);
+        assert.strictEqual(out.productCards.length, 12, `${label} expected max 12 productCards, got ${out.productCards.length}`);
+        assert.strictEqual(out.productCards[0].id.length, 120, `${label} id truncation mismatch`);
+        assert.strictEqual(out.productCards[0].name.length, 200, `${label} name truncation mismatch`);
+        assert.strictEqual(out.productCards[0].price.length, 60, `${label} price truncation mismatch`);
+        assert.strictEqual(out.productCards[0].category.length, 80, `${label} category truncation mismatch`);
+        assert.strictEqual(out.productCards[0].imageUrl.length, 500, `${label} imageUrl truncation mismatch`);
+        for (const c of out.productCards) {
+          for (const k of Object.keys(c)) {
+            assert.ok(allowedKeys.has(k), `${label} kept unexpected key "${k}"`);
+          }
+        }
+        const emptyOut = compactFn(emptyCardsMsg);
+        assert.strictEqual(emptyOut.productCards, undefined, `${label} should omit productCards when all entries invalid`);
+      }
+    });
+
+    // T5 qty preservation on meta_complaint recovery
+    await record('regression_87_89', 'T5 qty: meta_complaint recovery keeps "2 unidades" when customer asked "Me envie 2 águas"', async () => {
+      const history = [
+        { role: 'user', text: t1User },
+        { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
+        { role: 'user', text: t2User },
+        { role: 'assistant', text: 'Qual tamanho de água prefere?' },
+        { role: 'user', text: t3User },
+        { role: 'assistant', text: '• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00' },
+        { role: 'user', text: t4User },
+        { role: 'assistant', text: '• *Aquavita 20 litros* — R$ 15,00' }
+      ];
+      global.fetch = async () => makeMockGroqResponse('{broken truncated json');
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: t5User,
+        history
+      });
+      assert.ok(res && res.reply, 'Empty T5 qty recovery reply');
+      assert.ok(/2\s+unidades/i.test(res.reply), `Expected "2 unidades" preserved in T5 recovery reply:\n${res.reply}`);
+      const textCheck = checkTextWater20LBrands(res.reply);
+      assert.ok(textCheck.ok, `T5 qty recovery missing 20L brands [${textCheck.missing.join(',')}]:\n${res.reply}`);
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked in T5 qty recovery:\n${res.reply}`);
     });
   } finally {
     global.fetch = origFetch;
