@@ -1690,14 +1690,66 @@ async function generateAssistantReplyInner({
     }
   }
 
-  // Short-circuit deterministically on broad category/brand lists (ONLY single-item requests — never truncate multi-item queries!)
-  if (
-    ['category_list', 'brand_list'].includes(queryIntent) &&
+  // Short-circuit deterministically on broad category/brand lists, pure category+size browse ("Aguas 20l"),
+  // and broad ambiguous category order_candidates without brand/size/modifier ("Me envie 2 águas")
+  const normInGate = normalizeSearchText(incomingText);
+  const hasExtraQuestionOrAction = /\b(quanto|qto|qnt|valor|preco|precos|custa|custam|qual\s+(?:a|o)\s+mais|mais\s+barat|mais\s+car|diferenca|compara|frete|taxa|entrega|entregar|entregam|retira|retirada|endereco|rua|av|avenida|bairro|horario|aberto|fecha|pix|piks|dinheiro|cartao|debito|credito|convenio|convenho|marcar|fiado|pendura|troco|desconto|atacado|prazo|feriado|chega|demora)\b/.test(normInGate);
+  const attrsForGate = classification.attributes || {};
+  const hasAnyVariantModifier = Boolean(
+    (attrsForGate.sizes && attrsForGate.sizes.length > 0) ||
+    attrsForGate.wantsZero ||
+    attrsForGate.wantsRetornavel ||
+    attrsForGate.wantsDescartavel ||
+    attrsForGate.wantsBarril ||
+    attrsForGate.wantsLatao ||
+    attrsForGate.wantsLata ||
+    attrsForGate.wantsPet ||
+    attrsForGate.wantsVidro ||
+    attrsForGate.wantsComGas ||
+    attrsForGate.wantsSemGas
+  );
+  const isPureCategorySizeBrowse = (
+    isCategorySizeQuery &&
     !isMultiOrContinued &&
     !retrieval.isOutOfMenu &&
-    retrieval.candidates.length > 0 &&
     !openOrderFollowUp &&
-    !isOwnerConfirmedItem
+    !isOwnerConfirmedItem &&
+    !isMetaComplaint &&
+    !isConfusionCue &&
+    !isPureCancel &&
+    !hasExtraQuestionOrAction &&
+    queryIntent !== 'order_candidate' &&
+    retrieval.candidates.length > 0
+  );
+  const broadOrderCatDedupedCount = (
+    queryIntent === 'order_candidate' &&
+    !classification.matchedBrand &&
+    classification.matchedCategory &&
+    !hasAnyVariantModifier &&
+    !isMultiOrContinued &&
+    !retrieval.isOutOfMenu &&
+    !openOrderFollowUp &&
+    !isOwnerConfirmedItem &&
+    !isMetaComplaint &&
+    !isConfusionCue &&
+    !isPureCancel &&
+    !hasExtraQuestionOrAction
+  )
+    ? dedupIdenticalPromptSkus(products.filter(p => productMatchesCategoryLocal(p, classification.matchedCategory))).length
+    : 0;
+  const isBroadAmbiguousOrderCandidate = broadOrderCatDedupedCount >= 4;
+
+  if (
+    (
+      (['category_list', 'brand_list'].includes(queryIntent) &&
+        !isMultiOrContinued &&
+        !retrieval.isOutOfMenu &&
+        retrieval.candidates.length > 0 &&
+        !openOrderFollowUp &&
+        !isOwnerConfirmedItem) ||
+      isPureCategorySizeBrowse ||
+      isBroadAmbiguousOrderCandidate
+    )
   ) {
     const det = buildDeterministicCatalogReply({
       products,
@@ -1705,21 +1757,25 @@ async function generateAssistantReplyInner({
       customerName,
       business: biz,
       whatsapp: workspace.whatsapp || {},
-      incomingText
+      incomingText,
+      noEmoji
     });
+    const detMatched = isBroadAmbiguousOrderCandidate
+      ? []
+      : orderMatchedProductsByReply(dedupIdenticalPromptSkus(det.matchedProducts || []), det.reply);
     return {
       intentType: det.intentType,
       queryIntent: det.queryIntent,
-      isExplicitPhotoRequest: true,
+      isExplicitPhotoRequest: !isBroadAmbiguousOrderCandidate && detMatched.length > 0,
       reply: det.reply,
       leadStatus: det.leadStatus,
       leadSummary: det.leadSummary,
-      matchedProducts: det.matchedProducts,
+      matchedProducts: detMatched,
       pendingStockCheck: null,
       detectedOrder: null,
       detectedAppointment: null,
-      detectedProductInterest: det.matchedProducts[0]
-        ? { productName: det.matchedProducts[0].name, price: det.matchedProducts[0].price }
+      detectedProductInterest: detMatched[0]
+        ? { productName: detMatched[0].name, price: detMatched[0].price }
         : null,
       model: 'deterministic_grouped'
     };
@@ -2459,11 +2515,57 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       }
     }
 
-    // Guarantee organized card details ONLY for specific lead queries without EVER silently dropping a 4th/5th product!
-    if (!detectedOrder && finalIntentType === 'lead' && matchedProducts.length > 0 && !isBroadListQuery && !hasMultiCatalogHits && !isMetaComplaint && !isConfusionCue && !isPureCancel) {
-      const catSizeCompletePool = isCategorySizeQuery
-        ? getCategorySizePool(products, classification.matchedCategory, classification.attributes.sizes, classification, 10)
-        : [];
+    // Guarantee complete category+size coverage even when LLM returned matchedProducts: [] with R$ prices in text!
+    const catSizeCompletePool = isCategorySizeQuery
+      ? getCategorySizePool(products, classification.matchedCategory, classification.attributes.sizes, classification, 10)
+      : [];
+    const shouldCheckCatSizeOmission = Boolean(
+      isCategorySizeQuery &&
+      catSizeCompletePool.length >= 2 &&
+      !detectedOrder &&
+      finalIntentType === 'lead' &&
+      !isBroadListQuery &&
+      !hasMultiCatalogHits &&
+      !isMetaComplaint &&
+      !isConfusionCue &&
+      !isPureCancel
+    );
+    if (shouldCheckCatSizeOmission && catSizeCompletePool.some(p => findProductPositionInReply(p, replyText) < 0)) {
+      const safeDet = buildDeterministicCatalogReply({
+        products,
+        retrieval,
+        customerName,
+        business: biz,
+        whatsapp: workspace.whatsapp || {},
+        incomingText,
+        noEmoji
+      });
+      if (safeDet && safeDet.intentType === 'lead' && (safeDet.matchedProducts || []).length >= catSizeCompletePool.length) {
+        replyText = safeDet.reply;
+        matchedProducts = safeDet.matchedProducts;
+      } else {
+        const hi = getCustomerFirstGreeting(customerName);
+        const closingQuestion = catSizeCompletePool.length >= 3
+          ? `Qual dessas opções você prefere?${noEmoji ? '' : ' 😊'}`
+          : `Posso separar o seu pedido?${noEmoji ? '' : ' 😊'}`;
+        replyText = `${hi} Seguem todas as opções disponíveis:\n\n${catSizeCompletePool.map(p => formatCardCaptionSafe(p, { noEmoji })).join('\n\n')}\n\n${closingQuestion}`;
+        matchedProducts = orderMatchedProductsByReply(
+          catSizeCompletePool.map(p => ({
+            id: p.id,
+            name: p.name,
+            category: p.category || 'Produto',
+            price: p.price || '',
+            pixPrice: p.pixPrice || '',
+            availability: p.availability || 'disponivel',
+            description: p.description || '',
+            checkoutUrl: p.checkoutUrl || '',
+            imageUrl: p.imageUrl || ''
+          })),
+          replyText
+        );
+      }
+    } else if (!detectedOrder && finalIntentType === 'lead' && matchedProducts.length > 0 && !isBroadListQuery && !hasMultiCatalogHits && !isMetaComplaint && !isConfusionCue && !isPureCancel) {
+      // Guarantee organized card details ONLY for specific lead queries without EVER silently dropping a 4th/5th product!
       const missingDetails = matchedProducts.some(p => {
         const hasDesc = Boolean(p.description && p.description.trim().length > 3 && !isInternalCodeOnlyDesc(p.description));
         const normReply = normalizeSearchText(replyText);

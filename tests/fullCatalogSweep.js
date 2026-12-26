@@ -947,6 +947,68 @@ async function runSweep() {
       assert.ok(!hasEmoji(res.reply), `Emoji leaked in AI T3: ${res.reply}`);
     });
 
+    await record('maria_antonia', 'T2 "Me envie 2 águas" blocks bad LLM hallucinating only 3 20L waters + summarizes multiple sizes + no emojis', async () => {
+      const history = [
+        { role: 'user', text: t1User },
+        { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' }
+      ];
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'lead',
+        reply: 'Olá Maria! Temos três opções de água 20L:\n• *AGUA ACQUATUBA* – R$ 13,00\n• *AGUA VANAGUA* – R$ 9,00\n• *AGUA IBIRA* – R$ 11,50\nQual dessas você prefere?',
+        leadStatus: 'morno',
+        leadSummary: 'Pediu 2 águas',
+        matchedProducts: []
+      }, 'openai/gpt-oss-20b');
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: t2User,
+        history
+      });
+      assert.ok(res && res.reply, 'Empty T2 regression reply');
+      const nReply = norm(res.reply);
+      assert.ok(!/tres\s+opcoes\s+de\s+agua\s+20\s*l/.test(nReply), `Hallucinated only 3 20L waters:\n${res.reply}`);
+      const has20l = /\b20\s*(?:l|lt|litros?)\b/.test(nReply);
+      const has10l = /\b10\s*(?:l|lt|litros?)\b/.test(nReply);
+      const hasSmaller = /\b(?:5\s*(?:l|lt|litros?)|1[.,]5\s*(?:l|lt|litros?)|50[05]\s*ml|510\s*ml)\b/.test(nReply);
+      assert.ok(has20l && has10l && hasSmaller, `T2 reply did not summarize multiple water sizes (20L=${has20l}, 10L=${has10l}, smaller=${hasSmaller}):\n${res.reply}`);
+      assert.ok(!hasBadDualPhraseForThreePlus(res.reply, 3), `Bad "qual das duas" in T2 regression reply:\n${res.reply}`);
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked in T2 regression reply:\n${res.reply}`);
+    });
+
+    await record('maria_antonia', 'T3 "Aguas 20l" blocks bad LLM returning 3 waters w/ R$ and matchedProducts:[] -> returns all 5 unique 20L waters in exact order + no emojis', async () => {
+      const history = [
+        { role: 'user', text: t1User },
+        { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
+        { role: 'user', text: t2User },
+        { role: 'assistant', text: 'Temos águas 20L, 10L, 5L, 1,5L e 500ml. Qual tamanho prefere?' }
+      ];
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'lead',
+        reply: 'Olá Maria! Temos três opções de água 20L:\n• *AGUA ACQUATUBA* – R$ 13,00\n• *AGUA VANAGUA* – R$ 9,00\n• *AGUA IBIRA* – R$ 11,50\nQual prefere?',
+        leadStatus: 'morno',
+        leadSummary: 'Pediu águas 20L',
+        matchedProducts: []
+      }, 'openai/gpt-oss-20b');
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: t3User,
+        history
+      });
+      assert.ok(res && res.reply, 'Empty T3 regression reply');
+      const setCheck = checkWater20LSet(res.matchedProducts || []);
+      assert.ok(setCheck.ok, `T3 regression matchedProducts 20L mismatch: missing=[${setCheck.missing.join(',')}] dupes=[${setCheck.dupes.join(',')}] got=[${(res.matchedProducts || []).map(p => p.name).join(' | ')}]\nReply:\n${res.reply}`);
+      const textCheck = checkTextWater20LBrands(res.reply);
+      assert.ok(textCheck.ok, `T3 regression reply missing 20L brands: [${textCheck.missing.join(',')}]\nReply:\n${res.reply}`);
+      const ord = checkReplyOrderMatchesProducts(res.reply, res.matchedProducts || []);
+      assert.ok(ord.ok, `T3 regression text vs matchedProducts order mismatch: ${ord.reason}`);
+      assert.ok(!hasBadDualPhraseForThreePlus(res.reply, 5), `Bad "qual das duas" in T3 regression reply:\n${res.reply}`);
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked in T3 regression reply:\n${res.reply}`);
+    });
+
     await record('maria_antonia', 'T4 "E a aqua vita" returns Aquavita 20L + mentions 505ml/5L/10L + singular photo line + no emojis', () => {
       const history = [
         { role: 'user', text: t1User },
