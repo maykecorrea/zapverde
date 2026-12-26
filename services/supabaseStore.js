@@ -32,9 +32,16 @@ function getClient() {
   if (supabaseClient) return supabaseClient;
   const { url, key, enabled } = getSupabaseConfig();
   if (!enabled) return null;
-  supabaseClient = createClient(url, key, {
+  const opts = {
     auth: { persistSession: false, autoRefreshToken: false }
-  });
+  };
+  // Node.js 20 on VPS lacks native WebSocket; @supabase/supabase-js requires `ws` transport when absent
+  if (typeof globalThis.WebSocket === 'undefined') {
+    try {
+      opts.realtime = { transport: require('ws') };
+    } catch (_) {}
+  }
+  supabaseClient = createClient(url, key, opts);
   return supabaseClient;
 }
 
