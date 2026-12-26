@@ -3,15 +3,32 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
 
-const { DATA_DIR, PRODUCT_UPLOADS_DIR, COUPON_UPLOADS_DIR, SUPPLIER_UPLOADS_DIR, initDB, loadDB, saveDB, getSupabaseStatus, getOrCreateWorkspace, addActivityLog } = require('./services/db');
-const { transcribeAudioBuffer, extractEntitiesFromMultimodal, askClaraGuide } = require('./services/aiEngine');
-const { checkN8nHealth, dispatchN8nEvent } = require('./services/n8nBridge');
+const {
+  DATA_DIR,
+  PRODUCT_UPLOADS_DIR,
+  COUPON_UPLOADS_DIR,
+  SUPPLIER_UPLOADS_DIR,
+  initDB,
+  loadDB,
+  saveDB,
+  getSupabaseStatus,
+  getOrCreateWorkspace,
+  addActivityLog,
+  canSyncToSupabase,
+  flushSupabaseSync
+} = require('./services/db');
+const { transcribeAudioBuffer, extractEntitiesFromMultimodal, findOrderItemCatalogMatch } = require('./services/aiEngine');
+const { runClaraCoordinator } = require('./services/claraAgent');
+const { checkN8nHealth, dispatchN8nEvent, validateWebhookUrl } = require('./services/n8nBridge');
 const {
   isConvenioPayment,
+  isClientConvenioActive,
+  extractConvenioAccountName,
   canonicalizePaymentMethod,
   recalculateClientDebt,
   syncOrderConvenioDebt,
@@ -25,8 +42,8 @@ const {
   normalizeLeadStatus,
   clampTemperature,
   parseBoolFlag,
-  phoneTail8,
-  formatBrPhoneClean,
+  parseMoneyVal,
+  phonesMatchBR,
   generatePersonalApiKey,
   sanitizeApiKeyEntry,
   findUserByApiKey,
@@ -71,15 +88,281 @@ process.on('uncaughtException', (err) => {
 });
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3090;
-const JWT_SECRET = process.env.JWT_SECRET || require('crypto').randomBytes(32).toString('hex'); // Defina JWT_SECRET no .env em produção
+
+const configuredJwtSecret = String(process.env.JWT_SECRET || '').trim();
+if (!configuredJwtSecret || configuredJwtSecret.length < 16) {
+  console.warn('⚠️  [SECURITY WARNING] JWT_SECRET não definido (ou menor que 16 caracteres) no .env! Um segredo aleatório temporário foi gerado — todas as sessões serão invalidadas a cada reinício. Defina JWT_SECRET em produção!');
+}
+const JWT_SECRET = configuredJwtSecret && configuredJwtSecret.length >= 16
+  ? configuredJwtSecret
+  : crypto.randomBytes(32).toString('hex');
+
+const MEDIA_COOKIE_NAME = 'ea_media_token';
+
+/* =========================================================================
+   HELPERS DE SEGURANÇA (URL, SECRETS, RATE LIMIT, COOKIES, UPLOADS, TIMING-SAFE)
+   ========================================================================= */
+function safeStringEqual(a = '', b = '') {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  try {
+    return crypto.timingSafeEqual(bufA, bufB);
+  } catch (_) {
+    return false;
+  }
+}
+
+function sanitizeMediaUrl(raw = '') {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  if (str.startsWith('/')) {
+    // Allow only clean relative /uploads/ paths (reject protocol-relative //, backslash, or traversal)
+    if (str.startsWith('//') || str.includes('\\') || str.includes('..') || !str.startsWith('/uploads/')) {
+      return '';
+    }
+    return str;
+  }
+  try {
+    const parsed = new URL(str);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password) return '';
+    return parsed.toString();
+  } catch (_) {
+    return '';
+  }
+}
+
+function maskSecretHint(secret = '') {
+  const clean = String(secret || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 4) return '••••';
+  return `••••${clean.slice(-4)}`;
+}
+
+function isMaskedOrBlankSecret(val) {
+  if (val === undefined || val === null) return true;
+  const clean = String(val).trim();
+  if (!clean) return true;
+  return clean.includes('••••') || clean.includes('***');
+}
+
+function sanitizeWorkspaceForClient(ws) {
+  if (!ws || typeof ws !== 'object') return ws;
+  const rawApiKeys = (ws.apiKeys && typeof ws.apiKeys === 'object') ? ws.apiKeys : {};
+  const rawWa = (ws.whatsapp && typeof ws.whatsapp === 'object') ? ws.whatsapp : {};
+  const rawAutos = (ws.automations && typeof ws.automations === 'object') ? ws.automations : {};
+  const rawSalesRec = (rawAutos.salesRecovery && typeof rawAutos.salesRecovery === 'object') ? rawAutos.salesRecovery : {};
+
+  const safeApiKeys = {
+    ...rawApiKeys,
+    hasGroqKey: Boolean(rawApiKeys.groqKey && String(rawApiKeys.groqKey).trim()),
+    groqKeyHint: maskSecretHint(rawApiKeys.groqKey),
+    personalApiKeys: Array.isArray(rawApiKeys.personalApiKeys)
+      ? rawApiKeys.personalApiKeys.map(sanitizeApiKeyEntry).filter(Boolean)
+      : []
+  };
+  delete safeApiKeys.groqKey;
+
+  const safeWa = {
+    ...rawWa,
+    hasMetaAccessToken: Boolean(rawWa.metaAccessToken && String(rawWa.metaAccessToken).trim()),
+    metaAccessTokenHint: maskSecretHint(rawWa.metaAccessToken),
+    hasMetaVerifyToken: Boolean(rawWa.metaVerifyToken && String(rawWa.metaVerifyToken).trim()),
+    metaVerifyTokenHint: maskSecretHint(rawWa.metaVerifyToken)
+  };
+  delete safeWa.metaAccessToken;
+  delete safeWa.metaVerifyToken;
+
+  const safeSalesRec = {
+    ...rawSalesRec,
+    hasWebhookSecret: Boolean(rawSalesRec.webhookSecret && String(rawSalesRec.webhookSecret).trim()),
+    webhookSecretHint: maskSecretHint(rawSalesRec.webhookSecret)
+  };
+  delete safeSalesRec.webhookSecret;
+
+  return {
+    ...ws,
+    apiKeys: safeApiKeys,
+    whatsapp: safeWa,
+    automations: {
+      ...rawAutos,
+      salesRecovery: safeSalesRec
+    }
+  };
+}
+
+function isPendingConversation(conv) {
+  if (!conv || typeof conv !== 'object') return false;
+  if (conv.crm?.pendingStockCheck?.status === 'awaiting_owner') return true;
+  if (Array.isArray(conv.crm?.pendingChecks)) {
+    return conv.crm.pendingChecks.some(c => c && c.status === 'awaiting_owner');
+  }
+  return false;
+}
+
+function parseCookies(cookieHeader = '') {
+  const out = {};
+  const raw = String(cookieHeader || '');
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch (_) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function setMediaAuthCookie(req, res, token) {
+  if (!token) return;
+  const isSecure = Boolean(req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https'));
+  const parts = [
+    `${MEDIA_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/uploads',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${30 * 24 * 60 * 60}`
+  ];
+  if (isSecure) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearMediaAuthCookie(req, res) {
+  const isSecure = Boolean(req?.secure || String(req?.headers?.['x-forwarded-proto'] || '').includes('https'));
+  const parts = [
+    `${MEDIA_COOKIE_NAME}=`,
+    'Path=/uploads',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0'
+  ];
+  if (isSecure) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+// Tracks uncommitted AI-register uploads (filename -> userId) so owner can preview before commit without exposing to other tenants
+const pendingAiUploads = new Map();
+const MAX_PENDING_AI_UPLOADS = 1000;
+
+function trackPendingAiUpload(filename, userId) {
+  if (!filename || !userId) return;
+  if (pendingAiUploads.size >= MAX_PENDING_AI_UPLOADS) {
+    const oldest = pendingAiUploads.keys().next().value;
+    if (oldest) pendingAiUploads.delete(oldest);
+  }
+  pendingAiUploads.set(filename, userId);
+}
+
+function getUploadOwnerId(db, safeFilename, bucket) {
+  const targetUrl = `/uploads/${bucket}/${safeFilename}`;
+  for (const ws of Object.values(db?.workspaces || {})) {
+    if (bucket === 'coupons') {
+      if ((ws.clients || []).some(cl => Array.isArray(cl.coupons) && cl.coupons.includes(targetUrl))) {
+        return ws.userId;
+      }
+    } else if (bucket === 'suppliers') {
+      if ((ws.suppliers || []).some(sp => sp?.documentImageUrl === targetUrl)) {
+        return ws.userId;
+      }
+    }
+  }
+  return pendingAiUploads.get(safeFilename) || null;
+}
+
+const ALLOWED_UPLOAD_EXTS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.gif',
+  '.webm', '.ogg', '.mp3', '.wav', '.m4a', '.mp4', '.aac',
+  '.csv', '.tsv', '.txt'
+]);
+
+const ALLOWED_UPLOAD_MIMES = new Set([
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif',
+  'audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/aac', 'audio/x-m4a',
+  'video/webm', 'video/mp4', 'application/ogg',
+  'text/csv', 'text/plain', 'text/tab-separated-values', 'application/vnd.ms-excel'
+]);
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 }
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const rawMime = String(file?.mimetype || '').split(';')[0].trim().toLowerCase();
+    const ext = path.extname(String(file?.originalname || '')).toLowerCase();
+    if (rawMime === 'image/svg+xml' || ext === '.svg' || ext === '.html' || ext === '.htm' || ext === '.js') {
+      const err = new Error('Tipo de arquivo não permitido por segurança.');
+      err.code = 'INVALID_FILE_TYPE';
+      return cb(err, false);
+    }
+    const mimeOk = ALLOWED_UPLOAD_MIMES.has(rawMime) || rawMime.startsWith('audio/');
+    const extOk = ext ? ALLOWED_UPLOAD_EXTS.has(ext) : mimeOk;
+    if (mimeOk && extOk) return cb(null, true);
+    const err = new Error(`Formato de arquivo não suportado (${rawMime || ext || 'desconhecido'}). Use imagens, áudios ou CSV/TXT.`);
+    err.code = 'INVALID_FILE_TYPE';
+    return cb(err, false);
+  }
 });
 
+// Lightweight bounded in-memory rate limiter
+function createRateLimiter({ windowMs = 60000, max = 30, keyPrefix = 'rl' } = {}) {
+  const hits = new Map();
+  const cleanup = setInterval(() => {
+    const now = Date.now();
+    for (const [k, entry] of hits.entries()) {
+      if (now >= entry.resetAt) hits.delete(k);
+    }
+  }, Math.max(30000, windowMs));
+  cleanup.unref();
+
+  return (req, res, next) => {
+    const now = Date.now();
+    const ip = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const key = `${keyPrefix}:${ip}`;
+    let entry = hits.get(key);
+    if (!entry || now >= entry.resetAt) {
+      if (hits.size > 10000) hits.clear();
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(key, entry);
+    }
+    entry.count += 1;
+    if (entry.count > max) {
+      const retrySec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.set('Retry-After', String(retrySec));
+      return res.status(429).json({
+        error: 'Muitas tentativas em pouco tempo. Aguarde alguns instantes e tente novamente.',
+        retryAfterSeconds: retrySec
+      });
+    }
+    next();
+  };
+}
+
+const authRateLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 30, keyPrefix: 'auth' });
+const checkoutRateLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 20, keyPrefix: 'checkout' });
+const webhookRateLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 120, keyPrefix: 'webhook' });
+
 app.use(cors());
+
+// Bounded idempotency cache for Stripe webhook event.id
+const processedStripeEvents = new Set();
+const MAX_PROCESSED_STRIPE_EVENTS = 2000;
+
+function markStripeEventProcessed(eventId) {
+  if (!eventId) return;
+  if (processedStripeEvents.size >= MAX_PROCESSED_STRIPE_EVENTS) {
+    const oldest = processedStripeEvents.values().next().value;
+    if (oldest) processedStripeEvents.delete(oldest);
+  }
+  processedStripeEvents.add(eventId);
+}
 
 // Stripe Webhook MUST receive raw Buffer BEFORE express.json() for HMAC signature verification!
 function findWorkspaceForStripe(db, { userId = '', email = '', stripeCustomerId = '', stripeSubscriptionId = '' }) {
@@ -95,16 +378,21 @@ function findWorkspaceForStripe(db, { userId = '', email = '', stripeCustomerId 
   }
   if (email) {
     const cleanEmail = String(email).trim().toLowerCase();
-    const user = (db.users || []).find(u => String(u.email || '').toLowerCase() === cleanEmail);
+    const user = (db.users || []).find(u => String(u.email || '').trim().toLowerCase() === cleanEmail);
     if (user && db.workspaces?.[user.id]) return db.workspaces[user.id];
   }
   return null;
 }
 
-app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), async (req, res) => {
+app.post('/api/webhook/stripe', webhookRateLimiter, express.raw({ type: 'application/json' }), async (req, res) => {
   try {
     const sig = req.headers['stripe-signature'] || '';
     const event = constructWebhookEvent(req.body, sig);
+
+    if (event?.id && processedStripeEvents.has(event.id)) {
+      return res.json({ received: true, duplicate: true, type: event.type });
+    }
+
     const db = loadDB();
     const obj = event?.data?.object || {};
 
@@ -116,6 +404,13 @@ app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), async
         stripeSubscriptionId: typeof obj.subscription === 'string' ? obj.subscription : obj.subscription?.id
       });
       if (ws) {
+        const subObj = typeof obj.subscription === 'object' && obj.subscription ? obj.subscription : null;
+        const periodUnix =
+          subObj?.current_period_end ||
+          subObj?.items?.data?.[0]?.current_period_end ||
+          obj.current_period_end ||
+          obj.lines?.data?.[0]?.period?.end ||
+          null;
         ws.subscription = {
           ...(ws.subscription || {}),
           plan: 'pro_monthly_3990',
@@ -125,12 +420,13 @@ app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), async
           interval: 'month',
           stripeCustomerId: typeof obj.customer === 'string' ? obj.customer : (obj.customer?.id || ws.subscription?.stripeCustomerId || ''),
           stripeSubscriptionId: typeof obj.subscription === 'string' ? obj.subscription : (obj.subscription?.id || ws.subscription?.stripeSubscriptionId || ''),
+          currentPeriodEnd: periodUnix ? new Date(periodUnix * 1000).toISOString() : (ws.subscription?.currentPeriodEnd || null),
           cancelAtPeriodEnd: false,
           updatedAt: new Date().toISOString()
         };
         addActivityLog(ws, 'badge-check', 'Assinatura Ativa via Stripe! 🎉', 'Plano Eternity Arcana IA (R$ 39,90/mês) confirmado.');
-        await dispatchN8nEvent(ws, 'billing.subscription_active', ws.subscription);
         saveDB(db);
+        dispatchN8nEvent(ws, 'billing.subscription_active', ws.subscription);
       }
     } else if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
       const snap = extractSubscriptionSnapshot(obj);
@@ -141,15 +437,22 @@ app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), async
         stripeSubscriptionId: snap?.stripeSubscriptionId
       });
       if (ws && snap) {
-        ws.subscription = snap;
+        const prev = ws.subscription || {};
+        ws.subscription = {
+          ...prev,
+          ...snap,
+          ...(prev.trialStartedAt ? { trialStartedAt: prev.trialStartedAt } : {}),
+          ...(prev.trialEndsAt ? { trialEndsAt: prev.trialEndsAt } : {}),
+          ...(prev.trialDays !== undefined ? { trialDays: prev.trialDays } : {})
+        };
         addActivityLog(
           ws,
           snap.status === 'active' ? 'badge-check' : 'alert-circle',
           `Assinatura Stripe: ${snap.status}`,
           snap.cancelAtPeriodEnd ? 'Cancelamento agendado para o fim do período atual.' : 'Status atualizado automaticamente pela Stripe.'
         );
-        await dispatchN8nEvent(ws, `billing.subscription_${snap.status}`, snap);
         saveDB(db);
+        dispatchN8nEvent(ws, `billing.subscription_${snap.status}`, ws.subscription);
       }
     } else if (event.type === 'invoice.paid') {
       const ws = findWorkspaceForStripe(db, {
@@ -158,11 +461,15 @@ app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), async
         stripeSubscriptionId: typeof obj.subscription === 'string' ? obj.subscription : obj.subscription?.id
       });
       if (ws) {
+        const periodUnix = obj.lines?.data?.[0]?.period?.end || obj.period_end || null;
         ws.subscription = {
           ...(ws.subscription || {}),
           plan: 'pro_monthly_3990',
           status: 'active',
           priceBrl: 39.90,
+          stripeCustomerId: typeof obj.customer === 'string' ? obj.customer : (obj.customer?.id || ws.subscription?.stripeCustomerId || ''),
+          stripeSubscriptionId: typeof obj.subscription === 'string' ? obj.subscription : (obj.subscription?.id || ws.subscription?.stripeSubscriptionId || ''),
+          currentPeriodEnd: periodUnix ? new Date(periodUnix * 1000).toISOString() : (ws.subscription?.currentPeriodEnd || null),
           updatedAt: new Date().toISOString()
         };
         addActivityLog(ws, 'badge-check', 'Mensalidade paga (R$ 39,90)', 'Fatura confirmada automaticamente via Stripe.');
@@ -181,31 +488,59 @@ app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), async
           updatedAt: new Date().toISOString()
         };
         addActivityLog(ws, 'alert-triangle', 'Falha na renovação da Stripe', 'Atualize seu método de pagamento no portal de assinatura.');
-        await dispatchN8nEvent(ws, 'billing.payment_failed', ws.subscription);
         saveDB(db);
+        dispatchN8nEvent(ws, 'billing.payment_failed', ws.subscription);
       }
     }
 
+    if (event?.id) markStripeEventProcessed(event.id);
     res.json({ received: true, type: event.type });
   } catch (err) {
     console.error('[Stripe Webhook Error]:', err.message);
+    if (err?.code === 'STRIPE_WEBHOOK_SECRET_MISSING') {
+      return res.status(500).json({ error: err.message, code: err.code });
+    }
     res.status(400).send(`Webhook Error: ${err.message}`);
   }
 });
 
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({
+  limit: '15mb',
+  verify: (req, res, buf) => {
+    if (req.originalUrl && req.originalUrl.startsWith('/api/webhook/meta/')) {
+      req.rawBody = buf;
+    }
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 app.use(express.static(path.join(__dirname, 'public'), { index: false }));
-app.use('/uploads', express.static(path.join(DATA_DIR, 'uploads')));
 
-// Routes allowed even when the 7-day beta trial has expired (status check & payment only)
+// Product catalog photos stay publicly accessible (sent via WhatsApp & storefront)
+app.use('/uploads/products', express.static(path.join(DATA_DIR, 'uploads', 'products'), { dotfiles: 'ignore' }));
+
+// Routes allowed even when the 7-day beta trial has expired
 const TRIAL_EXPIRED_ALLOWLIST = new Set([
   '/api/auth/me',
+  '/api/auth/logout',
   '/api/billing/status',
   '/api/billing/verify-session',
   '/api/billing/portal',
-  '/api/billing/create-checkout-session'
+  '/api/billing/create-checkout-session',
+  '/api/whatsapp/qr/disconnect'
 ]);
+
+function normalizeReqPath(p = '') {
+  const clean = String(p || '/').replace(/\/+$/, '');
+  return clean || '/';
+}
+
+function isAllowedWhenTrialExpired(req) {
+  const normPath = normalizeReqPath(req.path);
+  if (TRIAL_EXPIRED_ALLOWLIST.has(normPath)) return true;
+  if (req.method === 'GET' && normPath === '/api/keys') return true;
+  if (req.method === 'DELETE' && /^\/api\/keys\/[^/]+$/.test(normPath)) return true;
+  return false;
+}
 
 // Auth middleware (accepts browser JWT OR personal API key ea_live_... via Bearer or X-API-Key)
 // + hard 7-day Beta Trial / Paywall gate
@@ -234,7 +569,7 @@ function authMiddleware(req, res, next) {
       saveDB(db);
     }
 
-    if (!TRIAL_EXPIRED_ALLOWLIST.has(req.path)) {
+    if (!isAllowedWhenTrialExpired(req)) {
       const access = computeAccessStatus(hit.workspace, hit.user);
       if (access.blocked) {
         return res.status(402).json({
@@ -260,8 +595,9 @@ function authMiddleware(req, res, next) {
     }
     req.user = user;
     req.authType = 'jwt';
+    req.jwtToken = token;
 
-    if (!TRIAL_EXPIRED_ALLOWLIST.has(req.path)) {
+    if (!isAllowedWhenTrialExpired(req)) {
       const ws = getOrCreateWorkspace(db, user);
       const access = computeAccessStatus(ws, user);
       if (access.blocked) {
@@ -278,6 +614,73 @@ function authMiddleware(req, res, next) {
     return res.status(401).json({ error: 'Token inválido. Faça login novamente.' });
   }
 }
+
+function uploadsAuthMiddleware(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  const xApiKey = String(req.headers['x-api-key'] || '').trim();
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const queryToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
+  const cookies = parseCookies(req.headers.cookie || '');
+  const cookieToken = cookies[MEDIA_COOKIE_NAME] || '';
+
+  const rawApiKey = xApiKey.startsWith('ea_live_')
+    ? xApiKey
+    : (bearerToken.startsWith('ea_live_') ? bearerToken : '');
+
+  if (rawApiKey) {
+    const db = loadDB();
+    const hit = findUserByApiKey(db, rawApiKey);
+    if (!hit) return res.status(401).json({ error: 'Não autorizado.' });
+    req.user = hit.user;
+    req.authType = 'api_key';
+    return next();
+  }
+
+  const jwtToken = bearerToken || queryToken || cookieToken;
+  if (!jwtToken) {
+    return res.status(401).json({ error: 'Autenticação necessária para acessar este arquivo.' });
+  }
+  try {
+    const decoded = jwt.verify(jwtToken, JWT_SECRET);
+    const db = loadDB();
+    const user = db.users.find(u => u.id === decoded.id);
+    if (!user) return res.status(401).json({ error: 'Conta não encontrada.' });
+    req.user = user;
+    req.authType = 'jwt';
+    return next();
+  } catch (_) {
+    return res.status(401).json({ error: 'Sessão inválida para acessar este arquivo.' });
+  }
+}
+
+function serveProtectedUpload(bucket, baseDir) {
+  return (req, res) => {
+    const rawName = String(req.params.filename || '');
+    const safeName = path.basename(rawName);
+    if (!safeName || safeName !== rawName || safeName.includes('..') || safeName.includes('\0')) {
+      return res.status(400).json({ error: 'Nome de arquivo inválido.' });
+    }
+    const db = loadDB();
+    const ownerId = getUploadOwnerId(db, safeName, bucket);
+    if (!ownerId) {
+      return res.status(404).json({ error: 'Arquivo não encontrado.' });
+    }
+    if (ownerId !== req.user.id) {
+      return res.status(403).json({ error: 'Acesso negado a este arquivo.' });
+    }
+    const resolvedBase = path.resolve(baseDir);
+    const resolvedFile = path.resolve(resolvedBase, safeName);
+    if (!resolvedFile.startsWith(resolvedBase + path.sep) || !fs.existsSync(resolvedFile)) {
+      return res.status(404).json({ error: 'Arquivo não encontrado.' });
+    }
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Cache-Control', 'private, max-age=3600');
+    return res.sendFile(resolvedFile);
+  };
+}
+
+app.get('/uploads/coupons/:filename', uploadsAuthMiddleware, serveProtectedUpload('coupons', COUPON_UPLOADS_DIR));
+app.get('/uploads/suppliers/:filename', uploadsAuthMiddleware, serveProtectedUpload('suppliers', SUPPLIER_UPLOADS_DIR));
 
 function requireJwtSession(req, res, next) {
   if (req.authType !== 'jwt') {
@@ -324,7 +727,7 @@ function tryGetOptionalUser(req) {
   try {
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token) return null;
+    if (!token || token.startsWith('ea_live_')) return null;
     const decoded = jwt.verify(token, JWT_SECRET);
     const db = loadDB();
     return db.users.find(u => u.id === decoded.id) || null;
@@ -358,8 +761,13 @@ app.get('/api/billing/status', authMiddleware, (req, res) => {
   });
 });
 
-app.post('/api/billing/create-checkout-session', async (req, res) => {
+app.post('/api/billing/create-checkout-session', checkoutRateLimiter, async (req, res) => {
   try {
+    const authHeader = req.headers.authorization || '';
+    const xApiKey = String(req.headers['x-api-key'] || '').trim();
+    if (xApiKey.startsWith('ea_live_') || authHeader.startsWith('Bearer ea_live_')) {
+      return res.status(403).json({ error: 'Checkout exige login no navegador (não pode ser iniciado via chave de API).' });
+    }
     const user = tryGetOptionalUser(req);
     const db = loadDB();
     const ws = user ? getOrCreateWorkspace(db, user) : null;
@@ -379,32 +787,58 @@ app.post('/api/billing/create-checkout-session', async (req, res) => {
   }
 });
 
-app.post('/api/billing/verify-session', authMiddleware, async (req, res) => {
+app.post('/api/billing/verify-session', authMiddleware, requireJwtSession, async (req, res) => {
   try {
     const sessionId = String(req.body?.sessionId || '').trim();
     if (!sessionId) return res.status(400).json({ error: 'sessionId obrigatório.' });
 
     const result = await verifyCheckoutSession(sessionId);
+    const reqEmail = String(req.user.email || '').trim().toLowerCase();
+    const resEmail = String(result.email || '').trim().toLowerCase();
+
+    // Strict ownership verification: session metadata userId must match, or verified email if userId absent
+    if (result.userId) {
+      if (result.userId !== req.user.id) {
+        return res.status(403).json({ error: 'Esta sessão de pagamento pertence a outra conta.' });
+      }
+    } else if (!resEmail || !reqEmail || resEmail !== reqEmail) {
+      return res.status(403).json({ error: 'Esta sessão de pagamento não corresponde ao e-mail desta conta.' });
+    }
+
     const db = loadDB();
     const ws = getOrCreateWorkspace(db, req.user);
 
+    const incomingSubId = result.snapshot?.stripeSubscriptionId || '';
+    if (incomingSubId) {
+      const boundElsewhere = Object.values(db.workspaces || {}).find(
+        w => w && w.userId !== req.user.id && w.subscription?.stripeSubscriptionId === incomingSubId
+      );
+      if (boundElsewhere) {
+        return res.status(409).json({ error: 'Esta assinatura Stripe já está vinculada a outra conta.' });
+      }
+    }
+
     if (result.paid) {
+      const prev = ws.subscription || {};
       ws.subscription = {
-        ...(ws.subscription || {}),
-        ...result.snapshot
+        ...prev,
+        ...result.snapshot,
+        ...(prev.trialStartedAt ? { trialStartedAt: prev.trialStartedAt } : {}),
+        ...(prev.trialEndsAt ? { trialEndsAt: prev.trialEndsAt } : {}),
+        ...(prev.trialDays !== undefined ? { trialDays: prev.trialDays } : {})
       };
       addActivityLog(ws, 'badge-check', 'Assinatura R$ 39,90/mês ativada! 🎉', 'Pagamento confirmado pela Stripe.');
       saveDB(db);
     }
 
     const access = computeAccessStatus(ws, req.user);
-    res.json({ success: true, paid: result.paid, subscription: ws.subscription, access, workspace: ws });
+    res.json({ success: true, paid: result.paid, subscription: ws.subscription, access, workspace: sanitizeWorkspaceForClient(ws) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-app.post('/api/billing/portal', authMiddleware, async (req, res) => {
+app.post('/api/billing/portal', authMiddleware, requireJwtSession, async (req, res) => {
   try {
     const db = loadDB();
     const ws = getOrCreateWorkspace(db, req.user);
@@ -420,7 +854,7 @@ app.post('/api/billing/portal', authMiddleware, async (req, res) => {
 /* =========================================================================
    1. AUTENTICAÇÃO SIMPLES (CADASTRO & LOGIN)
    ========================================================================= */
-app.post('/api/auth/register', async (req, res) => {
+app.post('/api/auth/register', authRateLimiter, async (req, res) => {
   try {
     const { name, email, password, businessName } = req.body || {};
     const cleanName = String(name || '').trim();
@@ -438,13 +872,13 @@ app.post('/api/auth/register', async (req, res) => {
     }
 
     const db = loadDB();
-    if (db.users.some(u => u.email === cleanEmail)) {
+    if (db.users.some(u => String(u.email || '').trim().toLowerCase() === cleanEmail)) {
       return res.status(400).json({ error: 'Já existe uma conta com este e-mail. Clique em "Entrar".' });
     }
 
     const passwordHash = await bcrypt.hash(cleanPass, 10);
     const user = {
-      id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: `usr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       name: cleanName,
       email: cleanEmail,
       businessName: String(businessName || '').trim() || `Negócio de ${cleanName.split(' ')[0]}`,
@@ -459,20 +893,21 @@ app.post('/api/auth/register', async (req, res) => {
 
     const access = computeAccessStatus(workspace, user);
     const token = jwt.sign({ id: user.id, email: user.email }, JWT_SECRET, { expiresIn: '30d' });
-    res.json({ token, user: sanitizeUser(user), workspace, access });
+    setMediaAuthCookie(req, res, token);
+    res.json({ token, user: sanitizeUser(user), workspace: sanitizeWorkspaceForClient(workspace), access });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', authRateLimiter, async (req, res) => {
   try {
     const { email, password } = req.body || {};
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPass = String(password || '').trim();
 
     const db = loadDB();
-    const user = db.users.find(u => u.email === cleanEmail);
+    const user = db.users.find(u => String(u.email || '').trim().toLowerCase() === cleanEmail);
     if (!user) {
       return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
     }
@@ -485,13 +920,22 @@ app.post('/api/auth/login', async (req, res) => {
     const workspace = getOrCreateWorkspace(db, user);
     const access = computeAccessStatus(workspace, user);
     const token = jwt.sign({ id: user.id, email: user.email }, JWT_SECRET, { expiresIn: '30d' });
-    res.json({ token, user: sanitizeUser(user), workspace, access });
+    setMediaAuthCookie(req, res, token);
+    res.json({ token, user: sanitizeUser(user), workspace: sanitizeWorkspaceForClient(workspace), access });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
+app.post('/api/auth/logout', (req, res) => {
+  clearMediaAuthCookie(req, res);
+  res.json({ success: true });
+});
+
 app.get('/api/auth/me', authMiddleware, async (req, res) => {
+  if (req.authType === 'jwt' && req.jwtToken) {
+    setMediaAuthCookie(req, res, req.jwtToken);
+  }
   const db = loadDB();
   const workspace = getOrCreateWorkspace(db, req.user);
   const access = computeAccessStatus(workspace, req.user);
@@ -499,7 +943,7 @@ app.get('/api/auth/me', authMiddleware, async (req, res) => {
   const n8n = await checkN8nHealth();
   res.json({
     user: sanitizeUser(req.user),
-    workspace,
+    workspace: sanitizeWorkspaceForClient(workspace),
     access,
     whatsappLive: waLive,
     n8n
@@ -515,10 +959,23 @@ app.get('/api/workspace', authMiddleware, async (req, res) => {
   const access = computeAccessStatus(workspace, req.user);
   const waLive = getSessionState(req.user.id);
   const n8n = await checkN8nHealth();
-  res.json({ workspace, access, whatsappLive: waLive, n8n });
+  res.json({ workspace: sanitizeWorkspaceForClient(workspace), access, whatsappLive: waLive, n8n });
 });
 
-app.post('/api/workspace/business', authMiddleware, (req, res) => {
+// JWT-only endpoint for browser UI to display/copy Meta verify token & recovery webhook secret on demand
+app.get('/api/workspace/webhook-credentials', authMiddleware, requireJwtSession, (req, res) => {
+  const db = loadDB();
+  const ws = getOrCreateWorkspace(db, req.user);
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    metaVerifyToken: ws.whatsapp?.metaVerifyToken || '',
+    recoveryWebhookSecret: ws.automations?.salesRecovery?.webhookSecret || '',
+    hasGroqKey: Boolean(ws.apiKeys?.groqKey && String(ws.apiKeys.groqKey).trim()),
+    hasMetaAccessToken: Boolean(ws.whatsapp?.metaAccessToken && String(ws.whatsapp.metaAccessToken).trim())
+  });
+});
+
+app.post('/api/workspace/business', authMiddleware, requireJwtSession, (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
   const b = req.body || {};
@@ -559,7 +1016,7 @@ app.post('/api/workspace/business', authMiddleware, (req, res) => {
   ws.updatedAt = new Date().toISOString();
   addActivityLog(ws, 'sparkles', 'Dados do negócio salvos', `A IA já aprendeu tudo sobre "${ws.business.name}".`);
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.delete('/api/workspace/learned-faq/:id', authMiddleware, (req, res) => {
@@ -574,23 +1031,35 @@ app.delete('/api/workspace/learned-faq/:id', authMiddleware, (req, res) => {
   res.json({ success: true, learnedFaq: ws.business.learnedFaq });
 });
 
-app.post('/api/workspace/automations', authMiddleware, (req, res) => {
+const AUTOMATION_BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'hasWebhookSecret', 'webhookSecretHint']);
+
+app.post('/api/workspace/automations', authMiddleware, requireJwtSession, (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
   const incoming = req.body || {};
 
   for (const key of ['aiAttendant', 'audioSecretary', 'smartScheduling', 'salesRecovery', 'leadQualifier', 'autoFollowUp']) {
-    if (incoming[key] && typeof incoming[key] === 'object') {
-      ws.automations[key] = {
-        ...ws.automations[key],
-        ...incoming[key]
-      };
+    if (incoming[key] && typeof incoming[key] === 'object' && !Array.isArray(incoming[key])) {
+      const prevObj = (ws.automations[key] && typeof ws.automations[key] === 'object') ? ws.automations[key] : {};
+      const nextObj = { ...prevObj };
+      for (const [field, val] of Object.entries(incoming[key])) {
+        if (AUTOMATION_BLOCKED_KEYS.has(field)) continue;
+        if (key === 'salesRecovery' && field === 'webhookSecret') {
+          // Never overwrite webhookSecret with blank, masked, or short values
+          if (!isMaskedOrBlankSecret(val) && String(val).trim().length >= 16) {
+            nextObj.webhookSecret = String(val).trim();
+          }
+          continue;
+        }
+        nextObj[field] = val;
+      }
+      ws.automations[key] = nextObj;
     }
   }
   ws.updatedAt = new Date().toISOString();
   addActivityLog(ws, 'zap', 'Automações atualizadas', 'Os botões de robôs automáticos foram salvos com sucesso.');
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.post('/api/workspace/bot-pause', authMiddleware, async (req, res) => {
@@ -607,9 +1076,9 @@ app.post('/api/workspace/bot-pause', authMiddleware, async (req, res) => {
       ? 'As mensagens continuam chegando no WhatsApp Web, mas o robô não responde sozinho até você retomar.'
       : 'Seu robô voltou a responder clientes e rodar automações normalmente!'
   );
-  await dispatchN8nEvent(ws, paused ? 'bot.paused' : 'bot.resumed', { botPaused: paused });
   saveDB(db);
-  res.json({ success: true, botPaused: ws.botPaused, workspace: ws });
+  dispatchN8nEvent(ws, paused ? 'bot.paused' : 'bot.resumed', { botPaused: paused });
+  res.json({ success: true, botPaused: ws.botPaused, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 /* =========================================================================
@@ -635,10 +1104,9 @@ app.post('/api/workspace/ignored-phones', authMiddleware, (req, res) => {
   }
 
   const incomingCandidates = buildBrazilPhoneCandidates(normalized);
-  const incomingTail = normalized.slice(-8);
   const already = ws.ignoredPhones.find(item => {
     const cands = buildBrazilPhoneCandidates(item.phone);
-    return cands.some(c => incomingCandidates.includes(c)) || (incomingTail.length === 8 && cands[0]?.slice(-8) === incomingTail);
+    return cands.some(c => incomingCandidates.includes(c)) || phonesMatchBR(item.phone, normalized);
   });
 
   if (already) {
@@ -646,11 +1114,11 @@ app.post('/api/workspace/ignored-phones', authMiddleware, (req, res) => {
       already.name = name;
       saveDB(db);
     }
-    return res.json({ success: true, alreadyExists: true, item: already, ignoredPhones: ws.ignoredPhones, workspace: ws });
+    return res.json({ success: true, alreadyExists: true, item: already, ignoredPhones: ws.ignoredPhones, workspace: sanitizeWorkspaceForClient(ws) });
   }
 
   const item = {
-    id: `ign_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: `ign_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
     phone: normalized,
     displayPhone: rawPhone || `+${normalized}`,
     name: name || '',
@@ -666,7 +1134,7 @@ app.post('/api/workspace/ignored-phones', authMiddleware, (req, res) => {
     `Número +${item.phone} adicionado à lista de ignorados — o robô nunca vai responder.`
   );
   saveDB(db);
-  res.json({ success: true, item, ignoredPhones: ws.ignoredPhones, workspace: ws });
+  res.json({ success: true, item, ignoredPhones: ws.ignoredPhones, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.delete('/api/workspace/ignored-phones/:id', authMiddleware, (req, res) => {
@@ -681,7 +1149,7 @@ app.delete('/api/workspace/ignored-phones/:id', authMiddleware, (req, res) => {
     addActivityLog(ws, 'phone', `Telefone liberado para o Bot: ${existing.name || existing.displayPhone}`, `Número +${existing.phone} removido da lista de ignorados.`);
   }
   saveDB(db);
-  res.json({ success: true, ignoredPhones: ws.ignoredPhones, workspace: ws });
+  res.json({ success: true, ignoredPhones: ws.ignoredPhones, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 /* =========================================================================
@@ -701,7 +1169,7 @@ app.get('/api/whatsapp/status', authMiddleware, (req, res) => {
   });
 });
 
-app.post('/api/whatsapp/qr/start', authMiddleware, async (req, res) => {
+app.post('/api/whatsapp/qr/start', authMiddleware, requireJwtSession, async (req, res) => {
   try {
     const forceReset = Boolean(req.body?.forceReset);
     const state = await startQrSession(req.user.id, forceReset);
@@ -711,32 +1179,38 @@ app.post('/api/whatsapp/qr/start', authMiddleware, async (req, res) => {
   }
 });
 
-app.post('/api/whatsapp/qr/disconnect', authMiddleware, async (req, res) => {
+app.post('/api/whatsapp/qr/disconnect', authMiddleware, requireJwtSession, async (req, res) => {
   try {
     const state = await disconnectQrSession(req.user.id);
     const db = loadDB();
     const workspace = getOrCreateWorkspace(db, req.user);
-    res.json({ success: true, live: state, workspace });
+    res.json({ success: true, live: state, workspace: sanitizeWorkspaceForClient(workspace) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/whatsapp/meta', authMiddleware, (req, res) => {
+app.post('/api/whatsapp/meta', authMiddleware, requireJwtSession, (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
-  const { metaPhoneNumberId, metaAccessToken, metaVerifyToken } = req.body || {};
+  const { metaPhoneNumberId, metaAccessToken, metaVerifyToken, clearMetaAccessToken } = req.body || {};
 
   ws.whatsapp.mode = 'meta_cloud';
-  ws.whatsapp.metaPhoneNumberId = String(metaPhoneNumberId || '').trim();
-  ws.whatsapp.metaAccessToken = String(metaAccessToken || '').trim();
-  if (metaVerifyToken && String(metaVerifyToken).trim()) {
+  if (metaPhoneNumberId !== undefined) {
+    ws.whatsapp.metaPhoneNumberId = String(metaPhoneNumberId || '').trim();
+  }
+  if (clearMetaAccessToken === true) {
+    ws.whatsapp.metaAccessToken = '';
+  } else if (!isMaskedOrBlankSecret(metaAccessToken)) {
+    ws.whatsapp.metaAccessToken = String(metaAccessToken).trim();
+  }
+  if (!isMaskedOrBlankSecret(metaVerifyToken)) {
     ws.whatsapp.metaVerifyToken = String(metaVerifyToken).trim();
   }
   ws.whatsapp.status = (ws.whatsapp.metaPhoneNumberId && ws.whatsapp.metaAccessToken) ? 'connected' : 'disconnected';
   addActivityLog(ws, 'shield-check', 'API Oficial da Meta configurada', 'Plano gratuito de até 1.000 conversas/mês pronto para uso.');
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.post('/api/whatsapp/send-test', authMiddleware, async (req, res) => {
@@ -748,7 +1222,7 @@ app.post('/api/whatsapp/send-test', authMiddleware, async (req, res) => {
     const result = await sendWhatsAppMessage(req.user.id, phone, message);
     const db = loadDB();
     const workspace = getOrCreateWorkspace(db, req.user);
-    res.json({ success: true, result, workspace });
+    res.json({ success: Boolean(result?.sent), waSent: Boolean(result?.sent), result, workspace: sanitizeWorkspaceForClient(workspace) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -761,15 +1235,32 @@ app.get('/api/whatsapp/inbox', authMiddleware, (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
   const live = getSessionState(req.user.id);
-  const conversations = [...(ws.conversations || [])].sort(
+  const filter = String(req.query.filter || 'all').trim().toLowerCase();
+
+  const allConversations = [...(ws.conversations || [])].sort(
     (a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0)
   );
+  const unreadCount = allConversations.filter(c => Number(c.unreadCount || 0) > 0).length;
+  const pendingCount = allConversations.filter(isPendingConversation).length;
+
+  let filtered = allConversations;
+  if (filter === 'unread') {
+    filtered = allConversations.filter(c => Number(c.unreadCount || 0) > 0);
+  } else if (filter === 'pending') {
+    filtered = allConversations.filter(isPendingConversation);
+  }
+
+  const hasLimit = req.query.limit !== undefined && String(req.query.limit).trim() !== '';
+  const limitNum = hasLimit ? Math.max(1, Math.min(500, parseInt(req.query.limit, 10) || 100)) : null;
+  const offsetNum = Math.max(0, parseInt(req.query.offset || '0', 10) || 0);
+  const conversations = hasLimit ? filtered.slice(offsetNum, offsetNum + limitNum) : filtered;
+
   const contactsMap = new Map();
   for (const c of (ws.waContacts || [])) {
     const key = c.phone || c.jid;
     if (key) contactsMap.set(key, c);
   }
-  for (const conv of conversations) {
+  for (const conv of allConversations) {
     const key = conv.customerPhone || conv.jid;
     if (key && !contactsMap.has(key)) {
       contactsMap.set(key, {
@@ -787,6 +1278,11 @@ app.get('/api/whatsapp/inbox', authMiddleware, (req, res) => {
   res.json({
     live,
     contacts,
+    total: filtered.length,
+    unreadCount,
+    pendingCount,
+    limit: limitNum,
+    offset: offsetNum,
     conversations
   });
 });
@@ -825,10 +1321,42 @@ app.post('/api/whatsapp/chats/start', authMiddleware, async (req, res) => {
     const freshDb = loadDB();
     const freshWs = getOrCreateWorkspace(freshDb, req.user);
     const freshConv = (freshWs.conversations || []).find(c => c.id === conv.id) || conv;
-    res.json({ success: true, verified: Boolean(resolved.verified), sendRes, conversation: freshConv, workspace: freshWs });
+    res.json({ success: true, verified: Boolean(resolved.verified), waSent: cleanInitMsg ? Boolean(sendRes?.sent) : undefined, sendRes, conversation: freshConv, workspace: sanitizeWorkspaceForClient(freshWs) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+app.post('/api/whatsapp/chats/mark-all-read', authMiddleware, (req, res) => {
+  const db = loadDB();
+  const ws = getOrCreateWorkspace(db, req.user);
+  let updated = 0;
+  let keptPending = 0;
+
+  for (const conv of (ws.conversations || [])) {
+    if (isPendingConversation(conv)) {
+      if (Number(conv.unreadCount || 0) > 0) keptPending++;
+      continue;
+    }
+    if (Number(conv.unreadCount || 0) > 0) {
+      conv.unreadCount = 0;
+      updated++;
+      markChatReadOnWhatsApp(req.user.id, conv).catch(() => {});
+    }
+  }
+
+  if (updated > 0) {
+    ws.updatedAt = new Date().toISOString();
+    addActivityLog(
+      ws,
+      'check-check',
+      `${updated} conversa(s) marcada(s) como lida(s)`,
+      keptPending > 0 ? `${keptPending} conversa(s) pendente(s) do dono mantida(s) em aberto.` : 'Caixa de entrada atualizada.'
+    );
+    saveDB(db);
+  }
+
+  res.json({ success: true, updated, keptPending, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.post('/api/whatsapp/chats/:id/send', authMiddleware, async (req, res) => {
@@ -861,7 +1389,7 @@ app.post('/api/whatsapp/chats/:id/send', authMiddleware, async (req, res) => {
       updatedConv.customerPhone = sendRes.phone || updatedConv.customerPhone;
       saveDB(updatedDb);
     }
-    res.json({ success: true, sendRes, conversation: updatedConv, workspace: updatedWs });
+    res.json({ success: true, waSent: true, sendRes, conversation: updatedConv, workspace: sanitizeWorkspaceForClient(updatedWs) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -872,11 +1400,16 @@ app.post('/api/whatsapp/chats/:id/read', authMiddleware, (req, res) => {
   const ws = getOrCreateWorkspace(db, req.user);
   const conv = (ws.conversations || []).find(c => c.id === req.params.id);
   if (conv) {
+    if (isPendingConversation(conv)) {
+      conv.unreadCount = Math.max(1, Number(conv.unreadCount || 0));
+      saveDB(db);
+      return res.json({ success: true, keptUnread: true, unreadCount: conv.unreadCount });
+    }
     conv.unreadCount = 0;
     saveDB(db);
     markChatReadOnWhatsApp(req.user.id, conv).catch(() => {});
   }
-  res.json({ success: true });
+  res.json({ success: true, keptUnread: false });
 });
 
 app.patch('/api/whatsapp/chats/:id/ai-toggle', authMiddleware, (req, res) => {
@@ -887,7 +1420,7 @@ app.patch('/api/whatsapp/chats/:id/ai-toggle', authMiddleware, (req, res) => {
 
   conv.aiPaused = !conv.aiPaused;
   saveDB(db);
-  res.json({ success: true, aiPaused: conv.aiPaused, conversation: conv, workspace: ws });
+  res.json({ success: true, aiPaused: conv.aiPaused, conversation: conv, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.patch('/api/whatsapp/chats/:id/lead-status', authMiddleware, (req, res) => {
@@ -954,7 +1487,7 @@ app.patch('/api/whatsapp/chats/:id/lead-status', authMiddleware, (req, res) => {
     `Classificado como ${labels[conv.leadStatus] || conv.leadStatus}${conv.crm.hasBot ? ' (possui bot)' : ''}`
   );
   saveDB(db);
-  res.json({ success: true, conversation: conv, workspace: ws });
+  res.json({ success: true, conversation: conv, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 /* =========================================================================
@@ -962,9 +1495,8 @@ app.patch('/api/whatsapp/chats/:id/lead-status', authMiddleware, (req, res) => {
    ========================================================================= */
 function findClientByPhoneOrName(ws, { phone = '', name = '' } = {}) {
   const clients = Array.isArray(ws?.clients) ? ws.clients : [];
-  const tail = phoneTail8(phone);
-  if (tail.length >= 8) {
-    const byPhone = clients.find(cl => (cl.phones || []).some(p => phoneTail8(p) === tail));
+  if (String(phone || '').replace(/\D/g, '').length >= 8) {
+    const byPhone = clients.find(cl => (cl.phones || []).some(p => phonesMatchBR(p, phone)));
     if (byPhone) return byPhone;
   }
   const normN = normalizeSimple(name);
@@ -1101,14 +1633,13 @@ function handleUpdateLeadByPhone(req, res, phoneOverride = '') {
   const b = req.body || {};
 
   const rawPhone = String(phoneOverride || b.phone || b.telefone || b.whatsapp || '').trim();
-  const tail = phoneTail8(rawPhone);
-  if (tail.length < 8) {
+  if (rawPhone.replace(/\D/g, '').length < 8) {
     return res.status(400).json({ error: 'Informe um telefone válido com DDD (mínimo 8 dígitos).' });
   }
 
   const normalizedPhone = normalizePhone(rawPhone);
   let conv = (ws.conversations || []).find(c =>
-    phoneTail8(c.customerPhone) === tail || phoneTail8(c.jid) === tail
+    phonesMatchBR(c.customerPhone, rawPhone) || phonesMatchBR(c.jid, rawPhone)
   );
 
   const matchedClient = findClientByPhoneOrName(ws, { phone: rawPhone, name: b.name || b.nome || '' });
@@ -1120,7 +1651,7 @@ function handleUpdateLeadByPhone(req, res, phoneOverride = '') {
     }
     const leadName = String(b.name || b.nome || matchedClient?.names?.[0] || `+${normalizedPhone}`).trim();
     conv = {
-      id: `conv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: `conv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       jid: `${normalizedPhone}@s.whatsapp.net`,
       customerName: leadName,
       customerPhone: normalizedPhone,
@@ -1228,6 +1759,9 @@ app.post('/api/leads/:id/stock-check/resolve', authMiddleware, async (req, res) 
       qty,
       paymentMethod
     });
+    if (result && result.workspace) {
+      result.workspace = sanitizeWorkspaceForClient(result.workspace);
+    }
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -1241,7 +1775,7 @@ app.patch('/api/leads/:phone', authMiddleware, (req, res) => handleUpdateLeadByP
 app.get('/api/conversations', authMiddleware, (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
-  const phoneFilter = phoneTail8(req.query.phone || '');
+  const rawPhoneFilter = String(req.query.phone || '').trim();
   const unreadOnly = parseBoolFlag(req.query.unreadOnly) === true;
   const respondedFilter = parseBoolFlag(req.query.responded);
   const hasBotFilter = parseBoolFlag(req.query.hasBot);
@@ -1257,8 +1791,8 @@ app.get('/api/conversations', authMiddleware, (req, res) => {
     })
     .sort((a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0));
 
-  if (phoneFilter.length >= 8) {
-    list = list.filter(c => phoneTail8(c.customerPhone) === phoneFilter || phoneTail8(c.jid) === phoneFilter);
+  if (rawPhoneFilter.replace(/\D/g, '').length >= 8) {
+    list = list.filter(c => phonesMatchBR(c.customerPhone, rawPhoneFilter) || phonesMatchBR(c.jid, rawPhoneFilter));
   }
   if (unreadOnly) list = list.filter(c => c.unreadCount > 0);
   if (respondedFilter !== null) list = list.filter(c => c.conversationStats.customerResponded === respondedFilter);
@@ -1275,10 +1809,10 @@ app.get('/api/conversations', authMiddleware, (req, res) => {
 app.get('/api/conversations/by-phone/:phone', authMiddleware, (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
-  const tail = phoneTail8(req.params.phone || '');
-  if (tail.length < 8) return res.status(400).json({ error: 'Informe um telefone válido com DDD.' });
+  const rawPhone = String(req.params.phone || '').trim();
+  if (rawPhone.replace(/\D/g, '').length < 8) return res.status(400).json({ error: 'Informe um telefone válido com DDD.' });
 
-  const conv = (ws.conversations || []).find(c => phoneTail8(c.customerPhone) === tail || phoneTail8(c.jid) === tail);
+  const conv = (ws.conversations || []).find(c => phonesMatchBR(c.customerPhone, rawPhone) || phonesMatchBR(c.jid, rawPhone));
   if (!conv) return res.status(404).json({ error: 'Conversa não encontrada para este telefone.' });
 
   const cl = findClientByPhoneOrName(ws, { phone: conv.customerPhone, name: conv.customerName });
@@ -1298,19 +1832,32 @@ app.delete('/api/whatsapp/chats/:id', authMiddleware, (req, res) => {
   addActivityLog(ws, 'trash-2', `Conversa apagada: ${existing.customerName || existing.customerPhone}`, 'Conversa removida do painel (seu contato continua salvo na aba Contatos).');
   ws.updatedAt = new Date().toISOString();
   saveDB(db);
-  res.json({ success: true, deletedId: req.params.id, workspace: ws });
+  res.json({ success: true, deletedId: req.params.id, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
-app.delete('/api/whatsapp/chats', authMiddleware, (req, res) => {
+app.delete('/api/whatsapp/chats', authMiddleware, requireJwtSession, (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
   const scope = String(req.query?.scope || req.body?.scope || 'unread');
+  const includePending =
+    req.query?.includePending === 'true' ||
+    req.body?.includePending === true ||
+    req.body?.includePending === 'true';
   const before = (ws.conversations || []).length;
+  let keptPending = 0;
 
   if (scope === 'all') {
     ws.conversations = [];
   } else {
-    ws.conversations = (ws.conversations || []).filter(c => Number(c.unreadCount || 0) <= 0);
+    ws.conversations = (ws.conversations || []).filter(c => {
+      const isUnread = Number(c.unreadCount || 0) > 0;
+      if (!isUnread) return true;
+      if (!includePending && isPendingConversation(c)) {
+        keptPending++;
+        return true;
+      }
+      return false;
+    });
   }
 
   const removedCount = before - ws.conversations.length;
@@ -1319,34 +1866,56 @@ app.delete('/api/whatsapp/chats', authMiddleware, (req, res) => {
       ws,
       'trash-2',
       scope === 'all' ? `${removedCount} conversa(s) apagada(s)` : `${removedCount} conversa(s) em aberto apagada(s)`,
-      'Lista de conversas limpa no painel e no Supabase.'
+      keptPending > 0
+        ? `Lista limpa (${keptPending} pendência(s) do dono preservada(s)).`
+        : 'Lista de conversas limpa no painel e no Supabase.'
     );
     ws.updatedAt = new Date().toISOString();
     saveDB(db);
   }
-  res.json({ success: true, removedCount, workspace: ws });
+  res.json({ success: true, removedCount, keptPending, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 // Meta Official Cloud API Webhook (GET verification + POST incoming messages)
-app.get('/api/webhook/meta/:workspaceId', (req, res) => {
+app.get('/api/webhook/meta/:workspaceId', webhookRateLimiter, (req, res) => {
   const mode = req.query['hub.mode'];
-  const token = req.query['hub.verify_token'];
+  const token = String(req.query['hub.verify_token'] || '');
   const challenge = req.query['hub.challenge'];
   const db = loadDB();
   const ws = Object.values(db.workspaces || {}).find(w => w.id === req.params.workspaceId);
+  const expected = String(ws?.whatsapp?.metaVerifyToken || '');
 
-  if (mode === 'subscribe' && ws && token === ws.whatsapp?.metaVerifyToken) {
+  if (mode === 'subscribe' && ws && expected && safeStringEqual(token, expected)) {
     return res.status(200).send(challenge);
   }
   return res.sendStatus(403);
 });
 
-app.post('/api/webhook/meta/:workspaceId', async (req, res) => {
+app.post('/api/webhook/meta/:workspaceId', webhookRateLimiter, async (req, res) => {
+  const metaAppSecret = String(process.env.META_APP_SECRET || '').trim();
+  if (metaAppSecret) {
+    const sigHeader = String(req.headers['x-hub-signature-256'] || '').trim();
+    const rawBuf = req.rawBody;
+    if (!sigHeader.startsWith('sha256=') || !Buffer.isBuffer(rawBuf)) {
+      return res.sendStatus(403);
+    }
+    const expectedSig = 'sha256=' + crypto.createHmac('sha256', metaAppSecret).update(rawBuf).digest('hex');
+    if (!safeStringEqual(sigHeader, expectedSig)) {
+      return res.sendStatus(403);
+    }
+  }
+
   res.sendStatus(200);
   try {
     const db = loadDB();
     const ws = Object.values(db.workspaces || {}).find(w => w.id === req.params.workspaceId);
     if (!ws) return;
+
+    const ownerUser = (db.users || []).find(u => u.id === ws.userId) || null;
+    const access = computeAccessStatus(ws, ownerUser);
+    if (access.blocked) {
+      return;
+    }
 
     const entry = req.body?.entry?.[0]?.changes?.[0]?.value;
     const msg = entry?.messages?.[0];
@@ -1385,7 +1954,7 @@ app.post('/api/simulator/reset', authMiddleware, (req, res) => {
       return !ph.endsWith(simTail);
     });
     saveDB(db);
-    res.json({ success: true, workspace: ws });
+    res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1407,7 +1976,7 @@ app.post('/api/simulator/message', authMiddleware, async (req, res) => {
     });
     const db = loadDB();
     const workspace = getOrCreateWorkspace(db, req.user);
-    res.json({ success: true, aiResult, workspace });
+    res.json({ success: true, aiResult, workspace: sanitizeWorkspaceForClient(workspace) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1443,7 +2012,7 @@ app.post('/api/simulator/audio', authMiddleware, upload.single('audio'), async (
 
     const updatedDb = loadDB();
     const workspace = getOrCreateWorkspace(updatedDb, req.user);
-    res.json({ success: true, transcript, aiResult, workspace });
+    res.json({ success: true, transcript, aiResult, workspace: sanitizeWorkspaceForClient(workspace) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1454,18 +2023,27 @@ app.post('/api/simulator/audio', authMiddleware, upload.single('audio'), async (
    ========================================================================= */
 app.post('/api/clara/help', authMiddleware, async (req, res) => {
   try {
-    const { question, currentTab } = req.body || {};
+    const { question, currentTab, history = [], activeChatId = '' } = req.body || {};
     if (!question || !String(question).trim()) {
-      return res.status(400).json({ error: 'Escreva sua dúvida para a Clara.' });
+      return res.status(400).json({ error: 'Escreva sua dúvida ou comando para a Clara.' });
     }
     const db = loadDB();
-    const ws = getOrCreateWorkspace(db, req.user);
-    const answer = await askClaraGuide({
+    getOrCreateWorkspace(db, req.user);
+    const result = await runClaraCoordinator({
+      userId: req.user.id,
       question: String(question).trim(),
       currentTab: currentTab || 'home',
-      workspace: ws
+      history: Array.isArray(history) ? history : [],
+      activeChatId: String(activeChatId || '').trim()
     });
-    res.json({ success: true, answer });
+    res.json({
+      success: true,
+      answer: result.answer,
+      dialogTrace: result.dialogTrace || [],
+      executedActions: result.executedActions || [],
+      pendingClarification: Boolean(result.pendingClarification),
+      workspace: sanitizeWorkspaceForClient(result.workspace)
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1474,9 +2052,19 @@ app.post('/api/clara/help', authMiddleware, async (req, res) => {
 /* =========================================================================
    6. AGENDA & LEMBRETES AUTOMÁTICOS
    ========================================================================= */
+app.get('/api/appointments', authMiddleware, (req, res) => {
+  const db = loadDB();
+  const ws = getOrCreateWorkspace(db, req.user);
+  const appointments = [...(ws.appointments || [])].sort(
+    (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+  );
+  res.json({ appointments });
+});
+
 app.post('/api/appointments', authMiddleware, async (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
+  if (!Array.isArray(ws.appointments)) ws.appointments = [];
   const { customerName, customerPhone, service, date, time } = req.body || {};
 
   if (!customerName || !date || !time) {
@@ -1484,7 +2072,7 @@ app.post('/api/appointments', authMiddleware, async (req, res) => {
   }
 
   const appt = {
-    id: `appt_${Date.now()}`,
+    id: `appt_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
     customerName: String(customerName).trim(),
     customerPhone: String(customerPhone || '').trim(),
     service: String(service || 'Atendimento').trim(),
@@ -1497,9 +2085,48 @@ app.post('/api/appointments', authMiddleware, async (req, res) => {
   ws.appointments.unshift(appt);
   ws.stats.appointmentsBooked = Number(ws.stats.appointmentsBooked || 0) + 1;
   addActivityLog(ws, 'calendar-check', `Agendamento criado: ${appt.customerName}`, `${appt.service} • ${appt.date} às ${appt.time}`);
-  await dispatchN8nEvent(ws, 'appointment.created', appt);
   saveDB(db);
-  res.json({ success: true, appointment: appt, workspace: ws });
+  dispatchN8nEvent(ws, 'appointment.created', appt);
+  res.json({ success: true, appointment: appt, workspace: sanitizeWorkspaceForClient(ws) });
+});
+
+app.patch('/api/appointments/:id', authMiddleware, (req, res) => {
+  const db = loadDB();
+  const ws = getOrCreateWorkspace(db, req.user);
+  const appt = (ws.appointments || []).find(a => a.id === req.params.id);
+  if (!appt) return res.status(404).json({ error: 'Agendamento não encontrado.' });
+
+  const b = req.body || {};
+  if (b.customerName !== undefined) {
+    const clean = String(b.customerName || '').trim();
+    if (!clean) return res.status(400).json({ error: 'Nome do cliente não pode ficar vazio.' });
+    appt.customerName = clean;
+  }
+  if (b.customerPhone !== undefined) appt.customerPhone = String(b.customerPhone || '').trim();
+  if (b.service !== undefined) appt.service = String(b.service || 'Atendimento').trim() || 'Atendimento';
+  if (b.date !== undefined) {
+    const cleanDate = String(b.date || '').trim();
+    if (!cleanDate) return res.status(400).json({ error: 'Data não pode ficar vazia.' });
+    appt.date = cleanDate;
+  }
+  if (b.time !== undefined) {
+    const cleanTime = String(b.time || '').trim();
+    if (!cleanTime) return res.status(400).json({ error: 'Horário não pode ficar vazio.' });
+    appt.time = cleanTime;
+  }
+  if (b.status !== undefined) {
+    const validStatuses = ['confirmado', 'lembrado', 'concluido', 'cancelado', 'pendente'];
+    const st = String(b.status || '').trim();
+    if (!validStatuses.includes(st)) {
+      return res.status(400).json({ error: `Status inválido. Use: ${validStatuses.join(', ')}.` });
+    }
+    appt.status = st;
+  }
+  if (typeof b.reminderSent === 'boolean') appt.reminderSent = b.reminderSent;
+  appt.updatedAt = new Date().toISOString();
+
+  saveDB(db);
+  res.json({ success: true, appointment: appt, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.post('/api/appointments/:id/remind', authMiddleware, async (req, res) => {
@@ -1512,14 +2139,33 @@ app.post('/api/appointments/:id/remind', authMiddleware, async (req, res) => {
     const msg = `Oi ${appt.customerName}! Passando para lembrar do seu agendamento de *${appt.service}* na *${ws.business.name}* no dia *${appt.date}* às *${appt.time}*. Te esperamos lá! 😊`;
     const sendRes = appt.customerPhone
       ? await sendWhatsAppMessage(req.user.id, appt.customerPhone, msg)
-      : { sent: false, simulated: true, reason: 'Agendamento sem número de WhatsApp cadastrado.' };
+      : { sent: false, simulated: false, reason: 'Agendamento sem número de WhatsApp cadastrado.' };
+    const waSent = Boolean(sendRes?.sent);
 
-    appt.reminderSent = true;
-    appt.status = 'lembrado';
-    addActivityLog(ws, 'bell-ring', `Lembrete enviado para ${appt.customerName}`, sendRes.sent ? 'Entregue direto no WhatsApp!' : 'Registrado no painel (conecte o WhatsApp para envio real).');
-    await dispatchN8nEvent(ws, 'appointment.reminded', appt);
-    saveDB(db);
-    res.json({ success: true, sendRes, workspace: ws });
+    const freshDb = loadDB();
+    const freshWs = getOrCreateWorkspace(freshDb, req.user);
+    const freshAppt = (freshWs.appointments || []).find(a => a.id === req.params.id) || appt;
+    if (waSent) {
+      freshAppt.reminderSent = true;
+      freshAppt.status = 'lembrado';
+      freshAppt.remindedAt = new Date().toISOString();
+    }
+    addActivityLog(
+      freshWs,
+      'bell-ring',
+      waSent ? `Lembrete enviado para ${freshAppt.customerName}` : `Lembrete NÃO enviado para ${freshAppt.customerName}`,
+      waSent ? 'Entregue direto no WhatsApp!' : (sendRes?.reason || 'Conecte o WhatsApp para envio real.')
+    );
+    saveDB(freshDb);
+    if (waSent) dispatchN8nEvent(freshWs, 'appointment.reminded', freshAppt);
+    res.json({
+      success: waSent,
+      waSent,
+      error: waSent ? undefined : (sendRes?.reason || 'WhatsApp desconectado. Lembrete não foi enviado.'),
+      appointment: freshAppt,
+      sendRes,
+      workspace: sanitizeWorkspaceForClient(freshWs)
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1530,15 +2176,25 @@ app.delete('/api/appointments/:id', authMiddleware, (req, res) => {
   const ws = getOrCreateWorkspace(db, req.user);
   ws.appointments = (ws.appointments || []).filter(a => a.id !== req.params.id);
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 /* =========================================================================
    7. RECUPERADOR DE PIX / CARRINHO ABANDONADO + WEBHOOK PÚBLICO
    ========================================================================= */
+app.get('/api/recoveries', authMiddleware, (req, res) => {
+  const db = loadDB();
+  const ws = getOrCreateWorkspace(db, req.user);
+  const recoveries = [...(ws.recoveries || [])].sort(
+    (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+  );
+  res.json({ recoveries });
+});
+
 app.post('/api/recoveries', authMiddleware, async (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
+  if (!Array.isArray(ws.recoveries)) ws.recoveries = [];
   const { customerName, customerPhone, product, value, checkoutUrl, sendNow } = req.body || {};
 
   if (!customerName || !customerPhone) {
@@ -1546,37 +2202,54 @@ app.post('/api/recoveries', authMiddleware, async (req, res) => {
   }
 
   const delayMin = Number(ws.automations?.salesRecovery?.delayMinutes || 10);
+  const nowIso = new Date().toISOString();
   const rec = {
-    id: `rec_${Date.now()}`,
+    id: `rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
     customerName: String(customerName).trim(),
     customerPhone: String(customerPhone).trim(),
     product: String(product || 'Pedido / Serviço').trim(),
     value: String(value || '').trim(),
-    checkoutUrl: String(checkoutUrl || '').trim(),
+    checkoutUrl: sanitizeMediaUrl(checkoutUrl || ''),
     platform: 'Manual / Painel',
-    status: sendNow ? 'enviado' : 'agendado',
+    status: 'agendado',
     scheduledFor: new Date(Date.now() + (sendNow ? 0 : delayMin * 60000)).toISOString(),
-    sentAt: sendNow ? new Date().toISOString() : null,
-    createdAt: new Date().toISOString()
+    sentAt: null,
+    createdAt: nowIso
   };
 
   let sendRes = null;
+  let waSent = false;
   if (sendNow) {
     const msg = (ws.automations?.salesRecovery?.messageTemplate || 'Oi {{nome}}, seu pedido de {{produto}} está te esperando! {{link}}')
       .replace(/\{\{nome\}\}/gi, rec.customerName)
       .replace(/\{\{produto\}\}/gi, rec.product)
       .replace(/\{\{link\}\}/gi, rec.checkoutUrl);
     sendRes = await sendWhatsAppMessage(req.user.id, rec.customerPhone, msg.trim()).catch(e => ({ sent: false, reason: e.message }));
-    ws.stats.recoveriesSent = Number(ws.stats.recoveriesSent || 0) + 1;
-    addActivityLog(ws, 'banknote', `Recuperação de Pix enviada: ${rec.customerName}`, `${rec.product} ${rec.value ? `(${rec.value})` : ''}`);
-    await dispatchN8nEvent(ws, 'sale.recovery_sent', rec);
-  } else {
-    addActivityLog(ws, 'clock', `Recuperação agendada (${delayMin} min): ${rec.customerName}`, `Produto: ${rec.product}`);
+    waSent = Boolean(sendRes?.sent);
+    const freshDb = loadDB();
+    const freshWs = getOrCreateWorkspace(freshDb, req.user);
+    if (!Array.isArray(freshWs.recoveries)) freshWs.recoveries = [];
+    if (waSent) {
+      rec.status = 'enviado';
+      rec.sentAt = new Date().toISOString();
+      freshWs.stats.recoveriesSent = Number(freshWs.stats.recoveriesSent || 0) + 1;
+      addActivityLog(freshWs, 'banknote', `Recuperação de Pix enviada: ${rec.customerName}`, `${rec.product} ${rec.value ? `(${rec.value})` : ''}`);
+    } else {
+      rec.status = 'falha_envio';
+      rec.sentAt = null;
+      rec.lastError = sendRes?.reason || 'WhatsApp desconectado.';
+      addActivityLog(freshWs, 'alert-circle', `Recuperação de Pix NÃO entregue: ${rec.customerName}`, rec.lastError);
+    }
+    freshWs.recoveries.unshift(rec);
+    saveDB(freshDb);
+    if (waSent) dispatchN8nEvent(freshWs, 'sale.recovery_sent', rec);
+    return res.json({ success: waSent, waSent, recovery: rec, sendRes, workspace: sanitizeWorkspaceForClient(freshWs) });
   }
 
+  addActivityLog(ws, 'clock', `Recuperação agendada (${delayMin} min): ${rec.customerName}`, `Produto: ${rec.product}`);
   ws.recoveries.unshift(rec);
   saveDB(db);
-  res.json({ success: true, recovery: rec, sendRes, workspace: ws });
+  res.json({ success: true, waSent: false, recovery: rec, sendRes, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.post('/api/recoveries/:id/mark-recovered', authMiddleware, (req, res) => {
@@ -1587,22 +2260,44 @@ app.post('/api/recoveries/:id/mark-recovered', authMiddleware, (req, res) => {
   rec.status = 'recuperado';
   addActivityLog(ws, 'badge-check', `Venda Recuperada! 🎉`, `${rec.customerName} concluiu ${rec.product}`);
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, recovery: rec, workspace: sanitizeWorkspaceForClient(ws) });
+});
+
+app.delete('/api/recoveries/:id', authMiddleware, (req, res) => {
+  const db = loadDB();
+  const ws = getOrCreateWorkspace(db, req.user);
+  const before = (ws.recoveries || []).length;
+  ws.recoveries = (ws.recoveries || []).filter(r => r.id !== req.params.id);
+  if (ws.recoveries.length === before) {
+    return res.status(404).json({ error: 'Recuperação não encontrada.' });
+  }
+  saveDB(db);
+  res.json({ success: true, deletedId: req.params.id, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 // Public webhook for Hotmart, Kiwify, Kirvano, Shopify, Eduzz
-app.post('/api/webhook/recovery/:secret', async (req, res) => {
+app.post('/api/webhook/recovery/:secret', webhookRateLimiter, async (req, res) => {
   try {
     const db = loadDB();
-    const ws = Object.values(db.workspaces || {}).find(w => w.automations?.salesRecovery?.webhookSecret === req.params.secret);
+    const provided = String(req.params.secret || '');
+    const ws = Object.values(db.workspaces || {}).find(w => {
+      const sec = String(w.automations?.salesRecovery?.webhookSecret || '');
+      return sec.length > 0 && safeStringEqual(provided, sec);
+    });
     if (!ws) return res.status(404).json({ error: 'Webhook não encontrado.' });
+
+    const ownerUser = (db.users || []).find(u => u.id === ws.userId) || null;
+    const access = computeAccessStatus(ws, ownerUser);
+    if (access.blocked) {
+      return res.status(402).json({ error: access.reason, code: 'TRIAL_EXPIRED' });
+    }
 
     const body = req.body || {};
     const customerName = body.customer?.name || body.Customer?.full_name || body.name || body.nome || 'Cliente';
     const customerPhone = body.customer?.phone || body.Customer?.mobile || body.phone || body.whatsapp || body.telefone || '';
     const product = body.product?.name || body.Product?.product_name || body.product || body.produto || 'seu pedido';
     const value = body.value || body.price || body.valor || '';
-    const checkoutUrl = body.checkout_url || body.pix_url || body.link || '';
+    const checkoutUrl = sanitizeMediaUrl(body.checkout_url || body.pix_url || body.link || '');
 
     if (!customerPhone) {
       return res.status(400).json({ error: 'Payload sem número de telefone/WhatsApp.' });
@@ -1610,22 +2305,23 @@ app.post('/api/webhook/recovery/:secret', async (req, res) => {
 
     const delayMin = Number(ws.automations?.salesRecovery?.delayMinutes || 10);
     const rec = {
-      id: `rec_${Date.now()}`,
+      id: `rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       customerName: String(customerName).trim(),
       customerPhone: String(customerPhone).trim(),
       product: String(product).trim(),
       value: String(value).trim(),
-      checkoutUrl: String(checkoutUrl).trim(),
+      checkoutUrl,
       platform: body.platform || 'Webhook Checkout',
       status: 'agendado',
       scheduledFor: new Date(Date.now() + delayMin * 60000).toISOString(),
       createdAt: new Date().toISOString()
     };
 
+    if (!Array.isArray(ws.recoveries)) ws.recoveries = [];
     ws.recoveries.unshift(rec);
     addActivityLog(ws, 'shopping-cart', `Carrinho/Pix recebido via Webhook: ${rec.customerName}`, `Envio automático em ${delayMin} min para ${rec.product}`);
-    await dispatchN8nEvent(ws, 'sale.recovery_queued', rec);
     saveDB(db);
+    dispatchN8nEvent(ws, 'sale.recovery_queued', rec);
     res.json({ ok: true, scheduledInMinutes: delayMin, recoveryId: rec.id });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1660,7 +2356,7 @@ app.post('/api/products', authMiddleware, upload.single('image'), async (req, re
       }
       const extMatch = (req.file.originalname || '').match(/\.(png|jpe?g|webp|gif)$/i);
       const ext = extMatch ? extMatch[0].toLowerCase() : '.jpg';
-      const filename = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}${ext}`;
+      const filename = `prod_${Date.now()}_${crypto.randomBytes(3).toString('hex')}${ext}`;
       fs.writeFileSync(path.join(PRODUCT_UPLOADS_DIR, filename), req.file.buffer);
       uploadedImageUrl = `/uploads/products/${filename}`;
     }
@@ -1679,27 +2375,31 @@ app.post('/api/products', authMiddleware, upload.single('image'), async (req, re
       existing.pixPrice = String(b.pixPrice || '').trim();
       existing.availability = availability;
       existing.description = String(b.description || '').trim();
-      existing.checkoutUrl = String(b.checkoutUrl || '').trim();
+      existing.checkoutUrl = sanitizeMediaUrl(b.checkoutUrl || '');
       existing.active = activeVal;
       if (uploadedImageUrl) existing.imageUrl = uploadedImageUrl;
+      else if (b.imageUrl !== undefined) {
+        const cleanImg = sanitizeMediaUrl(b.imageUrl);
+        if (cleanImg || !String(b.imageUrl || '').trim()) existing.imageUrl = cleanImg;
+      }
       existing.updatedAt = new Date().toISOString();
 
       addActivityLog(ws, 'package', `Produto atualizado: ${existing.name}`, `A IA já aprendeu o novo preço/descrição (${existing.price ? 'R$ ' + existing.price : 'Sob consulta'}).`);
-      await dispatchN8nEvent(ws, 'product.updated', existing);
       saveDB(db);
-      return res.json({ success: true, product: existing, workspace: ws });
+      dispatchN8nEvent(ws, 'product.updated', existing);
+      return res.json({ success: true, product: existing, workspace: sanitizeWorkspaceForClient(ws) });
     }
 
     const product = {
-      id: `prod_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `prod_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       name,
       category: String(b.category || 'Produto').trim(),
       price: String(b.price || '').trim(),
       pixPrice: String(b.pixPrice || '').trim(),
       availability,
       description: String(b.description || '').trim(),
-      checkoutUrl: String(b.checkoutUrl || '').trim(),
-      imageUrl: uploadedImageUrl || String(b.imageUrl || '').trim(),
+      checkoutUrl: sanitizeMediaUrl(b.checkoutUrl || ''),
+      imageUrl: uploadedImageUrl || sanitizeMediaUrl(b.imageUrl || ''),
       active: activeVal,
       interestCount: 0,
       createdAt: new Date().toISOString(),
@@ -1708,9 +2408,9 @@ app.post('/api/products', authMiddleware, upload.single('image'), async (req, re
 
     ws.products.unshift(product);
     addActivityLog(ws, 'package-plus', `Novo produto cadastrado: ${product.name}`, `${product.price ? 'R$ ' + product.price : 'Sob consulta'} — já ativo no cérebro da IA!`);
-    await dispatchN8nEvent(ws, 'product.created', product);
     saveDB(db);
-    res.json({ success: true, product, workspace: ws });
+    dispatchN8nEvent(ws, 'product.created', product);
+    res.json({ success: true, product, workspace: sanitizeWorkspaceForClient(ws) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1726,7 +2426,7 @@ app.patch('/api/products/:id/toggle', authMiddleware, (req, res) => {
   prod.updatedAt = new Date().toISOString();
   addActivityLog(ws, 'package', `Produto ${prod.active ? 'ativado' : 'pausado'} na IA: ${prod.name}`, prod.active ? 'A IA voltou a oferecer este item no WhatsApp.' : 'A IA não vai oferecer este item enquanto pausado.');
   saveDB(db);
-  res.json({ success: true, product: prod, workspace: ws });
+  res.json({ success: true, product: prod, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.delete('/api/products/:id', authMiddleware, (req, res) => {
@@ -1741,7 +2441,7 @@ app.delete('/api/products/:id', authMiddleware, (req, res) => {
   }
   ws.products = (ws.products || []).filter(p => p.id !== req.params.id);
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.post('/api/products/seed-examples', authMiddleware, async (req, res) => {
@@ -1800,7 +2500,7 @@ app.post('/api/products/seed-examples', authMiddleware, async (req, res) => {
   ws.products = [...samples, ...ws.products];
   addActivityLog(ws, 'sparkles', '3 Produtos de exemplo adicionados', 'Edite os nomes e valores na aba Produtos & Serviços.');
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.post('/api/products/:id/send-whatsapp', authMiddleware, async (req, res) => {
@@ -1814,6 +2514,7 @@ app.post('/api/products/:id/send-whatsapp', authMiddleware, async (req, res) => 
     if (!target) return res.status(400).json({ error: 'Informe o número de WhatsApp com DDD ou selecione um contato.' });
 
     const sendRes = await sendWhatsAppProductCard(req.user.id, target, prod);
+    const waSent = Boolean(sendRes?.sent);
 
     // Reload fresh DB so we preserve the outgoing product message just recorded in conversations!
     const freshDb = loadDB();
@@ -1821,12 +2522,12 @@ app.post('/api/products/:id/send-whatsapp', authMiddleware, async (req, res) => 
     addActivityLog(
       freshWs,
       'send',
-      `Produto enviado no WhatsApp: ${prod.name}`,
-      sendRes.sent ? `Enviado para ${sendRes.phone || target}` : `Simulado para ${target} (conecte o WhatsApp para envio real).`
+      `Produto ${waSent ? 'enviado' : 'não entregue'} no WhatsApp: ${prod.name}`,
+      waSent ? `Enviado para ${sendRes.phone || target}` : (sendRes?.reason || 'Conecte o WhatsApp para envio real.')
     );
-    await dispatchN8nEvent(freshWs, 'product.sent_whatsapp', { target, product: prod, sendRes });
     saveDB(freshDb);
-    res.json({ success: true, sendRes, workspace: freshWs });
+    if (waSent) dispatchN8nEvent(freshWs, 'product.sent_whatsapp', { target, product: prod, sendRes });
+    res.json({ success: waSent, waSent, sendRes, workspace: sanitizeWorkspaceForClient(freshWs) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1835,13 +2536,14 @@ app.post('/api/products/:id/send-whatsapp', authMiddleware, async (req, res) => 
 /* =========================================================================
    7.6. CADASTRO DE CLIENTES (CL) — MÚLTIPLOS NOMES, TELEFONES, PRODUTOS/R$/DATA E CUPOM IMG
    ========================================================================= */
-function parseMoneyNumber(val = '') {
-  const cleaned = String(val || '')
-    .replace(/[^\d,.-]/g, '')
-    .replace(/\.(?=\d{3}(?:[,.]|$))/g, '')
-    .replace(',', '.');
-  const num = parseFloat(cleaned);
-  return Number.isFinite(num) ? num : 0;
+function syncInactiveConvenioIds(ws) {
+  if (!ws) return;
+  if (!ws.business || typeof ws.business !== 'object') ws.business = {};
+  const inactiveIds = (ws.clients || [])
+    .filter(c => c && c.id && c.convenioActive === false)
+    .map(c => c.id);
+  if (inactiveIds.length > 0) ws.business.inactiveConvenioClientIds = inactiveIds;
+  else delete ws.business.inactiveConvenioClientIds;
 }
 
 app.get('/api/clients', authMiddleware, (req, res) => {
@@ -1891,13 +2593,15 @@ app.post('/api/clients/import', authMiddleware, upload.single('file'), (req, res
         continue;
       }
 
-      const phoneTailSet = new Set(row.phones.map(phoneTail8).filter(t => t.length >= 8));
+      const incomingHasPhones = row.phones.length > 0;
       const existing = ws.clients.find(cl => {
-        const matchPhone = phoneTailSet.size > 0 && (cl.phones || []).some(p => phoneTailSet.has(phoneTail8(p)));
-        const matchName = phoneTailSet.size === 0 && (cl.names || []).some(n =>
+        const existingPhones = Array.isArray(cl.phones) ? cl.phones.filter(Boolean) : [];
+        const matchPhone = incomingHasPhones && existingPhones.some(ep => row.phones.some(rp => phonesMatchBR(ep, rp)));
+        if (matchPhone) return true;
+        if (incomingHasPhones && existingPhones.length > 0) return false;
+        return (cl.names || []).some(n =>
           row.names.some(rn => normalizeSimple(rn) === normalizeSimple(n))
         );
-        return matchPhone || matchName;
       });
 
       if (existing) {
@@ -1905,7 +2609,7 @@ app.post('/api/clients/import', authMiddleware, upload.single('file'), (req, res
           if (!existing.names.some(en => normalizeSimple(en) === normalizeSimple(n))) existing.names.push(n);
         }
         for (const ph of row.phones) {
-          if (!existing.phones.some(ep => phoneTail8(ep) === phoneTail8(ph))) existing.phones.push(ph);
+          if (!existing.phones.some(ep => phonesMatchBR(ep, ph))) existing.phones.push(ph);
         }
         if (row.code && !existing.code) existing.code = row.code;
         if (row.address) existing.address = row.address;
@@ -1917,13 +2621,14 @@ app.post('/api/clients/import', authMiddleware, upload.single('file'), (req, res
           if (!existing.notes) existing.notes = row.notes;
           else if (!existing.notes.includes(row.notes)) existing.notes = `${existing.notes} | ${row.notes}`;
         }
+        existing.convenioActive = existing.convenioActive !== false;
         existing.updatedAt = nowIso;
         for (const ph of row.phones) upsertContactInWorkspace(ws, { phone: ph, name: existing.names[0] });
         updated++;
         savedClients.push(existing);
       } else {
         const client = {
-          id: `cl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          id: `cl_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
           code: row.code,
           names: row.names,
           phones: row.phones,
@@ -1938,6 +2643,7 @@ app.post('/api/clients/import', authMiddleware, upload.single('file'), (req, res
           debtBalance: 0,
           debtHistory: [],
           coupons: [],
+          convenioActive: true,
           createdAt: nowIso,
           updatedAt: nowIso
         };
@@ -1947,6 +2653,7 @@ app.post('/api/clients/import', authMiddleware, upload.single('file'), (req, res
         savedClients.push(client);
       }
     }
+    syncInactiveConvenioIds(ws);
 
     addActivityLog(
       ws,
@@ -1961,7 +2668,7 @@ app.post('/api/clients/import', authMiddleware, upload.single('file'), (req, res
       success: true,
       summary: { received: rawList.length, created, updated, skipped },
       clients: savedClients.slice(0, 50),
-      workspace: req.authType === 'jwt' ? ws : undefined
+      workspace: req.authType === 'jwt' ? sanitizeWorkspaceForClient(ws) : undefined
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1985,14 +2692,41 @@ app.post('/api/clients', authMiddleware, upload.array('coupons', 10), async (req
     try { items = typeof b.items === 'string' ? JSON.parse(b.items) : (Array.isArray(b.items) ? b.items : []); } catch (_) {}
     try { keptCoupons = typeof b.keptCoupons === 'string' ? JSON.parse(b.keptCoupons) : (Array.isArray(b.keptCoupons) ? b.keptCoupons : []); } catch (_) {}
 
+    const existingId = String(b.id || '').trim();
+    const existing = existingId ? ws.clients.find(c => c.id === existingId) : null;
+    const prevItems = Array.isArray(existing?.items) ? existing.items : [];
+    const consumedPrevIdx = new Set();
+
     names = names.map(n => String(n || '').trim()).filter(Boolean);
     phones = phones.map(p => String(p || '').trim()).filter(Boolean);
     items = items
-      .map(it => ({
-        product: String(it?.product || '').trim(),
-        price: String(it?.price || '').trim(),
-        date: String(it?.date || '').trim()
-      }))
+      .map(it => {
+        const cleanItem = {
+          product: String(it?.product || '').trim(),
+          price: String(it?.price || '').trim(),
+          date: String(it?.date || '').trim()
+        };
+        if (it?.orderId) cleanItem.orderId = String(it.orderId).trim();
+        if (it?.convenio === true || it?.convenio === 'true') cleanItem.convenio = true;
+
+        // Preserve orderId/convenio links from existing client items when UI form strips metadata
+        if (!cleanItem.orderId && existing && prevItems.length > 0) {
+          const matchIdx = prevItems.findIndex((prev, idx) =>
+            !consumedPrevIdx.has(idx) &&
+            prev &&
+            String(prev.product || '').trim() === cleanItem.product &&
+            String(prev.price || '').trim() === cleanItem.price &&
+            String(prev.date || '').trim() === cleanItem.date &&
+            (prev.orderId || prev.convenio)
+          );
+          if (matchIdx !== -1) {
+            consumedPrevIdx.add(matchIdx);
+            if (prevItems[matchIdx].orderId) cleanItem.orderId = String(prevItems[matchIdx].orderId);
+            if (prevItems[matchIdx].convenio === true) cleanItem.convenio = true;
+          }
+        }
+        return cleanItem;
+      })
       .filter(it => it.product || it.price || it.date);
 
     if (names.length === 0) {
@@ -2008,7 +2742,7 @@ app.post('/api/clients', authMiddleware, upload.array('coupons', 10), async (req
         if (!file.buffer || file.buffer.length === 0) continue;
         const extMatch = (file.originalname || '').match(/\.(png|jpe?g|webp|gif)$/i);
         const ext = extMatch ? extMatch[0].toLowerCase() : '.jpg';
-        const filename = `cupom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}${ext}`;
+        const filename = `cupom_${Date.now()}_${crypto.randomBytes(3).toString('hex')}${ext}`;
         fs.writeFileSync(path.join(COUPON_UPLOADS_DIR, filename), file.buffer);
         newCouponUrls.push(`/uploads/coupons/${filename}`);
       }
@@ -2022,9 +2756,7 @@ app.post('/api/clients', authMiddleware, upload.array('coupons', 10), async (req
     const email = String(b.email || '').trim();
     const notes = String(b.notes || '').trim();
 
-    const totalSpent = items.reduce((sum, it) => sum + parseMoneyNumber(it.price), 0);
-    const existingId = String(b.id || '').trim();
-    const existing = existingId ? ws.clients.find(c => c.id === existingId) : null;
+    const totalSpent = items.reduce((sum, it) => sum + parseMoneyVal(it.price), 0);
 
     if (existing) {
       existing.code = code || existing.code || '';
@@ -2038,9 +2770,18 @@ app.post('/api/clients', authMiddleware, upload.array('coupons', 10), async (req
       existing.notes = notes;
       existing.items = items;
       existing.totalSpent = Number(totalSpent.toFixed(2));
-      const baseCoupons = Array.isArray(keptCoupons) ? keptCoupons.filter(Boolean) : (existing.coupons || []);
+      if (b.convenioActive !== undefined && b.convenioActive !== '') {
+        existing.convenioActive = !(b.convenioActive === false || b.convenioActive === 'false' || b.convenioActive === '0');
+      } else {
+        existing.convenioActive = existing.convenioActive !== false;
+      }
+      const existingCouponSet = new Set(Array.isArray(existing.coupons) ? existing.coupons : []);
+      const baseCoupons = Array.isArray(keptCoupons)
+        ? keptCoupons.map(u => sanitizeMediaUrl(u)).filter(u => u && (existingCouponSet.has(u) || !u.startsWith('/uploads/coupons/')))
+        : (existing.coupons || []);
       existing.coupons = [...baseCoupons, ...newCouponUrls];
       existing.updatedAt = new Date().toISOString();
+      syncInactiveConvenioIds(ws);
 
       // Sync phone contacts into waContacts so they appear in WhatsApp Web & Send Product picker
       for (const ph of phones) {
@@ -2048,13 +2789,13 @@ app.post('/api/clients', authMiddleware, upload.array('coupons', 10), async (req
       }
 
       addActivityLog(ws, 'user-check', `Ficha CL atualizada: ${names[0]}`, `${items.length} item(ns) • Total R$ ${totalSpent.toFixed(2).replace('.', ',')}`);
-      await dispatchN8nEvent(ws, 'client.updated', existing);
       saveDB(db);
-      return res.json({ success: true, client: existing, workspace: ws });
+      dispatchN8nEvent(ws, 'client.updated', existing);
+      return res.json({ success: true, client: existing, workspace: sanitizeWorkspaceForClient(ws) });
     }
 
     const client = {
-      id: `cl_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `cl_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       code,
       names,
       phones,
@@ -2069,22 +2810,49 @@ app.post('/api/clients', authMiddleware, upload.array('coupons', 10), async (req
       debtBalance: 0,
       debtHistory: [],
       coupons: newCouponUrls,
+      convenioActive: !(b.convenioActive === false || b.convenioActive === 'false' || b.convenioActive === '0'),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
 
     ws.clients.unshift(client);
+    syncInactiveConvenioIds(ws);
     for (const ph of phones) {
       upsertContactInWorkspace(ws, { phone: ph, name: names[0] });
     }
 
     addActivityLog(ws, 'user-plus', `Novo Cliente (CL): ${names[0]}`, `${phones[0] || 'Sem tel'} • ${items.length} produto(s) • Total R$ ${totalSpent.toFixed(2).replace('.', ',')}`);
-    await dispatchN8nEvent(ws, 'client.created', client);
     saveDB(db);
-    res.json({ success: true, client, workspace: ws });
+    dispatchN8nEvent(ws, 'client.created', client);
+    res.json({ success: true, client, workspace: sanitizeWorkspaceForClient(ws) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+app.patch('/api/clients/:id/convenio-toggle', authMiddleware, (req, res) => {
+  const db = loadDB();
+  const ws = getOrCreateWorkspace(db, req.user);
+  const cl = (ws.clients || []).find(c => c.id === req.params.id);
+  if (!cl) return res.status(404).json({ error: 'Cliente não encontrado.' });
+
+  const hasExplicit = typeof req.body?.active === 'boolean';
+  const nextActive = hasExplicit ? req.body.active : !isClientConvenioActive(cl);
+  cl.convenioActive = nextActive;
+  cl.updatedAt = new Date().toISOString();
+  syncInactiveConvenioIds(ws);
+
+  const clientName = cl.names?.[0] || 'Cliente';
+  addActivityLog(
+    ws,
+    nextActive ? 'check-circle-2' : 'ban',
+    `${nextActive ? '✅ Convênio ativado' : '⛔ Convênio desativado'}: ${clientName}`,
+    nextActive
+      ? 'Cliente liberado para marcar pedidos na conta.'
+      : 'Novos lançamentos de convênio bloqueados até reativação.'
+  );
+  saveDB(db);
+  res.json({ success: true, client: cl, convenioActive: nextActive, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.delete('/api/clients/:id', authMiddleware, (req, res) => {
@@ -2102,8 +2870,9 @@ app.delete('/api/clients/:id', authMiddleware, (req, res) => {
     }
   }
   ws.clients = (ws.clients || []).filter(c => c.id !== req.params.id);
+  syncInactiveConvenioIds(ws);
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.post('/api/clients/:id/send-summary', authMiddleware, async (req, res) => {
@@ -2135,11 +2904,12 @@ app.post('/api/clients/:id/send-summary', authMiddleware, async (req, res) => {
     }
 
     const sendRes = await sendWhatsAppMessage(req.user.id, phone, lines.join('\n'));
+    const waSent = Boolean(sendRes?.sent);
     const freshDb = loadDB();
     const freshWs = getOrCreateWorkspace(freshDb, req.user);
-    addActivityLog(freshWs, 'send', `Resumo da ficha CL enviado: ${cl.names[0]}`, sendRes.sent ? `Entregue no WhatsApp (${phone})` : 'Conecte o WhatsApp para envio real.');
+    addActivityLog(freshWs, 'send', `Resumo da ficha CL ${waSent ? 'enviado' : 'não entregue'}: ${cl.names[0]}`, waSent ? `Entregue no WhatsApp (${phone})` : (sendRes?.reason || 'Conecte o WhatsApp para envio real.'));
     saveDB(freshDb);
-    res.json({ success: true, sendRes, workspace: freshWs });
+    res.json({ success: waSent, waSent, sendRes, workspace: sanitizeWorkspaceForClient(freshWs) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -2152,7 +2922,13 @@ app.post('/api/clients/:id/add-debt', authMiddleware, async (req, res) => {
     const cl = (ws.clients || []).find(c => c.id === req.params.id);
     if (!cl) return res.status(404).json({ error: 'Cliente não encontrado.' });
 
-    const amount = Number(parseMoneyNumber(req.body?.amount || 0).toFixed(2));
+    if (!isClientConvenioActive(cl) && req.body?.force !== true) {
+      return res.status(400).json({
+        error: 'O convênio deste cliente está INATIVO. Ative o convênio na ficha do cliente antes de lançar novos débitos.'
+      });
+    }
+
+    const amount = Number(parseMoneyVal(req.body?.amount || 0).toFixed(2));
     if (!Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ error: 'Informe um valor maior que R$ 0,00 para lançar no convênio.' });
     }
@@ -2162,7 +2938,7 @@ app.post('/api/clients/:id/add-debt', authMiddleware, async (req, res) => {
 
     if (!Array.isArray(cl.debtHistory)) cl.debtHistory = [];
     cl.debtHistory.unshift({
-      id: `deb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: `deb_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       orderId: '',
       type: 'debito',
       amount,
@@ -2180,9 +2956,9 @@ app.post('/api/clients/:id/add-debt', authMiddleware, async (req, res) => {
       `📒 Débito lançado: ${cl.names?.[0] || 'Cliente'}`,
       `+ R$ ${amount.toFixed(2).replace('.', ',')} (${description}) • Saldo devedor: R$ ${balance.toFixed(2).replace('.', ',')}`
     );
-    await dispatchN8nEvent(ws, 'client.debt_added', { clientId: cl.id, name: cl.names?.[0], amount, balance, description });
     saveDB(db);
-    res.json({ success: true, client: cl, debtBalance: balance, workspace: ws });
+    dispatchN8nEvent(ws, 'client.debt_added', { clientId: cl.id, name: cl.names?.[0], amount, balance, description });
+    res.json({ success: true, client: cl, debtBalance: balance, workspace: sanitizeWorkspaceForClient(ws) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -2201,7 +2977,7 @@ app.post('/api/clients/:id/settle-debt', authMiddleware, async (req, res) => {
     }
 
     const rawAmount = req.body?.amount !== undefined && String(req.body.amount).trim() !== ''
-      ? parseMoneyNumber(req.body.amount)
+      ? parseMoneyVal(req.body.amount)
       : currentBalance;
     const paidAmount = Number(Math.min(rawAmount, currentBalance).toFixed(2));
     if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
@@ -2214,9 +2990,8 @@ app.post('/api/clients/:id/settle-debt', authMiddleware, async (req, res) => {
     const nowIso = new Date().toISOString();
     const todayBr = getTodayBrStr();
 
-    if (!Array.isArray(cl.debtHistory)) cl.debtHistory = [];
-    cl.debtHistory.unshift({
-      id: `pag_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    const paymentEntry = {
+      id: `pag_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       orderId: '',
       type: 'pagamento',
       amount: paidAmount,
@@ -2224,15 +2999,21 @@ app.post('/api/clients/:id/settle-debt', authMiddleware, async (req, res) => {
       itemsSummary: '',
       date: todayBr,
       createdAt: nowIso
-    });
+    };
+
+    // Persist payment BEFORE any async WhatsApp send so concurrent settle/debit calls cannot double-pay or overwrite history
+    if (!Array.isArray(cl.debtHistory)) cl.debtHistory = [];
+    cl.debtHistory.unshift(paymentEntry);
     const newBalance = recalculateClientDebt(cl);
     cl.updatedAt = nowIso;
+    saveDB(db);
 
     let sendRes = null;
     const phone = (cl.phones || [])[0] || '';
+    const clientName = cl.names?.[0] || 'Cliente';
     if (notifyWhatsApp && phone) {
       const receiptMsg = [
-        `Oi *${cl.names?.[0] || 'Cliente'}*! ✅`,
+        `Oi *${clientName}*! ✅`,
         `Confirmamos o recebimento de *R$ ${paidAmount.toFixed(2).replace('.', ',')}* (${method}) referente ao seu *Convênio* em *${ws.business?.name || 'nosso atendimento'}*!`,
         '',
         newBalance > 0
@@ -2245,23 +3026,59 @@ app.post('/api/clients/:id/settle-debt', authMiddleware, async (req, res) => {
     const freshDb = loadDB();
     const freshWs = getOrCreateWorkspace(freshDb, req.user);
     const freshCl = (freshWs.clients || []).find(c => c.id === req.params.id);
+    let finalBalance = newBalance;
     if (freshCl) {
-      freshCl.debtHistory = cl.debtHistory;
-      freshCl.debtBalance = newBalance;
+      if (!Array.isArray(freshCl.debtHistory)) freshCl.debtHistory = [];
+      if (!freshCl.debtHistory.some(e => e?.id === paymentEntry.id)) {
+        freshCl.debtHistory.unshift(paymentEntry);
+      }
+      finalBalance = recalculateClientDebt(freshCl);
       freshCl.updatedAt = nowIso;
     }
     addActivityLog(
       freshWs,
       'badge-check',
-      `💰 Baixa de Convênio: ${cl.names?.[0] || 'Cliente'}`,
-      `Pago R$ ${paidAmount.toFixed(2).replace('.', ',')} (${method}) • Saldo restante: R$ ${newBalance.toFixed(2).replace('.', ',')}`
+      `💰 Baixa de Convênio: ${clientName}`,
+      `Pago R$ ${paidAmount.toFixed(2).replace('.', ',')} (${method}) • Saldo restante: R$ ${finalBalance.toFixed(2).replace('.', ',')}`
     );
-    await dispatchN8nEvent(freshWs, 'client.debt_paid', { clientId: cl.id, name: cl.names?.[0], paidAmount, method, remainingBalance: newBalance });
     saveDB(freshDb);
-    res.json({ success: true, client: freshCl || cl, paidAmount, debtBalance: newBalance, sendRes, workspace: freshWs });
+    dispatchN8nEvent(freshWs, 'client.debt_paid', { clientId: req.params.id, name: clientName, paidAmount, method, remainingBalance: finalBalance });
+    res.json({
+      success: true,
+      waSent: notifyWhatsApp ? Boolean(sendRes?.sent) : undefined,
+      client: freshCl || cl,
+      paidAmount,
+      debtBalance: finalBalance,
+      sendRes,
+      workspace: sanitizeWorkspaceForClient(freshWs)
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+app.delete('/api/clients/:id/debt/:entryId', authMiddleware, (req, res) => {
+  const db = loadDB();
+  const ws = getOrCreateWorkspace(db, req.user);
+  const cl = (ws.clients || []).find(c => c.id === req.params.id);
+  if (!cl) return res.status(404).json({ error: 'Cliente não encontrado.' });
+
+  if (!Array.isArray(cl.debtHistory)) cl.debtHistory = [];
+  const target = cl.debtHistory.find(e => e && e.id === req.params.entryId);
+  if (!target) return res.status(404).json({ error: 'Lançamento não encontrado no extrato do cliente.' });
+
+  cl.debtHistory = cl.debtHistory.filter(e => e && e.id !== req.params.entryId);
+  const debtBalance = recalculateClientDebt(cl);
+  cl.updatedAt = new Date().toISOString();
+
+  addActivityLog(
+    ws,
+    'trash-2',
+    `Lançamento removido do convênio: ${cl.names?.[0] || 'Cliente'}`,
+    `${target.description || target.type} (R$ ${Number(target.amount || 0).toFixed(2).replace('.', ',')}) • Novo saldo: R$ ${debtBalance.toFixed(2).replace('.', ',')}`
+  );
+  saveDB(db);
+  res.json({ success: true, removedId: req.params.entryId, client: cl, debtBalance, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 /* =========================================================================
@@ -2292,7 +3109,7 @@ app.post('/api/suppliers', authMiddleware, upload.single('document'), async (req
       }
       const extMatch = (req.file.originalname || '').match(/\.(png|jpe?g|webp|gif)$/i);
       const ext = extMatch ? extMatch[0].toLowerCase() : '.jpg';
-      const filename = `forn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}${ext}`;
+      const filename = `forn_${Date.now()}_${crypto.randomBytes(3).toString('hex')}${ext}`;
       fs.writeFileSync(path.join(SUPPLIER_UPLOADS_DIR, filename), req.file.buffer);
       uploadedDocUrl = `/uploads/suppliers/${filename}`;
     }
@@ -2311,17 +3128,21 @@ app.post('/api/suppliers', authMiddleware, upload.single('document'), async (req
       existing.paymentTerms = String(b.paymentTerms || '').trim();
       existing.notes = String(b.notes || '').trim();
       if (uploadedDocUrl) existing.documentImageUrl = uploadedDocUrl;
+      else if (b.documentImageUrl !== undefined) {
+        const cleanDoc = sanitizeMediaUrl(b.documentImageUrl);
+        if (cleanDoc || !String(b.documentImageUrl || '').trim()) existing.documentImageUrl = cleanDoc;
+      }
       existing.updatedAt = new Date().toISOString();
 
       if (phone) upsertContactInWorkspace(ws, { phone, name: `${name}${existing.contactName ? ` (${existing.contactName})` : ''}` });
       addActivityLog(ws, 'truck', `Fornecedor atualizado: ${existing.name}`, existing.productsSupplied || existing.category);
-      await dispatchN8nEvent(ws, 'supplier.updated', existing);
       saveDB(db);
-      return res.json({ success: true, supplier: existing, workspace: ws });
+      dispatchN8nEvent(ws, 'supplier.updated', existing);
+      return res.json({ success: true, supplier: existing, workspace: sanitizeWorkspaceForClient(ws) });
     }
 
     const supplier = {
-      id: `forn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `forn_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       name,
       contactName: String(b.contactName || '').trim(),
       phone,
@@ -2330,7 +3151,7 @@ app.post('/api/suppliers', authMiddleware, upload.single('document'), async (req
       productsSupplied: String(b.productsSupplied || '').trim(),
       paymentTerms: String(b.paymentTerms || '').trim(),
       notes: String(b.notes || '').trim(),
-      documentImageUrl: uploadedDocUrl || String(b.documentImageUrl || '').trim(),
+      documentImageUrl: uploadedDocUrl || sanitizeMediaUrl(b.documentImageUrl || ''),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
@@ -2338,9 +3159,9 @@ app.post('/api/suppliers', authMiddleware, upload.single('document'), async (req
     ws.suppliers.unshift(supplier);
     if (phone) upsertContactInWorkspace(ws, { phone, name: `${name}${supplier.contactName ? ` (${supplier.contactName})` : ''}` });
     addActivityLog(ws, 'truck', `Novo Fornecedor cadastrado: ${supplier.name}`, `${supplier.category}${supplier.phone ? ` • ${supplier.phone}` : ''}`);
-    await dispatchN8nEvent(ws, 'supplier.created', supplier);
     saveDB(db);
-    res.json({ success: true, supplier, workspace: ws });
+    dispatchN8nEvent(ws, 'supplier.created', supplier);
+    res.json({ success: true, supplier, workspace: sanitizeWorkspaceForClient(ws) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -2358,28 +3179,30 @@ app.delete('/api/suppliers/:id', authMiddleware, (req, res) => {
   }
   ws.suppliers = (ws.suppliers || []).filter(s => s.id !== req.params.id);
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 /* =========================================================================
    7.8. CADASTRO AUTOMÁTICO POR IA (TEXTO, FOTO OU ÁUDIO -> PRODUTOS, CLIENTES, FORNECEDORES)
    ========================================================================= */
-function saveUploadedImageForRole(file, role = 'product') {
+function saveUploadedImageForRole(file, role = 'product', userId = '') {
   if (!file || !file.buffer || file.buffer.length === 0) return '';
   const extMatch = (file.originalname || '').match(/\.(png|jpe?g|webp|gif)$/i);
   const ext = extMatch ? extMatch[0].toLowerCase() : '.jpg';
-  const rand = Math.random().toString(36).slice(2, 6);
+  const rand = crypto.randomBytes(3).toString('hex');
 
   if (role === 'coupon') {
     if (!fs.existsSync(COUPON_UPLOADS_DIR)) fs.mkdirSync(COUPON_UPLOADS_DIR, { recursive: true });
     const filename = `cupom_ai_${Date.now()}_${rand}${ext}`;
     fs.writeFileSync(path.join(COUPON_UPLOADS_DIR, filename), file.buffer);
+    if (userId) trackPendingAiUpload(filename, userId);
     return `/uploads/coupons/${filename}`;
   }
   if (role === 'supplier_doc') {
     if (!fs.existsSync(SUPPLIER_UPLOADS_DIR)) fs.mkdirSync(SUPPLIER_UPLOADS_DIR, { recursive: true });
     const filename = `forn_ai_${Date.now()}_${rand}${ext}`;
     fs.writeFileSync(path.join(SUPPLIER_UPLOADS_DIR, filename), file.buffer);
+    if (userId) trackPendingAiUpload(filename, userId);
     return `/uploads/suppliers/${filename}`;
   }
   if (!fs.existsSync(PRODUCT_UPLOADS_DIR)) fs.mkdirSync(PRODUCT_UPLOADS_DIR, { recursive: true });
@@ -2393,6 +3216,7 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
   if (!Array.isArray(ws.clients)) ws.clients = [];
   if (!Array.isArray(ws.suppliers)) ws.suppliers = [];
 
+  const safeSavedMediaUrl = sanitizeMediaUrl(savedMediaUrl);
   const committed = {
     products: [],
     clients: [],
@@ -2407,7 +3231,7 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
     if (!name || name.length < 2) continue;
 
     const existing = ws.products.find(p => String(p.name || '').trim().toLowerCase() === name.toLowerCase());
-    const usePhoto = attachPhoto && savedMediaUrl && (photoRole === 'product' || savedMediaUrl.startsWith('/uploads/products/'));
+    const usePhoto = attachPhoto && safeSavedMediaUrl && (photoRole === 'product' || safeSavedMediaUrl.startsWith('/uploads/products/'));
 
     if (existing) {
       if (raw.category) existing.category = String(raw.category).trim();
@@ -2415,21 +3239,24 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
       if (raw.pixPrice) existing.pixPrice = String(raw.pixPrice).replace(/^R\$\s*/i, '').trim();
       if (['disponivel', 'ultimas_unidades', 'esgotado'].includes(raw.availability)) existing.availability = raw.availability;
       if (raw.description) existing.description = String(raw.description).trim();
-      if (raw.checkoutUrl) existing.checkoutUrl = String(raw.checkoutUrl).trim();
-      if (usePhoto && !existing.imageUrl) existing.imageUrl = savedMediaUrl;
+      if (raw.checkoutUrl) {
+        const cleanCheckout = sanitizeMediaUrl(raw.checkoutUrl);
+        if (cleanCheckout) existing.checkoutUrl = cleanCheckout;
+      }
+      if (usePhoto && !existing.imageUrl) existing.imageUrl = safeSavedMediaUrl;
       existing.updatedAt = nowIso;
       committed.products.push({ ...existing, _action: 'atualizado' });
     } else {
       const created = {
-        id: `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `prod_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
         name,
         category: String(raw.category || 'Produto').trim() || 'Produto',
         price: String(raw.price || '').replace(/^R\$\s*/i, '').trim(),
         pixPrice: String(raw.pixPrice || '').replace(/^R\$\s*/i, '').trim(),
         availability: ['disponivel', 'ultimas_unidades', 'esgotado'].includes(raw.availability) ? raw.availability : 'disponivel',
         description: String(raw.description || '').trim(),
-        checkoutUrl: String(raw.checkoutUrl || '').trim(),
-        imageUrl: String(raw.imageUrl || (usePhoto ? savedMediaUrl : '')).trim(),
+        checkoutUrl: sanitizeMediaUrl(raw.checkoutUrl || ''),
+        imageUrl: sanitizeMediaUrl(raw.imageUrl || '') || (usePhoto ? safeSavedMediaUrl : ''),
         active: true,
         interestCount: 0,
         createdAt: nowIso,
@@ -2440,7 +3267,7 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
     }
   }
 
-  // 2. Commit Clients (CL) — smart merge by phone (last 8 digits) or exact name
+  // 2. Commit Clients (CL) — DDD-aware phone matching; never merge distinct phones by name
   for (const raw of (clients || [])) {
     const names = (Array.isArray(raw?.names) ? raw.names : [])
       .map(n => String(n || '').trim())
@@ -2458,25 +3285,24 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
 
     if (names.length === 0 && phones.length === 0) continue;
     const finalNames = names.length > 0 ? names : [`Cliente ${phones[0]}`];
-    const useCoupon = attachPhoto && savedMediaUrl && (photoRole === 'coupon' || savedMediaUrl.startsWith('/uploads/coupons/'));
-
-    const phoneTailSet = new Set(
-      phones.map(ph => ph.replace(/\D/g, '').slice(-8)).filter(t => t.length >= 8)
-    );
+    const useCoupon = attachPhoto && safeSavedMediaUrl && (photoRole === 'coupon' || safeSavedMediaUrl.startsWith('/uploads/coupons/'));
+    const incomingHasPhones = phones.length > 0;
 
     const existing = ws.clients.find(cl => {
-      const matchPhone = (cl.phones || []).some(ph => phoneTailSet.has(String(ph || '').replace(/\D/g, '').slice(-8)));
-      const matchName = (cl.names || []).some(n => finalNames.some(fn => fn.toLowerCase() === String(n || '').trim().toLowerCase()));
-      return matchPhone || matchName;
+      const existingPhones = Array.isArray(cl.phones) ? cl.phones.filter(Boolean) : [];
+      const matchPhone = incomingHasPhones && existingPhones.some(ep => phones.some(ip => phonesMatchBR(ep, ip)));
+      if (matchPhone) return true;
+      // Never merge two clients that both have distinct phone numbers just because their names match!
+      if (incomingHasPhones && existingPhones.length > 0) return false;
+      return (cl.names || []).some(n => finalNames.some(fn => normalizeSimple(fn) === normalizeSimple(n)));
     });
 
     if (existing) {
       for (const n of finalNames) {
-        if (!existing.names.some(en => en.toLowerCase() === n.toLowerCase())) existing.names.push(n);
+        if (!existing.names.some(en => normalizeSimple(en) === normalizeSimple(n))) existing.names.push(n);
       }
       for (const ph of phones) {
-        const tail = ph.replace(/\D/g, '').slice(-8);
-        if (!existing.phones.some(ep => ep.replace(/\D/g, '').slice(-8) === tail)) existing.phones.push(ph);
+        if (!existing.phones.some(ep => phonesMatchBR(ep, ph))) existing.phones.push(ph);
       }
       if (raw.address && !existing.address) existing.address = String(raw.address).trim();
       if (raw.city && !existing.city) existing.city = String(raw.city).trim();
@@ -2492,18 +3318,18 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
         existing.items = [...(existing.items || []), ...items];
       }
       existing.totalSpent = Number(
-        (existing.items || []).reduce((sum, it) => sum + parseMoneyNumber(it.price), 0).toFixed(2)
+        (existing.items || []).reduce((sum, it) => sum + parseMoneyVal(it.price), 0).toFixed(2)
       );
-      if (useCoupon && !(existing.coupons || []).includes(savedMediaUrl)) {
-        existing.coupons = [...(existing.coupons || []), savedMediaUrl];
+      if (useCoupon && !(existing.coupons || []).includes(safeSavedMediaUrl)) {
+        existing.coupons = [...(existing.coupons || []), safeSavedMediaUrl];
       }
       existing.updatedAt = nowIso;
       for (const ph of phones) upsertContactInWorkspace(ws, { phone: ph, name: existing.names[0] });
       committed.clients.push({ ...existing, _action: 'atualizado' });
     } else {
-      const totalSpent = Number(items.reduce((sum, it) => sum + parseMoneyNumber(it.price), 0).toFixed(2));
+      const totalSpent = Number(items.reduce((sum, it) => sum + parseMoneyVal(it.price), 0).toFixed(2));
       const created = {
-        id: `cl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `cl_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
         code: String(raw.code || '').trim(),
         names: finalNames,
         phones,
@@ -2517,7 +3343,8 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
         totalSpent,
         debtBalance: 0,
         debtHistory: [],
-        coupons: useCoupon ? [savedMediaUrl] : [],
+        coupons: useCoupon ? [safeSavedMediaUrl] : [],
+        convenioActive: true,
         createdAt: nowIso,
         updatedAt: nowIso
       };
@@ -2537,7 +3364,7 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
       String(s.name || '').trim().toLowerCase() === name.toLowerCase() ||
       (cleanCnpj.length >= 11 && String(s.cnpj || '').replace(/\D/g, '') === cleanCnpj)
     );
-    const useDoc = attachPhoto && savedMediaUrl && (photoRole === 'supplier_doc' || savedMediaUrl.startsWith('/uploads/suppliers/'));
+    const useDoc = attachPhoto && safeSavedMediaUrl && (photoRole === 'supplier_doc' || safeSavedMediaUrl.startsWith('/uploads/suppliers/'));
 
     if (existing) {
       if (raw.contactName) existing.contactName = String(raw.contactName).trim();
@@ -2547,14 +3374,14 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
       if (raw.productsSupplied) existing.productsSupplied = String(raw.productsSupplied).trim();
       if (raw.paymentTerms) existing.paymentTerms = String(raw.paymentTerms).trim();
       if (raw.notes) existing.notes = String(raw.notes).trim();
-      if (useDoc && !existing.documentImageUrl) existing.documentImageUrl = savedMediaUrl;
+      if (useDoc && !existing.documentImageUrl) existing.documentImageUrl = safeSavedMediaUrl;
       existing.updatedAt = nowIso;
       if (existing.phone) upsertContactInWorkspace(ws, { phone: existing.phone, name: `${existing.name}${existing.contactName ? ` (${existing.contactName})` : ''}` });
       committed.suppliers.push({ ...existing, _action: 'atualizado' });
     } else {
       const phone = String(raw.phone || '').trim();
       const created = {
-        id: `forn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `forn_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
         name,
         contactName: String(raw.contactName || '').trim(),
         phone,
@@ -2563,7 +3390,7 @@ function commitExtractedEntities(ws, { products = [], clients = [], suppliers = 
         productsSupplied: String(raw.productsSupplied || '').trim(),
         paymentTerms: String(raw.paymentTerms || '').trim(),
         notes: String(raw.notes || '').trim(),
-        documentImageUrl: String(raw.documentImageUrl || (useDoc ? savedMediaUrl : '')).trim(),
+        documentImageUrl: sanitizeMediaUrl(raw.documentImageUrl || '') || (useDoc ? safeSavedMediaUrl : ''),
         createdAt: nowIso,
         updatedAt: nowIso
       };
@@ -2635,7 +3462,7 @@ app.post('/api/ai-register/process', authMiddleware, aiRegisterUpload, async (re
       const effectiveRole = extraction.photoRole !== 'none'
         ? extraction.photoRole
         : (extraction.products.length ? 'product' : (extraction.clients.length ? 'coupon' : 'supplier_doc'));
-      savedMediaUrl = saveUploadedImageForRole(imageFile, effectiveRole);
+      savedMediaUrl = saveUploadedImageForRole(imageFile, effectiveRole, req.user.id);
     }
 
     let committed = null;
@@ -2667,7 +3494,8 @@ app.post('/api/ai-register/process', authMiddleware, aiRegisterUpload, async (re
         `Salvo automaticamente: ${parts.join(', ')}. ${extraction.summary}`
       );
       ws.updatedAt = new Date().toISOString();
-      await dispatchN8nEvent(ws, 'ai_register.committed', {
+      saveDB(db);
+      dispatchN8nEvent(ws, 'ai_register.committed', {
         source: sourceTag,
         summary: extraction.summary,
         counts: {
@@ -2676,7 +3504,6 @@ app.post('/api/ai-register/process', authMiddleware, aiRegisterUpload, async (re
           suppliers: committed.suppliers.length
         }
       });
-      saveDB(db);
     }
 
     res.json({
@@ -2687,7 +3514,7 @@ app.post('/api/ai-register/process', authMiddleware, aiRegisterUpload, async (re
       savedMediaUrl,
       extraction,
       committed,
-      workspace: ws
+      workspace: sanitizeWorkspaceForClient(ws)
     });
   } catch (err) {
     console.error('[AI Register Process Error]:', err.message);
@@ -2709,11 +3536,20 @@ app.post('/api/ai-register/commit', authMiddleware, async (req, res) => {
       summary = ''
     } = req.body || {};
 
+    const cleanMediaUrl = sanitizeMediaUrl(savedMediaUrl);
+    if (cleanMediaUrl && (cleanMediaUrl.startsWith('/uploads/coupons/') || cleanMediaUrl.startsWith('/uploads/suppliers/'))) {
+      const fname = path.basename(cleanMediaUrl);
+      const ownerId = getUploadOwnerId(db, fname, cleanMediaUrl.startsWith('/uploads/coupons/') ? 'coupons' : 'suppliers');
+      if (ownerId && ownerId !== req.user.id) {
+        return res.status(403).json({ error: 'Mídia não pertence a esta conta.' });
+      }
+    }
+
     const committed = commitExtractedEntities(ws, {
       products,
       clients,
       suppliers,
-      savedMediaUrl,
+      savedMediaUrl: cleanMediaUrl,
       photoRole,
       attachPhoto
     });
@@ -2735,7 +3571,8 @@ app.post('/api/ai-register/commit', authMiddleware, async (req, res) => {
       `${parts.join(', ')}${summary ? ` — ${summary}` : ''}`
     );
     ws.updatedAt = new Date().toISOString();
-    await dispatchN8nEvent(ws, 'ai_register.committed', {
+    saveDB(db);
+    dispatchN8nEvent(ws, 'ai_register.committed', {
       source: 'review_confirmed',
       summary,
       counts: {
@@ -2744,9 +3581,8 @@ app.post('/api/ai-register/commit', authMiddleware, async (req, res) => {
         suppliers: committed.suppliers.length
       }
     });
-    saveDB(db);
 
-    res.json({ success: true, totalSaved, committed, workspace: ws });
+    res.json({ success: true, totalSaved, committed, workspace: sanitizeWorkspaceForClient(ws) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -2760,7 +3596,10 @@ const VALID_ORDER_STATUSES = ['novo', 'preparando', 'saiu_entrega', 'concluido',
 function buildOrderStatusWhatsAppMessage(ws, ord) {
   const numStr = `#${String(ord.orderNumber || 1).padStart(3, '0')}`;
   const bizName = ws.business?.name || 'nosso atendimento';
-  const itemsText = (ord.items || []).map(it => `• ${it.qty || 1}x *${it.product}* — R$ ${it.unitPrice || '0,00'}`).join('\n');
+  const itemsText = (ord.items || []).map(it => {
+    const priceLabel = it.pricePending ? 'Valor a confirmar' : `R$ ${it.unitPrice || '0,00'}`;
+    return `• ${it.qty || 1}x *${it.product}* — ${priceLabel}`;
+  }).join('\n');
   const totalStr = Number(ord.total || 0).toFixed(2).replace('.', ',');
 
   const statusHeadlines = {
@@ -2773,9 +3612,10 @@ function buildOrderStatusWhatsAppMessage(ws, ord) {
 
   const lines = [statusHeadlines[ord.status] || statusHeadlines.novo];
   if (itemsText) lines.push('', itemsText);
-  lines.push('', `💰 *Total:* R$ ${totalStr} (${ord.paymentMethod || 'A combinar'})`);
+  lines.push('', `💰 *Total:* ${ord.pricePending && Number(ord.total || 0) <= 0 ? 'Valor a confirmar' : `R$ ${totalStr}`} (${ord.paymentMethod || 'A combinar'})`);
   if (isConvenioPayment(ord.paymentMethod)) {
-    lines.push('📒 *Convênio (Marcar):* registrado no débito da sua conta.');
+    const holder = ord.convenioClientName || extractConvenioAccountName(ord.notes || '') || ord.customerName;
+    lines.push(`📒 *Convênio (Marcar):* registrado no débito da conta de *${holder}*.`);
   }
   if (ord.deliveryAddress) lines.push(`📍 *Entrega:* ${ord.deliveryAddress}`);
   return lines.join('\n');
@@ -2797,23 +3637,63 @@ app.post('/api/orders', authMiddleware, async (req, res) => {
     if (!Array.isArray(ws.orders)) ws.orders = [];
 
     const b = req.body || {};
-    const customerName = String(b.customerName || '').trim();
-    const customerPhone = String(b.customerPhone || '').trim();
+    const existingId = String(b.id || '').trim();
+    const existing = existingId ? ws.orders.find(o => o.id === existingId) : null;
+
+    const customerName = String(b.customerName ?? existing?.customerName ?? '').trim();
+    const customerPhone = String(b.customerPhone ?? existing?.customerPhone ?? '').trim();
     const rawItems = Array.isArray(b.items) ? b.items : [];
-    const items = rawItems
-      .map(it => {
-        const product = String(it?.product || '').trim();
-        const qty = Math.max(1, parseInt(it?.qty || 1, 10) || 1);
-        const unitVal = parseMoneyNumber(it?.unitPrice || it?.price || '0');
-        return {
-          productId: String(it?.productId || '').trim(),
-          product,
-          qty,
-          unitPrice: unitVal.toFixed(2).replace('.', ','),
-          subtotal: Number((unitVal * qty).toFixed(2))
-        };
-      })
-      .filter(it => it.product);
+
+    // Preserve existing paymentMethod when omitted/blank on edit
+    const normalizedPayment =
+      b.paymentMethod !== undefined && String(b.paymentMethod).trim() !== ''
+        ? canonicalizePaymentMethod(b.paymentMethod)
+        : (existing?.paymentMethod || 'A combinar');
+    const isPixPayment = normalizeSimple(normalizedPayment).includes('pix');
+
+    const items = [];
+    for (const it of rawItems) {
+      const product = String(it?.product || '').trim();
+      if (!product) continue;
+      const qty = Math.max(1, parseInt(it?.qty || 1, 10) || 1);
+      const rawUnit = it?.unitPrice ?? it?.price;
+      let unitVal = rawUnit !== undefined && rawUnit !== null && String(rawUnit).trim() !== ''
+        ? parseMoneyVal(rawUnit)
+        : 0;
+      if (unitVal < 0) {
+        return res.status(400).json({ error: `Preço unitário inválido (negativo) para "${product}".` });
+      }
+      let productId = String(it?.productId || '').trim();
+      let pricePending = false;
+
+      if (unitVal === 0) {
+        const matched = findOrderItemCatalogMatch(ws.products || [], [], {
+          productId,
+          rawName: product
+        });
+        if (matched) {
+          if (!productId && matched.id) productId = matched.id;
+          const pixVal = parseMoneyVal(matched.pixPrice);
+          const regVal = parseMoneyVal(matched.price);
+          const picked = isPixPayment && pixVal > 0 ? pixVal : (regVal > 0 ? regVal : pixVal);
+          if (picked > 0) unitVal = picked;
+        }
+      }
+      if (unitVal <= 0) {
+        unitVal = 0;
+        pricePending = true;
+      }
+
+      const itemObj = {
+        productId,
+        product,
+        qty,
+        unitPrice: unitVal.toFixed(2).replace('.', ','),
+        subtotal: Number((unitVal * qty).toFixed(2))
+      };
+      if (pricePending) itemObj.pricePending = true;
+      items.push(itemObj);
+    }
 
     if (!customerName) {
       return res.status(400).json({ error: 'Informe o nome do cliente no pedido.' });
@@ -2823,39 +3703,79 @@ app.post('/api/orders', authMiddleware, async (req, res) => {
     }
 
     const total = Number(items.reduce((s, it) => s + Number(it.subtotal || 0), 0).toFixed(2));
-    const status = VALID_ORDER_STATUSES.includes(b.status) ? b.status : 'novo';
-    const existingId = String(b.id || '').trim();
-    const existing = existingId ? ws.orders.find(o => o.id === existingId) : null;
-
-    const normalizedPayment = canonicalizePaymentMethod(b.paymentMethod || 'A combinar');
+    const hasPricePending = items.some(it => it.pricePending === true);
+    const status = VALID_ORDER_STATUSES.includes(b.status) ? b.status : (existing?.status || 'novo');
 
     if (existing) {
+      const prevNotes = String(existing.notes || '').trim();
+      const nextNotes = b.notes !== undefined ? String(b.notes || '').trim() : prevNotes;
+      const notesChanged = nextNotes !== prevNotes;
+      const prevConvName = String(existing.convenioClientName || '').trim();
+      const prevFromNotes = extractConvenioAccountName(prevNotes);
+      const explicitConvName = b.convenioClientName !== undefined ? String(b.convenioClientName || '').trim() : null;
+      const convNameUnchangedFromNotes = Boolean(
+        explicitConvName &&
+        explicitConvName === prevConvName &&
+        prevFromNotes &&
+        normalizeSimple(prevConvName) === normalizeSimple(prevFromNotes)
+      );
+      const shouldRecomputeFromNotes = notesChanged && (
+        explicitConvName === null ||
+        explicitConvName === '' ||
+        convNameUnchangedFromNotes
+      );
+      const explicitOverrideName = (explicitConvName && !shouldRecomputeFromNotes) ? explicitConvName : '';
+
       existing.customerName = customerName;
       existing.customerPhone = customerPhone;
       existing.items = items;
       existing.total = total;
+      existing.pricePending = hasPricePending;
       existing.paymentMethod = normalizedPayment;
-      existing.deliveryAddress = String(b.deliveryAddress || '').trim();
-      existing.notes = String(b.notes || '').trim();
+      existing.deliveryAddress = b.deliveryAddress !== undefined ? String(b.deliveryAddress || '').trim() : (existing.deliveryAddress || '');
+      existing.notes = nextNotes;
       existing.status = status;
       existing.updatedAt = new Date().toISOString();
+
+      if (shouldRecomputeFromNotes) {
+        delete existing.convenioClientName;
+        delete existing.convenioClientId;
+      } else if (explicitConvName !== null) {
+        if (explicitConvName) existing.convenioClientName = explicitConvName;
+        else delete existing.convenioClientName;
+        delete existing.convenioClientId;
+      }
+
       if (customerPhone) upsertContactInWorkspace(ws, { phone: customerPhone, name: customerName });
-      const debtSync = syncOrderConvenioDebt(ws, existing);
-      const debtNote = debtSync.charged ? ` • 📒 Débito Convênio: R$ ${Number(debtSync.balance || 0).toFixed(2).replace('.', ',')}` : '';
+      const debtSync = syncOrderConvenioDebt(ws, existing, {
+        recomputeFromNotes: shouldRecomputeFromNotes,
+        ...(explicitOverrideName ? { explicitConvenioClientName: explicitOverrideName } : {})
+      });
+      const debtNote = debtSync.blockedInactive
+        ? ` • ⛔ Convênio INATIVO de ${debtSync.client?.names?.[0] || existing.convenioClientName || customerName} — não debitado`
+        : (debtSync.charged
+          ? ` • 📒 Débito Convênio (${debtSync.client?.names?.[0] || existing.convenioClientName}): R$ ${Number(debtSync.balance || 0).toFixed(2).replace('.', ',')}`
+          : '');
       addActivityLog(ws, debtSync.charged ? 'book-open' : 'shopping-bag', `Pedido #${String(existing.orderNumber).padStart(3, '0')} atualizado`, `${customerName} • R$ ${total.toFixed(2).replace('.', ',')}${debtNote}`);
-      await dispatchN8nEvent(ws, 'order.updated', existing);
       saveDB(db);
-      return res.json({ success: true, order: existing, workspace: ws });
+      dispatchN8nEvent(ws, 'order.updated', existing);
+      return res.json({
+        success: true,
+        order: existing,
+        convenioBlocked: debtSync.blockedInactive ? { clientName: debtSync.client?.names?.[0] || existing.convenioClientName } : null,
+        workspace: sanitizeWorkspaceForClient(ws)
+      });
     }
 
     const maxNum = ws.orders.reduce((m, o) => Math.max(m, Number(o.orderNumber || 0)), 0);
     const order = {
-      id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `ord_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       orderNumber: maxNum + 1,
       customerName,
       customerPhone,
       items,
       total,
+      pricePending: hasPricePending,
       paymentMethod: normalizedPayment,
       deliveryAddress: String(b.deliveryAddress || '').trim(),
       notes: String(b.notes || '').trim(),
@@ -2864,11 +3784,19 @@ app.post('/api/orders', authMiddleware, async (req, res) => {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
+    const explicitNewConvName = b.convenioClientName !== undefined ? String(b.convenioClientName || '').trim() : '';
+    if (explicitNewConvName) {
+      order.convenioClientName = explicitNewConvName;
+    }
 
     ws.orders.unshift(order);
     ws.stats.ordersCreated = Number(ws.stats.ordersCreated || 0) + 1;
     if (customerPhone) upsertContactInWorkspace(ws, { phone: customerPhone, name: customerName });
-    const debtSync = syncOrderConvenioDebt(ws, order);
+    const debtSync = syncOrderConvenioDebt(
+      ws,
+      order,
+      explicitNewConvName ? { explicitConvenioClientName: explicitNewConvName } : {}
+    );
 
     // Se veio de um Lead (botão "Virar Pedido!"), promove a conversa para 'pedido' automaticamente
     const fromConvId = String(b.fromConversationId || '').trim();
@@ -2880,11 +3808,18 @@ app.post('/api/orders', authMiddleware, async (req, res) => {
       }
     }
 
-    const debtNote = debtSync.charged ? ` • 📒 Marcado no débito de ${debtSync.client?.names?.[0] || customerName}` : '';
+    const debtNote = debtSync.blockedInactive
+      ? ` • ⛔ Convênio INATIVO de ${debtSync.client?.names?.[0] || order.convenioClientName || customerName} — não debitado`
+      : (debtSync.charged ? ` • 📒 Marcado no débito de ${debtSync.client?.names?.[0] || customerName}` : '');
     addActivityLog(ws, debtSync.charged ? 'book-open' : 'shopping-bag', `Novo Pedido #${String(order.orderNumber).padStart(3, '0')} (Manual)`, `${customerName} • R$ ${total.toFixed(2).replace('.', ',')}${debtNote}`);
-    await dispatchN8nEvent(ws, 'order.created', order);
     saveDB(db);
-    res.json({ success: true, order, workspace: ws });
+    dispatchN8nEvent(ws, 'order.created', order);
+    res.json({
+      success: true,
+      order,
+      convenioBlocked: debtSync.blockedInactive ? { clientName: debtSync.client?.names?.[0] || order.convenioClientName } : null,
+      workspace: sanitizeWorkspaceForClient(ws)
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -2904,6 +3839,8 @@ app.patch('/api/orders/:id/status', authMiddleware, async (req, res) => {
 
     ord.status = nextStatus;
     ord.updatedAt = new Date().toISOString();
+    const dsEarly = syncOrderConvenioDebt(ws, ord);
+    saveDB(db);
 
     let sendRes = null;
     if (req.body?.notifyWhatsApp && ord.customerPhone) {
@@ -2914,15 +3851,21 @@ app.patch('/api/orders/:id/status', authMiddleware, async (req, res) => {
     const freshDb = loadDB();
     const freshWs = getOrCreateWorkspace(freshDb, req.user);
     const freshOrd = (freshWs.orders || []).find(o => o.id === req.params.id);
-    if (freshOrd) {
-      freshOrd.status = nextStatus;
-      freshOrd.updatedAt = ord.updatedAt;
-      syncOrderConvenioDebt(freshWs, freshOrd);
-    }
-    addActivityLog(freshWs, 'shopping-bag', `Pedido #${String(ord.orderNumber).padStart(3, '0')} → ${nextStatus.replace('_', ' ')}`, `${ord.customerName} • R$ ${Number(ord.total || 0).toFixed(2).replace('.', ',')}`);
-    await dispatchN8nEvent(freshWs, 'order.status_updated', freshOrd || ord);
+    const blockedInfo = dsEarly.blockedInactive
+      ? { clientName: dsEarly.client?.names?.[0] || (freshOrd || ord).convenioClientName }
+      : null;
+    const blockedNote = blockedInfo ? ` • ⛔ Convênio INATIVO de ${blockedInfo.clientName} — não debitado` : '';
+    addActivityLog(freshWs, 'shopping-bag', `Pedido #${String(ord.orderNumber).padStart(3, '0')} → ${nextStatus.replace('_', ' ')}`, `${ord.customerName} • R$ ${Number(ord.total || 0).toFixed(2).replace('.', ',')}${blockedNote}`);
     saveDB(freshDb);
-    res.json({ success: true, order: freshOrd || ord, sendRes, workspace: freshWs });
+    dispatchN8nEvent(freshWs, 'order.status_updated', freshOrd || ord);
+    res.json({
+      success: true,
+      waSent: Boolean(sendRes?.sent),
+      order: freshOrd || ord,
+      sendRes,
+      convenioBlocked: blockedInfo,
+      workspace: sanitizeWorkspaceForClient(freshWs)
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -2940,11 +3883,12 @@ app.post('/api/orders/:id/notify', authMiddleware, async (req, res) => {
 
     const msg = buildOrderStatusWhatsAppMessage(ws, ord);
     const sendRes = await sendWhatsAppMessage(req.user.id, ord.customerPhone, msg);
+    const waSent = Boolean(sendRes?.sent);
     const freshDb = loadDB();
     const freshWs = getOrCreateWorkspace(freshDb, req.user);
-    addActivityLog(freshWs, 'send', `Aviso do Pedido #${String(ord.orderNumber).padStart(3, '0')} enviado`, sendRes.sent ? `Entregue no WhatsApp (${ord.customerPhone})` : 'Conecte o WhatsApp para envio real.');
+    addActivityLog(freshWs, 'send', `Aviso do Pedido #${String(ord.orderNumber).padStart(3, '0')} ${waSent ? 'enviado' : 'não entregue'}`, waSent ? `Entregue no WhatsApp (${ord.customerPhone})` : (sendRes?.reason || 'Conecte o WhatsApp para envio real.'));
     saveDB(freshDb);
-    res.json({ success: true, sendRes, workspace: freshWs });
+    res.json({ success: waSent, waSent, sendRes, workspace: sanitizeWorkspaceForClient(freshWs) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -2953,10 +3897,10 @@ app.post('/api/orders/:id/notify', authMiddleware, async (req, res) => {
 app.delete('/api/orders/:id', authMiddleware, (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
-  removeOrderConvenioDebt(ws, req.params.id);
+  const removedInfo = removeOrderConvenioDebt(ws, req.params.id);
   ws.orders = (ws.orders || []).filter(o => o.id !== req.params.id);
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, refundAdjustments: removedInfo.refundAdjustments || [], workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 /* =========================================================================
@@ -2967,28 +3911,43 @@ app.get('/api/n8n/status', authMiddleware, async (req, res) => {
   res.json(n8n);
 });
 
-app.post('/api/workspace/n8n', authMiddleware, (req, res) => {
+app.post('/api/workspace/n8n', authMiddleware, requireJwtSession, (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
   const { enabled, webhookUrl } = req.body || {};
-  ws.n8n.enabled = enabled !== undefined ? Boolean(enabled) : ws.n8n.enabled;
   if (webhookUrl !== undefined) {
-    ws.n8n.webhookUrl = String(webhookUrl).trim();
+    const cleanUrl = String(webhookUrl || '').trim();
+    if (cleanUrl) {
+      const check = validateWebhookUrl(cleanUrl);
+      if (!check.valid) {
+        return res.status(400).json({ error: `URL de webhook n8n rejeitada: ${check.reason}` });
+      }
+      ws.n8n.webhookUrl = check.url;
+    } else {
+      ws.n8n.webhookUrl = '';
+    }
   }
+  if (enabled !== undefined) {
+    ws.n8n.enabled = Boolean(enabled);
+  }
+  ws.updatedAt = new Date().toISOString();
   saveDB(db);
-  res.json({ success: true, workspace: ws });
+  res.json({ success: true, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
-app.post('/api/n8n/test', authMiddleware, async (req, res) => {
+app.post('/api/n8n/test', authMiddleware, requireJwtSession, async (req, res) => {
   const db = loadDB();
   const ws = getOrCreateWorkspace(db, req.user);
-  const health = await checkN8nHealth();
-  const dispatch = await dispatchN8nEvent(ws, 'system.ping', {
-    message: 'Teste de conexão enviado pela Eternity Arcana IA!'
-  });
+  const health = await checkN8nHealth({ force: true });
+  const dispatch = await dispatchN8nEvent(
+    ws,
+    'system.ping',
+    { message: 'Teste de conexão enviado pela Eternity Arcana IA!' },
+    { awaitResult: true }
+  );
   addActivityLog(ws, 'workflow', 'Teste de conexão com n8n', health.online ? 'Motor n8n respondeu online na VPS!' : 'n8n em modo standby.');
   saveDB(db);
-  res.json({ success: true, health, dispatch, workspace: ws });
+  res.json({ success: true, health, dispatch, workspace: sanitizeWorkspaceForClient(ws) });
 });
 
 app.get('/api/n8n/workflow-template', (req, res) => {
@@ -3015,6 +3974,12 @@ app.get('*', (req, res) => {
 
 // Global error handler (silently catches bot-probed malformed URIs like /%c0/ and JSON parse errors)
 app.use((err, req, res, next) => {
+  if (err?.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ error: 'Arquivo muito grande (limite máximo de 15 MB).' });
+  }
+  if (err?.code === 'INVALID_FILE_TYPE') {
+    return res.status(400).json({ error: err.message });
+  }
   if (err instanceof URIError || err?.status === 400) {
     return res.status(400).send('Bad Request');
   }
@@ -3025,10 +3990,45 @@ app.use((err, req, res, next) => {
   return res.status(500).send('Internal Server Error');
 });
 
+let httpServer = null;
+let isShuttingDown = false;
+
+async function gracefulShutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`[Shutdown] Recebido ${signal} — salvando estado e encerrando...`);
+  try {
+    if (httpServer) {
+      await new Promise(resolve => {
+        httpServer.close(() => resolve());
+        setTimeout(resolve, 2000).unref();
+      });
+    }
+    if (canSyncToSupabase()) {
+      const flushed = await Promise.race([
+        flushSupabaseSync(),
+        new Promise(resolve => setTimeout(() => resolve('timeout'), 5000).unref())
+      ]);
+      if (flushed === 'timeout') {
+        console.warn('[Shutdown Warning]: timeout no flush final para Supabase.');
+      } else {
+        console.log('[Shutdown] Flush final para Supabase concluído.');
+      }
+    }
+  } catch (err) {
+    console.warn('[Shutdown Warning]:', err?.message || err);
+  } finally {
+    process.exit(0);
+  }
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
 // Start server after DB (Supabase or local JSON) is initialized
 initDB()
   .then(() => {
-    app.listen(PORT, '0.0.0.0', () => {
+    httpServer = app.listen(PORT, '0.0.0.0', () => {
       const supa = getSupabaseStatus();
       console.log(`🌿 Eternity Arcana IA rodando em http://0.0.0.0:${PORT} (DB: ${supa.connected ? 'Supabase PostgreSQL' : 'Local JSON'})`);
       restoreSavedSessionsOnBoot();
@@ -3037,7 +4037,7 @@ initDB()
   })
   .catch((err) => {
     console.error('[Boot DB Error]:', err.message);
-    app.listen(PORT, '0.0.0.0', () => {
+    httpServer = app.listen(PORT, '0.0.0.0', () => {
       console.log(`🌿 Eternity Arcana IA rodando em http://0.0.0.0:${PORT}`);
       restoreSavedSessionsOnBoot();
       startAutomationScheduler();

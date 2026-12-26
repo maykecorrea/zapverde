@@ -27,7 +27,7 @@ function parseMoneyVal(val = '') {
     .replace(/\.(?=\d{3}(?:[,.]|$))/g, '')
     .replace(',', '.');
   const num = parseFloat(cleaned);
-  return Number.isFinite(num) ? num : 0;
+  return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
 const MULTI_WORD_CANONICAL_RULES = [
@@ -48,6 +48,7 @@ const MULTI_WORD_CANONICAL_RULES = [
   [/\bs\/[\s-]*gas\b/g, 'sem gas'],
   [/\brefri(?:gerantes?)?\b/g, 'refrigerante'],
   [/\bguarana\s+antartica\b/g, 'guarana antarctica'],
+  [/\b(?:acqua|acua)[\s-]+vitas?\b/g, 'aquavita'],
   [/\bagua\s+de\s+coco\b/g, 'agua de coco'],
   [/\bgelo\s+de\s+coco\b/g, 'gelo de coco'],
   [/\bskol\s+beats\b/g, 'skol beats']
@@ -161,6 +162,11 @@ const TOKEN_CANON_MAP = {
   aguaa: 'agua',
   aguinha: 'agua',
   aguinhas: 'agua',
+  cristal: 'crystal',
+  krystal: 'crystal',
+  levisma: 'levissima',
+  bonafon: 'bonafont',
+  acua: 'acqua',
   minerais: 'mineral',
   galoes: 'galao',
   galaos: 'galao',
@@ -174,6 +180,8 @@ const TOKEN_CANON_MAP = {
   botijoesz: 'botijao',
   liquigaz: 'liquigas',
   ultragas: 'ultragaz',
+  copagaz: 'copagas',
+  consigas: 'consigaz',
   // Formats & attributes
   latas: 'lata',
   latinha: 'lata',
@@ -259,6 +267,12 @@ const TOKEN_CANON_MAP = {
   isqueiros: 'isqueiro',
   energeticos: 'energetico',
   enrgetico: 'energetico',
+  energtico: 'energetico',
+  energ: 'energetico',
+  bali: 'bally',
+  baly: 'bally',
+  ballys: 'bally',
+  balle: 'bally',
   dollys: 'dolly',
   doli: 'dolly',
   dollynho: 'dolly',
@@ -456,36 +470,58 @@ const STOP_WORDS_PT = new Set([
   'ta', 'to', 'esta', 'estao', 'estou', 'estamos', 'tinha', 'tava', 'foi', 'vai', 'vao', 'vou',
   'deu', 'ficou', 'custa', 'custam', 'valor', 'preco', 'precos', 'valores', 'tem', 'temos',
   'voce', 'voces', 'vc', 'vcs', 'tu', 'ai', 'aqui', 'ali', 'la', 'me', 'te', 'se', 'eu', 'ele',
-  'ela', 'eles', 'elas', 'isso', 'nisso', 'esse', 'essa', 'esses', 'essas', 'este', 'estes',
-  'estas', 'aquele', 'aquela', 'mais', 'menos', 'muito', 'muita', 'mt', 'mto', 'pouco', 'pouca',
-  'favor', 'pfv', 'pf', 'gentileza', 'pode', 'poderia', 'consegue', 'conseguem', 'arruma',
-  'quero', 'queria', 'gostaria', 'preciso', 'precisa', 'precisam', 'manda', 'mande', 'mandar',
-  'mandou', 'envia', 'envie', 'enviar', 'enviou', 'mostra', 'mostre', 'mostrar', 'passa',
-  'passe', 'passar', 'ver', 've', 'olhar', 'saber', 'sabe', 'sabem', 'dizer', 'diz', 'diga',
-  'fala', 'fale', 'falei', 'disse', 'pedi', 'pediu', 'sobre', 'foto', 'imagem', 'video', 'audio',
+  'ela', 'eles', 'elas', 'isso', 'isto', 'nisso', 'nisto', 'disso', 'disto',
+  'esse', 'essa', 'esses', 'essas', 'desse', 'dessa', 'desses', 'dessas', 'nesse', 'nessa', 'nesses', 'nessas',
+  'este', 'esta', 'estes', 'estas', 'deste', 'desta', 'destes', 'destas', 'neste', 'nesta', 'nestes', 'nestas',
+  'aquele', 'aquela', 'aqueles', 'aquelas', 'aquilo', 'daquele', 'daquela', 'daqueles', 'daquelas',
+  'naquele', 'naquela', 'naqueles', 'naquelas', 'meu', 'minha', 'meus', 'minhas', 'seu', 'sua', 'seus', 'suas',
+  'nosso', 'nossa', 'nossos', 'nossas', 'vosso', 'vossa', 'vossos', 'vossas', 'dele', 'dela', 'deles', 'delas',
+  'mais', 'menos', 'muito', 'muita', 'muitos', 'muitas', 'mt', 'mto', 'pouco', 'pouca', 'poucos', 'poucas',
+  'favor', 'pfv', 'pfvr', 'pf', 'pls', 'gentileza', 'pode', 'podem', 'poderia', 'poderiam', 'posso',
+  'consegue', 'conseguem', 'consigo', 'conseguiu', 'conseguir', 'arruma', 'deixa', 'deixar',
+  'quero', 'quer', 'querem', 'queria', 'gostaria', 'preciso', 'precisa', 'precisam', 'precisando', 'precisava',
+  'manda', 'mande', 'mandar', 'mandou', 'mandam', 'mandando', 'mando',
+  'envia', 'envie', 'enviar', 'enviou', 'enviam', 'enviando', 'envio',
+  'entrega', 'entregar', 'entregam', 'entregando', 'entrego', 'entregue',
+  'retira', 'retirar', 'retiram', 'retirando', 'retiro', 'buscar', 'busco',
+  'levar', 'levo', 'levando', 'trazer', 'traz', 'trazendo', 'trago', 'pegar', 'pego', 'pegando',
+  'comprar', 'compro', 'comprando', 'compra', 'pedir', 'pedindo', 'pedimos', 'pedem', 'encomendar', 'encomendo',
+  'separa', 'separar', 'separam', 'reserva', 'reservar', 'reservo', 'confirma', 'confirmar', 'confirmo',
+  'atende', 'atendem', 'atendendo', 'atender', 'abre', 'abrem', 'abrir', 'abrindo', 'fecha', 'fecham', 'fechando',
+  'mostra', 'mostre', 'mostrar', 'passa', 'passe', 'passar', 'passam', 'passando', 'aceitam', 'aceitando',
+  'ver', 've', 'olhar', 'saber', 'sabe', 'sabem', 'dizer', 'diz', 'diga',
+  'fala', 'fale', 'falar', 'falando', 'falei', 'disse', 'pedi', 'pediu', 'sobre', 'foto', 'imagem', 'video', 'audio',
   'tipo', 'tipos', 'opcao', 'opcoes', 'lista', 'listar', 'cardapio', 'menu', 'catalogo', 'linha',
   'linhas', 'variedade', 'variedades', 'categoria', 'categorias', 'marca', 'marcas', 'produto',
   'produtos', 'item', 'itens', 'coisa', 'coisas', 'estoque', 'cadastrado', 'cadastrados',
   'cadastrada', 'cadastradas', 'acesso', 'sistema', 'robo', 'bot', 'ia', 'atendente',
   'atendimento', 'humano', 'pessoa', 'dono', 'responsavel', 'gerente', 'loja', 'empresa',
   'pergunta', 'perguntas', 'perguntei', 'resposta', 'respostas', 'responde', 'respondeu',
-  'responder', 'entendi', 'entendeu', 'entender', 'certo', 'certa', 'errado', 'errada', 'erro',
+  'responder', 'entendi', 'entendeu', 'entender', 'certo', 'certa', 'certos', 'certas', 'errado', 'errada', 'erro',
   'errou', 'bug', 'bugado', 'bugando', 'problema', 'problemas', 'duvida', 'duvidas', 'ajuda',
   'ajudar', 'funciona', 'funcionando', 'direito', 'nada', 'ninguem', 'alguem', 'gente', 'nunca',
-  'sempre', 'comigo', 'contigo', 'hoje', 'ontem', 'amanha', 'agora', 'depois', 'antes', 'oi',
-  'ola', 'opa', 'eae', 'ei', 'alo', 'bom', 'dia', 'boa', 'tarde', 'noite', 'tudo', 'todo', 'toda',
+  'sempre', 'comigo', 'contigo', 'consigo', 'hoje', 'ontem', 'amanha', 'agora', 'depois', 'antes',
+  'manha', 'tarde', 'noite', 'semana', 'mes', 'ano', 'sabado', 'domingo', 'segunda', 'terca', 'quarta', 'quinta', 'sexta', 'feriado',
+  'cedo', 'logo', 'daqui', 'rapidinho', 'rapido', 'rapida', 'urgente', 'pronta', 'pronto', 'pouquinho',
+  'oi', 'ola', 'opa', 'eae', 'ei', 'alo', 'bom', 'dia', 'boa', 'tudo', 'todo', 'toda',
   'todos', 'todas', 'td', 'bem', 'blz', 'beleza', 'salve', 'vlw', 'obg', 'obrigado', 'obrigada',
-  'desculpa', 'espera', 'calma', 'pessoal', 'amigo', 'amiga', 'chefe', 'irmao', 'cara', 'mano',
+  'desculpa', 'desculpe', 'perdao', 'licenca', 'espera', 'calma', 'pessoal', 'amigo', 'amiga', 'chefe', 'irmao', 'cara', 'mano',
   'galera', 'moco', 'moca', 'patrao', 'tamo', 'disponivel', 'disponiveis', 'vende', 'vendem',
-  'vender', 'vendendo', 'trabalha', 'trabalham', 'mesmo', 'ainda', 'ja', 'nao', 'n', 'sim', 'so',
-  'apenas', 'mim', 'tambem', 'tb', 'tbm', 'eh', 'pq', 'porque', 'como', 'onde', 'quando', 'sera',
+  'vender', 'vendendo', 'trabalha', 'trabalham', 'trabalhando', 'mesmo', 'mesma', 'mesmos', 'mesmas',
+  'ainda', 'ja', 'nao', 'n', 'sim', 'so', 'apenas', 'somente', 'talvez', 'quase', 'ate', 'desde', 'entre',
+  'mim', 'tambem', 'tb', 'tbm', 'eh', 'pq', 'porque', 'como', 'onde', 'quando', 'sera',
   'ter', 'existe', 'existem', 'fazer', 'faz', 'fiz', 'fez', 'fechar', 'algum', 'alguma', 'alguns',
-  'algumas', 'algo', 'outra', 'outro', 'outras', 'outros', 'qualquer', 'boas', 'bons', 'melhor',
-  'barata', 'barato', 'caro', 'diferente', 'especial', 'trincando', 'fria', 'frio', 'quente',
-  'aceita', 'fica', 'tempo', 'hora', 'horas', 'minuto', 'minutos', 'vez', 'vezes', 'jeito',
+  'algumas', 'algo', 'outra', 'outro', 'outras', 'outros', 'qualquer', 'varios', 'varias',
+  'boas', 'bons', 'melhor', 'pior', 'maior', 'menor',
+  'barata', 'barato', 'baratas', 'baratos', 'caro', 'cara', 'caras', 'caros',
+  'diferente', 'especial', 'trincando', 'fria', 'frias', 'frio', 'frios', 'quente', 'quentes',
+  'gelada', 'geladas', 'gelado', 'gelados', 'geladinha', 'geladinhas', 'geladinho', 'geladinhos', 'gelando', 'gelar',
+  'fresca', 'fresco', 'viagem', 'churrasco', 'festa', 'reuniao', 'escritorio', 'trabalho', 'moro', 'perto', 'longe',
+  'aceita', 'fica', 'ficam', 'ficando', 'ficar', 'sai', 'sair', 'saindo', 'chega', 'chegar', 'chegando', 'demora', 'demorar',
+  'tempo', 'hora', 'horas', 'minuto', 'minutos', 'vez', 'vezes', 'jeito', 'modo', 'forma', 'lado', 'parte',
   'certeza', 'sentido', 'motivo', 'razao', 'ideia', 'nocao', 'pressa', 'fome', 'sede', 'novidade',
-  'cada', 'tanto', 'tanta', 'aqui', 'nesse', 'nessa', 'desse', 'dessa', 'deste', 'desta', 'com',
-  'qualidade', 'pior', 'maior', 'menor', 'real', 'reais', 'conta', 'favor', 'tipo'
+  'cada', 'tanto', 'tanta', 'tantos', 'tantas', 'proprio', 'propria', 'proprios', 'proprias',
+  'qualidade', 'real', 'reais', 'conta', 'un', 'unid', 'und', 'uni', 'unidade', 'unidades', 'fechado', 'fechada'
 ]);
 
 const GENERIC_DRINK_WORDS = new Set([
@@ -511,25 +547,37 @@ const NON_PRODUCT_AVAIL_WORDS = new Set([
 
 const STOCK_ITEM_FORBIDDEN_WORDS = new Set([
   'vc', 'voce', 'vcs', 'tu', 'n', 'nao', 'num', 'todos', 'todas', 'tudo', 'todo', 'toda',
+  'aquele', 'aquela', 'aqueles', 'aquelas', 'aquilo', 'daquele', 'daquela', 'daqueles', 'daquelas',
+  'naquele', 'naquela', 'naqueles', 'naquelas', 'esse', 'essa', 'esses', 'essas', 'desse', 'dessa', 'desses', 'dessas',
+  'nesse', 'nessa', 'nesses', 'nessas', 'este', 'esta', 'estes', 'estas', 'isso', 'isto',
   'acesso', 'pergunta', 'perguntas', 'perguntei', 'responde', 'respondeu', 'responder',
   'entendi', 'entendeu', 'entender', 'produto', 'produtos', 'sistema', 'robo', 'bot', 'ia',
   'atendente', 'atendimento', 'bug', 'bugado', 'bugando', 'erro', 'errou', 'errado',
   'problema', 'certeza', 'ajuda', 'ajudar', 'consegue', 'conseguem', 'direito', 'ninguem',
-  'alguem', 'gente', 'vergonha', 'absurdo', 'repetir', 'parar', 'catalogo', 'cardapio', 'menu'
+  'alguem', 'gente', 'vergonha', 'absurdo', 'repetir', 'parar', 'catalogo', 'cardapio', 'menu',
+  'entrega', 'entregar', 'entregam', 'retirada', 'retirar', 'desconto', 'frete', 'taxa', 'prazo',
+  'horario', 'tempo', 'endereco', 'pagamento', 'pix', 'cartao', 'convenio', 'fiado', 'dinheiro',
+  'troco', 'bairro', 'cidade', 'feriado', 'aberto', 'aberta', 'fechado', 'fechada',
+  'figurinha', 'figurinhas', 'foto', 'fotos', 'video', 'videos', 'imagem', 'imagens',
+  'audio', 'audios', 'sticker'
 ]);
 
 function isSuspiciousStockItemLabel(label = '') {
   const norm = normalizeSearchText(label);
   if (!norm || norm.length < 2) return true;
   const words = norm.split(' ').filter(Boolean);
-  if (words.length === 0 || words.length > 5) return true;
+  if (words.length === 0 || words.length > 8) return true;
   if (words.some(w => STOCK_ITEM_FORBIDDEN_WORDS.has(w))) return true;
   return false;
 }
 
 function isCourtesyOrAckMessage(raw = '') {
-  const norm = normalizeSearchText(raw);
-  if (!norm) return false;
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  const norm = normalizeSearchText(trimmed);
+  if (!norm) {
+    return /\p{Extended_Pictographic}/u.test(trimmed);
+  }
   return /^(?:nao\s+tem\s+problema|n\s+tem\s+problema|sem\s+problema|tranquilo|tudo\s+certo|de\s+boa|obrigado|obrigada|obg|valeu|vlw|brigado|brigada|ok|okay|blz|beleza|show|top|perfeito|maravilha|entendi|otimo|otima|pode\s+deixar|tabom|ta\s+bom|tudo\s+bem|joia)(?:\s+(?:obrigado|obrigada|obg|vlw|valeu|blz|beleza|amigo|amiga|querida|clara|viu|ta))?$/.test(norm);
 }
 
@@ -643,8 +691,8 @@ function extractCleanItemName(raw = '', fallback = '') {
     /^(?:vc|voc[eê]|voc[eê]s|vcs)\s+(?:tem|t[eê]m|vendem|vende|trabalham\s+com|trabalha\s+com)\s+/i,
     /^(?:me\s+(?:manda|mande|envia|envie|v[eê]|mostra|mostre|passa|passe)\s+)/i,
     /^(?:a\s+)?(?:foto|imagem)\s+(?:d[aoe]s?\s+)?/i,
-    /^(?:tem|t[eê]m|vende|vendem|trabalha\s+com|trabalham\s+com|quero|queria|gostaria\s+de|preciso\s+de|manda|mande|separa|bota|coloca|ve)\s+(?:por\s+acaso\s+|ai\s+|a[ií]\s+|aqui\s+|um\s+|uma\s+|uns\s+|umas\s+|o\s+|a\s+|os\s+|as\s+)?/i,
-    /^(?:um|uma|uns|umas|o|a|os|as)\s+/i
+    /^(?:tem|t[eê]m|vende|vendem|trabalha\s+com|trabalham\s+com|quero|queria|gostaria\s+de|preciso\s+de|manda|mande|separa|bota|coloca|ve)\s+(?:por\s+acaso\s+|ai\s+|a[ií]\s+|aqui\s+|aquel[ea]s?\s+|ess[ea]s?\s+|est[ea]s?\s+|um\s+|uma\s+|uns\s+|umas\s+|o\s+|a\s+|os\s+|as\s+)?/i,
+    /^(?:aquel[ea]s?|ess[ea]s?|est[ea]s?|daquel[ea]s?|dess[ea]s?|dest[ea]s?|um|uma|uns|umas|o|a|os|as)\s+/i
   ];
   for (let pass = 0; pass < 4; pass++) {
     const before = s;
@@ -1209,10 +1257,16 @@ function retrieveCatalogForQuery(products = [], {
   // Check if owner already confirmed this exact out-of-menu item
   const matchesOwnerConfirmed = (() => {
     if (!pendingStockCheck || pendingStockCheck.status !== 'owner_confirmed' || !pendingStockCheck.itemName) return false;
-    const pToks = getDistinctiveQueryTokens(canonicalizeQueryTokens(pendingStockCheck.itemName));
+    const itemNorm = normalizeSearchText(pendingStockCheck.itemName);
+    if (itemNorm.length >= 3 && normIn.includes(itemNorm)) return true;
+    const pToks = Array.from(new Set(getDistinctiveQueryTokens(canonicalizeQueryTokens(pendingStockCheck.itemName))));
     if (pToks.length === 0) return false;
+    const qDistinct = Array.from(new Set(getDistinctiveQueryTokens(tokens)));
     const tSet = new Set(tokens);
-    return pToks.some(pt => tSet.has(pt));
+    const hits = pToks.filter(pt => tSet.has(pt)).length;
+    const maxDistinct = Math.max(pToks.length, qDistinct.length);
+    const required = maxDistinct >= 2 ? 2 : 1;
+    return hits >= required;
   })();
 
   // Verify out-of-menu candidates dynamically against activeProducts (respecting category!)
@@ -1224,7 +1278,7 @@ function retrieveCatalogForQuery(products = [], {
 
     const realMatch = hintToks.length > 0
       ? categoryPool.filter(p => {
-          const pSet = new Set(canonicalizeQueryTokens(p?.name || ''));
+          const pSet = new Set(canonicalizeQueryTokens(`${p?.name || ''} ${p?.category || ''}`));
           return hintToks.every(ht => pSet.has(ht));
         })
       : [];
@@ -1309,8 +1363,9 @@ function retrieveCatalogForQuery(products = [], {
   if (isExplicitAvailAsk && !matchesOwnerConfirmed && distinctTokens.length > 0) {
     const unmatchedDistinct = distinctTokens.filter(dt =>
       !pool.some(p => {
-        const pNorm = normalizeSearchText(p?.name || '');
-        const pToks = canonicalizeQueryTokens(p?.name || '');
+        const pCombined = `${p?.name || ''} ${p?.category || ''}`;
+        const pNorm = normalizeSearchText(pCombined);
+        const pToks = canonicalizeQueryTokens(pCombined);
         return pToks.includes(dt) || (dt.length >= 4 && pNorm.includes(dt));
       })
     );
@@ -1323,7 +1378,12 @@ function retrieveCatalogForQuery(products = [], {
       (isMultiBrand ? matchedBrands.map(b => b.category) : [classification.matchedCategory || ''])
         .flatMap(ck => canonicalizeQueryTokens(ck))
     );
-    const trulyMissing = unmatchedDistinct.filter(dt => !brandTokSet.has(dt) && !catTokSet.has(dt));
+    const trulyMissing = unmatchedDistinct.filter(dt =>
+      !brandTokSet.has(dt) &&
+      !catTokSet.has(dt) &&
+      !NON_PRODUCT_AVAIL_WORDS.has(dt) &&
+      !STOP_WORDS_PT.has(dt)
+    );
     // Trigger stock_check ONLY if every trulyMissing token looks like a real product/flavor word (not meta/conversational)
     const missingCleanLabel = trulyMissing.length > 0
       ? (classification.matchedBrand
@@ -1419,8 +1479,9 @@ function retrieveCatalogForQuery(products = [], {
   if (!classification.matchedCategory && !classification.matchedBrand) {
     if (distinctTokens.length > 0) {
       const tokenMatches = pool.filter(p => {
-        const pNorm = normalizeSearchText(p?.name || '');
-        const pSet = new Set(canonicalizeQueryTokens(p?.name || ''));
+        const pCombined = `${p?.name || ''} ${p?.category || ''}`;
+        const pNorm = normalizeSearchText(pCombined);
+        const pSet = new Set(canonicalizeQueryTokens(pCombined));
         return distinctTokens.every(dt => pSet.has(dt) || (dt.length >= 4 && pNorm.includes(dt)));
       });
       if (tokenMatches.length === 0) {
@@ -1457,8 +1518,9 @@ function retrieveCatalogForQuery(products = [], {
     const extraDistinct = distinctTokens.filter(dt => !brandSet.has(dt) && !catSet.has(dt));
     if (extraDistinct.length > 0) {
       const narrowed = pool.filter(p => {
-        const pNorm = normalizeSearchText(p?.name || '');
-        const pSet = new Set(canonicalizeQueryTokens(p?.name || ''));
+        const pCombined = `${p?.name || ''} ${p?.category || ''}`;
+        const pNorm = normalizeSearchText(pCombined);
+        const pSet = new Set(canonicalizeQueryTokens(pCombined));
         return extraDistinct.every(dt => pSet.has(dt) || (dt.length >= 4 && pNorm.includes(dt)));
       });
       if (narrowed.length > 0) pool = narrowed;
@@ -1740,6 +1802,8 @@ function productSatisfiesQueryConstraints(product, classification, matchedBrands
   if (attrs.wantsBarril && !hasBarrilFlag(product.name || '')) return false;
   if (attrs.wantsLatao && !hasLataoFlag(product.name || '')) return false;
   if (attrs.wantsLata && !attrs.wantsLatao && !hasLataOnlyFlag(product.name || '')) return false;
+  if (attrs.wantsPet && !hasPetFlag(product.name || '')) return false;
+  if (attrs.wantsVidro && !hasVidroFlag(product.name || '')) return false;
   if (attrs.wantsComGas && !hasComGasFlag(product.name || '')) return false;
   if (attrs.wantsSemGas && !hasSemGasFlag(product.name || '')) return false;
 
@@ -2250,7 +2314,13 @@ function buildDeterministicCatalogReply({
     if (remaining > 0) {
       lines.push('', `_...e mais ${remaining} opção(ões) disponível(is) dessas marcas!_`);
     }
-    lines.push('', 'Vou mandar a foto de cada item em ordem logo abaixo! Qual você quer? 😊');
+    const hasAnyPhoto = showcase.some(p => Boolean(p && p.imageUrl));
+    lines.push(
+      '',
+      hasAnyPhoto
+        ? 'Vou mandar a foto de cada item em ordem logo abaixo! Qual você quer? 😊'
+        : 'Qual você quer? 😊'
+    );
     const reply = lines.join('\n');
 
     return {
@@ -2315,9 +2385,315 @@ function buildDeterministicCatalogReply({
   };
 }
 
+function hasStrictCatalogCandidate(candidates = [], classification = null, incomingText = '') {
+  if (!Array.isArray(candidates) || candidates.length === 0 || !classification) return false;
+  if (classification.isOutOfMenuCandidate) return false;
+  const tokens = canonicalizeQueryTokens(incomingText);
+  const matchedBrands = getAllMatchedBrands(tokens, tokens.join(' '));
+  const attrs = classification.attributes || {};
+  const brandSet = new Set(
+    (matchedBrands.length > 0 ? matchedBrands.map(b => b.key) : [classification.matchedBrand || ''])
+      .flatMap(bk => canonicalizeQueryTokens(bk))
+  );
+  const catSet = new Set(
+    (matchedBrands.length > 0 ? matchedBrands.map(b => b.category) : [classification.matchedCategory || ''])
+      .flatMap(ck => canonicalizeQueryTokens(ck))
+  );
+  const requiredDistinct = getDistinctiveQueryTokens(tokens).filter(dt => !brandSet.has(dt) && !catSet.has(dt));
+  const hasGuaranaBrand = matchedBrands.some(b => b.key === 'Guaraná Antarctica');
+  const flavorOrColor = tokens.filter(t => {
+    if (hasGuaranaBrand && t === 'guarana') return false;
+    return FLAVOR_TOKENS.has(t) || VARIANT_COLOR_TOKENS.has(t);
+  });
+
+  return candidates.some(prod => {
+    if (!prod || prod.active === false) return false;
+    if (!productSatisfiesQueryConstraints(prod, classification, matchedBrands)) return false;
+    const pSizes = extractSizes(prod.name || '');
+    if (Array.isArray(attrs.sizes) && attrs.sizes.length > 0) {
+      if (pSizes.length === 0 || !attrs.sizes.some(sz => pSizes.includes(sz))) return false;
+    }
+    const pCombined = `${prod.name || ''} ${prod.category || ''}`;
+    const pNorm = normalizeSearchText(pCombined);
+    const pSet = new Set(canonicalizeQueryTokens(pCombined));
+    if (flavorOrColor.length > 0 && !flavorOrColor.every(ft => pSet.has(ft))) return false;
+    if (requiredDistinct.length > 0 && !requiredDistinct.every(dt => pSet.has(dt) || (dt.length >= 4 && pNorm.includes(dt)))) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function isShortContinuationMessage(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return false;
+  const words = norm.split(' ').filter(Boolean);
+  if (words.length === 0 || words.length > 4) return false;
+  if (isMetaOrComplaintMessage(raw) || isCourtesyOrAckMessage(raw) || isCatalogOverviewQuery(raw)) return false;
+  const cls = classifyQueryIntent(raw);
+  if (['greeting', 'store_info', 'payment_info', 'appointment_candidate', 'catalog_overview', 'meta_complaint'].includes(cls.intent)) {
+    return false;
+  }
+  if (cls.matchedBrand || cls.matchedCategory || cls.isOutOfMenuCandidate || (cls.attributes?.sizes || []).length > 0) {
+    return false;
+  }
+  return /^(?:(?:pra|para)\s+mim|por\s+favor|pfv|pfvr|pf|esses?|essas?|aquel[ea]s?|iss?o|tudo\s+isso|todos?\s+esses?|tem|vc\s+tem|voces\s+tem|consegue|pode\s+ver|ve\s+pra\s+mim|e\s*ai|eai|no\s+caso|desses?|dessas?|pra\s+hoje|pra\s+agora|agora|hoje|sim|nao)(?:\s+(?:por\s+favor|pfv|ai|aqui|mesmo|hoje|agora))?$/.test(norm);
+}
+
+function hasIndependentItemSignal(seg = '') {
+  const toks = canonicalizeQueryTokens(seg);
+  if (toks.length === 0) return false;
+  if (toks.every(t => FLAVOR_TOKENS.has(t) || VARIANT_COLOR_TOKENS.has(t) || STOP_WORDS_PT.has(t))) {
+    return false;
+  }
+  const cls = classifyQueryIntent(seg);
+  if (cls.matchedBrand || cls.matchedCategory || cls.isOutOfMenuCandidate || (cls.attributes?.sizes || []).length > 0) {
+    return true;
+  }
+  if (/^\s*\d+\s*x?\s+[a-zà-ÿ]{3,}/i.test(String(seg || '').trim())) return true;
+  return getDistinctiveQueryTokens(toks).length >= 1;
+}
+
+function splitMultiItemQuery(raw = '') {
+  const cleaned = String(raw || '').replace(/\r/g, '').trim();
+  if (!cleaned) return [];
+
+  // Step 1: hard list separators (newline, semicolon, comma, bullet, plus)
+  const roughParts = cleaned
+    .split(/(?:\n+|;|,|•|\s+\+\s+)/)
+    .map(p => p.trim())
+    .filter(Boolean);
+
+  // Step 2: smart split on " e " ONLY when both sides look like distinct items (never split "pêssego e morango"!)
+  const segments = [];
+  for (const part of roughParts) {
+    const tokensE = part.split(/\s+e\s+/i).map(x => x.trim()).filter(Boolean);
+    if (tokensE.length <= 1) {
+      segments.push(part);
+      continue;
+    }
+    let acc = tokensE[0];
+    for (let i = 1; i < tokensE.length; i++) {
+      const next = tokensE[i];
+      if (hasIndependentItemSignal(acc) && hasIndependentItemSignal(next)) {
+        segments.push(acc);
+        acc = next;
+      } else {
+        acc = `${acc} e ${next}`;
+      }
+    }
+    if (acc) segments.push(acc);
+  }
+
+  // Filter out pure conversational fluff segments (e.g. "oi", "por favor", "pra mim")
+  const itemSegments = segments
+    .map(seg => seg
+      .replace(/^(?:oi+|ol[aá]+|bom\s+dia|boa\s+tarde|boa\s+noite|por\s+favor|pfv|quero|queria|gostaria\s+de|preciso\s+de|me\s+manda|manda|envia|vc\s+tem|voc[eê]s?\s+t[eê]m|tem)\s+/i, '')
+      .replace(/\s+(?:pra\s+mim|para\s+mim|por\s+favor|pfv|pfvr|pf|a[ií]|aqui|hoje|agora)[?!.,]*$/i, '')
+      .replace(/[?!.,;:]+$/g, '')
+      .trim()
+    )
+    .filter(seg => {
+      if (!seg || seg.length < 2) return false;
+      const cls = classifyQueryIntent(seg);
+      return Boolean(
+        cls.matchedBrand ||
+        cls.matchedCategory ||
+        cls.isOutOfMenuCandidate ||
+        (cls.attributes?.sizes || []).length > 0 ||
+        getDistinctiveQueryTokens(canonicalizeQueryTokens(seg)).length > 0
+      );
+    });
+
+  return itemSegments.slice(0, 12);
+}
+
+function resolveSegmentProducts(activeProducts = [], seg = '') {
+  const ret = retrieveCatalogForQuery(activeProducts, { incomingText: seg, maxCount: 10 });
+  if (!ret.isOutOfMenu && hasStrictCatalogCandidate(ret.candidates, ret.classification, seg)) {
+    const matchedBrands = getAllMatchedBrands(canonicalizeQueryTokens(seg), canonicalizeQueryTokens(seg).join(' '));
+    const exactPool = ret.candidates.filter(p => productSatisfiesQueryConstraints(p, ret.classification, matchedBrands));
+    const finalMatches = (exactPool.length > 0 ? exactPool : ret.candidates).slice(0, 5);
+    return {
+      requested: seg,
+      classification: ret.classification,
+      isOutOfMenu: false,
+      matches: finalMatches
+    };
+  }
+
+  // Secondary check: multi-flavor query on an existing brand/category (e.g. "energético bally pêssego e morango" when flavors are separate SKUs)
+  const segToks = canonicalizeQueryTokens(seg);
+  const flavors = segToks.filter(t => FLAVOR_TOKENS.has(t));
+  if (flavors.length >= 2) {
+    const flavorSet = new Set(flavors);
+    const nonFlavorDistinct = getDistinctiveQueryTokens(segToks).filter(t => !flavorSet.has(t));
+    const searchPool = (!ret.isOutOfMenu && ret.candidates.length > 0) ? ret.candidates : activeProducts;
+    const flavorHits = searchPool.filter(p => {
+      const pCombined = `${p?.name || ''} ${p?.category || ''}`;
+      const pNorm = normalizeSearchText(pCombined);
+      const pSet = new Set(canonicalizeQueryTokens(pCombined));
+      const baseOk = nonFlavorDistinct.length === 0
+        ? (!ret.isOutOfMenu && ret.candidates.length > 0)
+        : nonFlavorDistinct.every(dt => pSet.has(dt) || (dt.length >= 4 && pNorm.includes(dt)));
+      return baseOk && flavors.some(f => pSet.has(f));
+    });
+    if (flavorHits.length > 0) {
+      return {
+        requested: seg,
+        classification: ret.classification,
+        isOutOfMenu: false,
+        matches: flavorHits.slice(0, 6)
+      };
+    }
+  }
+
+  return {
+    requested: seg,
+    classification: ret.classification,
+    isOutOfMenu: true,
+    matches: []
+  };
+}
+
+function analyzeRequestedItemsAgainstCatalog(products = [], { incomingText = '', history = [] } = {}) {
+  const activeProducts = (Array.isArray(products) ? products : []).filter(p => p && p.active !== false);
+  let effectiveText = String(incomingText || '').trim();
+  let usedHistoryContext = false;
+
+  // If current message is a short continuation ("Pra mim", "Esses", "Tem?"), pull trailing unanswered customer message(s)
+  if (isShortContinuationMessage(effectiveText) && Array.isArray(history) && history.length > 0) {
+    const collected = [];
+    for (let i = history.length - 1; i >= Math.max(0, history.length - 5); i--) {
+      const m = history[i];
+      if (!m || !m.text) continue;
+      if (m.sender === 'customer') {
+        const segs = splitMultiItemQuery(m.text);
+        if (segs.length > 0) {
+          collected.unshift(m.text);
+          // Stop once we collected a substantive request message (unless consecutive customer msgs)
+          if (i > 0 && history[i - 1]?.sender !== 'customer') break;
+        }
+      } else if (collected.length > 0) {
+        break;
+      } else {
+        // Skip only if assistant gave no catalog pricing yet (e.g. greeting/bogus fallback)
+        if (m.text.includes('R$')) break;
+      }
+    }
+    if (collected.length > 0) {
+      effectiveText = collected.join('\n');
+      usedHistoryContext = true;
+    }
+  }
+
+  const segments = splitMultiItemQuery(effectiveText);
+  const items = [];
+  const availableMatches = [];
+  const soldOutMatches = [];
+  const allCandidates = [];
+  const missingItems = [];
+  const seenAvail = new Set();
+  const seenSoldOut = new Set();
+  const seenAll = new Set();
+
+  for (const seg of segments) {
+    const res = resolveSegmentProducts(activeProducts, seg);
+    if (!res.isOutOfMenu && res.matches.length > 0) {
+      const availInSeg = res.matches.filter(p => p.availability !== 'esgotado');
+      const soldOutInSeg = res.matches.filter(p => p.availability === 'esgotado');
+      for (const p of res.matches) {
+        if (p?.id && !seenAll.has(p.id)) {
+          seenAll.add(p.id);
+          allCandidates.push(p);
+        }
+      }
+      if (availInSeg.length > 0) {
+        const hasLow = availInSeg.every(p => p.availability === 'ultimas_unidades');
+        for (const p of availInSeg) {
+          if (p?.id && !seenAvail.has(p.id)) {
+            seenAvail.add(p.id);
+            availableMatches.push(p);
+          }
+        }
+        items.push({
+          requested: seg,
+          status: hasLow ? 'low_stock' : 'available',
+          matches: availInSeg,
+          isOutOfMenu: false
+        });
+      } else {
+        for (const p of soldOutInSeg) {
+          if (p?.id && !seenSoldOut.has(p.id)) {
+            seenSoldOut.add(p.id);
+            soldOutMatches.push(p);
+          }
+        }
+        items.push({
+          requested: seg,
+          status: 'sold_out',
+          matches: soldOutInSeg,
+          isOutOfMenu: false
+        });
+      }
+    } else {
+      missingItems.push({ requested: seg });
+      items.push({
+        requested: seg,
+        status: 'not_found',
+        matches: [],
+        isOutOfMenu: true
+      });
+    }
+  }
+
+  const lines = [];
+  if (items.length > 0) {
+    const availItems = items.filter(it => it.status === 'available' || it.status === 'low_stock');
+    const soldItems = items.filter(it => it.status === 'sold_out');
+    if (availItems.length > 0) {
+      lines.push('✅ JÁ CADASTRADOS E DISPONÍVEIS NO MENU (PROIBIDO dizer "vou verificar" ou "não temos"! Confirme agora que temos e informe preço/detalhes reais!):');
+      for (const it of availItems) {
+        const desc = it.matches.slice(0, 3).map(p => `[ID: ${p.id}] ${p.name} (${p.price ? `R$ ${p.price}` : 'Sob consulta'}${p.pixPrice ? ` | Pix: R$ ${p.pixPrice}` : ''} | ${p.availability === 'ultimas_unidades' ? 'ÚLTIMAS UNIDADES' : 'DISPONÍVEL'})`).join(' ; ');
+        lines.push(`  • "${it.requested}" -> ${desc}`);
+      }
+    }
+    if (soldItems.length > 0) {
+      lines.push('⚠️ CADASTRADOS, MAS ESGOTADOS NO MENU (informe que está esgotado no momento):');
+      for (const it of soldItems) {
+        lines.push(`  • "${it.requested}" -> ${it.matches.slice(0, 2).map(p => p.name).join(' ; ')}`);
+      }
+    }
+    if (missingItems.length > 0) {
+      lines.push('❓ NÃO ENCONTRADOS NO CATÁLOGO (SOMENTE estes itens vão para verificação com o dono!):');
+      for (const m of missingItems) {
+        lines.push(`  • "${m.requested}"`);
+      }
+    }
+  }
+
+  return {
+    effectiveText,
+    usedHistoryContext,
+    isMultiItem: segments.length >= 2,
+    items,
+    availableMatches,
+    soldOutMatches,
+    missingItems,
+    allCandidates,
+    summaryPromptBlock: lines.join('\n')
+  };
+}
+
 module.exports = {
   normalizeSearchText,
   canonicalizeQueryTokens,
+  getDistinctiveQueryTokens,
+  productSatisfiesQueryConstraints,
+  hasStrictCatalogCandidate,
+  isShortContinuationMessage,
+  splitMultiItemQuery,
+  analyzeRequestedItemsAgainstCatalog,
   classifyQueryIntent,
   retrieveCatalogForQuery,
   validateMatchedProductsForReply,
@@ -2331,6 +2707,10 @@ module.exports = {
   selectOrderedShowcaseProducts,
   extractSortableSizeMl,
   extractSizes,
+  hasZeroFlag,
+  hasRetornavelFlag,
+  hasComGasFlag,
+  hasSemGasFlag,
   isInternalCodeOnlyDesc,
   formatProductCardCaption,
   parseMoneyVal

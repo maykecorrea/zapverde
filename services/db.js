@@ -19,6 +19,18 @@ let dbCache = null;
 let pendingSyncTimer = null;
 let isSyncing = false;
 let syncQueuedAgain = false;
+let activeSyncPromise = null;
+let supabaseLoadState = 'idle'; // 'idle' | 'ok' | 'failed'
+let warnedBlockedSync = false;
+
+function canSyncToSupabase() {
+  return Boolean(getSupabaseConfig().enabled && supabaseLoadState === 'ok');
+}
+
+function setSupabaseLoadOk(ok) {
+  supabaseLoadState = ok ? 'ok' : 'failed';
+  if (ok) warnedBlockedSync = false;
+}
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -44,45 +56,96 @@ function readLocalJson() {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
-    if (!parsed.users) parsed.users = [];
-    if (!parsed.workspaces) parsed.workspaces = {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Estrutura JSON inválida em db.json');
+    }
+    if (!Array.isArray(parsed.users)) parsed.users = [];
+    if (!parsed.workspaces || typeof parsed.workspaces !== 'object' || Array.isArray(parsed.workspaces)) {
+      parsed.workspaces = {};
+    }
     return parsed;
   } catch (err) {
-    console.error('[DB Load Error]:', err.message);
+    const backupPath = `${DB_PATH}.corrupt.${Date.now()}`;
+    try {
+      fs.copyFileSync(DB_PATH, backupPath);
+      console.error(`[DB Load Error]: ${err.message} — backup salvo em ${backupPath}`);
+    } catch (copyErr) {
+      console.error(`[DB Load Error]: ${err.message} — falha ao criar backup (${copyErr.message})`);
+    }
     return getDefaultDB();
   }
 }
 
 function writeLocalJson(db) {
   ensureDataDir();
-  const tmpPath = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpPath, DB_PATH);
+  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+    fs.renameSync(tmpPath, DB_PATH);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch (_) {}
+    throw err;
+  }
+}
+
+function logBlockedSyncWarning() {
+  if (warnedBlockedSync) return;
+  warnedBlockedSync = true;
+  console.warn(`[Supabase Sync Blocked]: sync remoto bloqueado (supabaseLoadState=${supabaseLoadState}) para evitar apagar dados remotos. Operando em modo local degradado até novo carregamento bem-sucedido.`);
 }
 
 async function flushSupabaseSync() {
-  if (!getSupabaseConfig().enabled || !dbCache) return;
+  if (pendingSyncTimer) {
+    clearTimeout(pendingSyncTimer);
+    pendingSyncTimer = null;
+  }
+  if (!getSupabaseConfig().enabled || !dbCache) return false;
+  if (!canSyncToSupabase()) {
+    logBlockedSyncWarning();
+    return false;
+  }
   if (isSyncing) {
     syncQueuedAgain = true;
-    return;
+    return activeSyncPromise || false;
   }
   isSyncing = true;
-  try {
-    const snapshot = JSON.parse(JSON.stringify(dbCache));
-    await syncAllToSupabase(snapshot);
-  } finally {
-    isSyncing = false;
-    if (syncQueuedAgain) {
-      syncQueuedAgain = false;
-      setTimeout(flushSupabaseSync, 400);
+  const run = (async () => {
+    let lastResult = false;
+    try {
+      do {
+        syncQueuedAgain = false;
+        let snapshot;
+        try {
+          snapshot = JSON.parse(JSON.stringify(dbCache));
+        } catch (cloneErr) {
+          console.warn('[Supabase Sync Clone Warning]:', cloneErr?.message || cloneErr);
+          return false;
+        }
+        lastResult = await syncAllToSupabase(snapshot);
+      } while (syncQueuedAgain && getSupabaseConfig().enabled && dbCache && canSyncToSupabase());
+      return lastResult;
+    } finally {
+      isSyncing = false;
+      activeSyncPromise = null;
     }
-  }
+  })();
+  activeSyncPromise = run;
+  return run;
 }
 
 function scheduleSupabaseSync() {
   if (!getSupabaseConfig().enabled) return;
-  clearTimeout(pendingSyncTimer);
+  if (!canSyncToSupabase()) {
+    logBlockedSyncWarning();
+    return;
+  }
+  if (pendingSyncTimer) {
+    clearTimeout(pendingSyncTimer);
+  }
   pendingSyncTimer = setTimeout(() => {
+    pendingSyncTimer = null;
     flushSupabaseSync().catch(() => {});
   }, 1200);
 }
@@ -91,25 +154,53 @@ function scheduleSupabaseSync() {
  * Inicializa o banco de dados no boot do servidor:
  * - Se SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY estiverem configurados, carrega do Supabase.
  * - Se o Supabase ainda estiver vazio mas houver dados locais em data/db.json, migra automaticamente!
+ * - Se o carregamento do Supabase falhar, bloqueia syncs remotos até novo carregamento bem-sucedido.
  */
 async function initDB() {
   ensureDataDir();
   const localData = readLocalJson();
 
   if (getSupabaseConfig().enabled) {
-    const remoteData = await loadAllFromSupabase();
+    let remoteData = null;
+    try {
+      remoteData = await loadAllFromSupabase();
+    } catch (err) {
+      remoteData = null;
+      console.warn('[Supabase Boot Warning]: erro ao carregar Supabase:', err.message);
+    }
+
     if (remoteData) {
+      setSupabaseLoadOk(true);
       if (remoteData.users.length === 0 && localData.users.length > 0) {
         console.log(`[Supabase Boot] Migrando automaticamente ${localData.users.length} usuário(s) locais para o Supabase...`);
         dbCache = localData;
         await syncAllToSupabase(localData);
       } else {
+        // Preserve local activityLogs when Supabase returns empty logs (activity_logs is transient/local)
+        for (const [userId, remoteWs] of Object.entries(remoteData.workspaces || {})) {
+          if (!remoteWs || (Array.isArray(remoteWs.activityLogs) && remoteWs.activityLogs.length > 0)) continue;
+          const localWs = localData.workspaces?.[userId];
+          if (
+            localWs &&
+            (!remoteWs.id || !localWs.id || localWs.id === remoteWs.id) &&
+            Array.isArray(localWs.activityLogs) &&
+            localWs.activityLogs.length > 0
+          ) {
+            remoteWs.activityLogs = localWs.activityLogs.slice(0, 10);
+          }
+        }
         dbCache = remoteData;
         writeLocalJson(remoteData);
         console.log(`[Supabase Boot] Conectado ao Supabase! (${remoteData.users.length} usuários carregados)`);
       }
       return dbCache;
     }
+
+    setSupabaseLoadOk(false);
+    logBlockedSyncWarning();
+  } else {
+    supabaseLoadState = 'idle';
+    warnedBlockedSync = false;
   }
 
   dbCache = localData;
@@ -312,18 +403,40 @@ function addActivityLog(workspace, icon, title, detail) {
   }
 }
 
-const MAX_ACTIVE_CONV_MESSAGES = 12;
-const CONV_RETENTION_MS = 24 * 60 * 60 * 1000;
+const MAX_ACTIVE_CONV_MESSAGES = 60;
+const CONV_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const CONV_CRM_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_LEARNED_FAQ = 100;
 
 function isConversationActivelyNeeded(conv, nowMs = Date.now()) {
   if (!conv || !conv.id) return false;
-  const scStatus = conv.crm?.pendingStockCheck?.status || '';
+  const crm = (conv.crm && typeof conv.crm === 'object') ? conv.crm : {};
+  const scStatus = crm.pendingStockCheck?.status || '';
   if (scStatus === 'awaiting_owner' || scStatus === 'owner_confirmed') return true;
   if (conv.leadStatus === 'aguardando_resposta') return true;
   if (Number(conv.unreadCount || 0) > 0) return true;
+  const hasCrmContext =
+    Boolean(crm.notes && String(crm.notes).trim()) ||
+    Boolean(crm.status && String(crm.status).trim()) ||
+    Boolean(scStatus) ||
+    Boolean(Array.isArray(crm.orders) && crm.orders.length > 0) ||
+    Boolean(crm.lastOrderId || crm.openOrder) ||
+    Boolean(Array.isArray(conv.orders) && conv.orders.length > 0) ||
+    conv.leadStatus === 'pedido' ||
+    Boolean(Array.isArray(conv.messages) && conv.messages.some(m => m?.orderSummary));
+  const retentionMs = hasCrmContext ? CONV_CRM_RETENTION_MS : CONV_RETENTION_MS;
   const lastMs = new Date(conv.lastMessageAt || 0).getTime();
-  return Number.isFinite(lastMs) && (nowMs - lastMs) <= CONV_RETENTION_MS;
+  return Number.isFinite(lastMs) && (nowMs - lastMs) <= retentionMs;
+}
+
+function normalizeMessageTimestamp(ts) {
+  if (ts !== undefined && ts !== null && ts !== '' && ts !== 0) {
+    const parsed = new Date(ts);
+    if (Number.isFinite(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  }
+  return new Date().toISOString();
 }
 
 function compactMessageForStorage(m) {
@@ -331,14 +444,30 @@ function compactMessageForStorage(m) {
   const out = {
     sender: m.sender,
     text: String(m.text || '').slice(0, 2000),
-    timestamp: m.timestamp
+    timestamp: normalizeMessageTimestamp(m.timestamp)
   };
   if (m.by) out.by = m.by;
   if (m.isAudio) out.isAudio = true;
+  if (typeof m.audioTranscript === 'string' && m.audioTranscript.length > 0) {
+    out.audioTranscript = m.audioTranscript.slice(0, 2000);
+  }
+  if (m.kind) out.kind = String(m.kind).slice(0, 80);
+  if (typeof m.transcribed === 'boolean') out.transcribed = m.transcribed;
+  if (m.imageUrl) out.imageUrl = String(m.imageUrl);
+  if (m.mediaType) out.mediaType = String(m.mediaType).slice(0, 80);
+  if (typeof m.sent === 'boolean') out.sent = m.sent;
   if (m.waMsgId) out.waMsgId = m.waMsgId;
+  if (Array.isArray(m.extraWaMsgIds) && m.extraWaMsgIds.length > 0) {
+    out.extraWaMsgIds = m.extraWaMsgIds.filter(Boolean).map(String).slice(0, 50);
+  }
   if (m.orderSummary) out.orderSummary = m.orderSummary;
   if (m.productCard?.id || m.productCard?.name) {
-    out.productCard = { id: m.productCard.id || '', name: m.productCard.name || '', price: m.productCard.price || '' };
+    out.productCard = {
+      id: m.productCard.id || '',
+      name: m.productCard.name || '',
+      price: m.productCard.price || ''
+    };
+    if (m.productCard.imageUrl) out.productCard.imageUrl = String(m.productCard.imageUrl);
   }
   return out;
 }
@@ -353,7 +482,7 @@ function pruneEphemeralData(workspace, nowMs = Date.now()) {
     changed = true;
   }
 
-  // Keep only active/recent conversations (<24h, unread, or awaiting owner) and cap to last 12 compact msgs
+  // Keep recent conversations (30d with CRM/order/pending checks, 7d idle) and cap to last 60 compact msgs
   if (Array.isArray(workspace.conversations)) {
     const beforeLen = workspace.conversations.length;
     const kept = [];
@@ -393,15 +522,20 @@ module.exports = {
   COUPON_UPLOADS_DIR,
   SUPPLIER_UPLOADS_DIR,
   MAX_ACTIVE_CONV_MESSAGES,
+  CONV_RETENTION_MS,
+  CONV_CRM_RETENTION_MS,
   MAX_LEARNED_FAQ,
   DEFAULT_DO_RULES,
   DEFAULT_DONT_RULES,
   isConversationActivelyNeeded,
   compactMessageForStorage,
   pruneEphemeralData,
+  canSyncToSupabase,
+  setSupabaseLoadOk,
   initDB,
   loadDB,
   saveDB,
+  flushSupabaseSync,
   getSupabaseStatus,
   createDefaultWorkspace,
   getOrCreateWorkspace,

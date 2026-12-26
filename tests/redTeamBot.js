@@ -1170,6 +1170,384 @@ async function runOfflineSuite() {
         assert.strictEqual(waManager.wasRecentlySentByBot(id), true, `Sent ID ${id} was not remembered!`);
       }
     });
+
+    await record('qa-unread', 'D5 toUnixSecondsTimestamp & markChatUnreadOnWhatsApp contract and error handling', async () => {
+      assert.strictEqual(typeof waManager.toUnixSecondsTimestamp, 'function', 'toUnixSecondsTimestamp not exported');
+      assert.strictEqual(typeof waManager.markChatUnreadOnWhatsApp, 'function', 'markChatUnreadOnWhatsApp not exported');
+
+      // toUnixSecondsTimestamp: seconds, ms, Long { toNumber() }, ISO string, fallbacks
+      assert.strictEqual(waManager.toUnixSecondsTimestamp(1700000000), 1700000000, 'Seconds input mismatch');
+      assert.strictEqual(waManager.toUnixSecondsTimestamp(1700000000999), 1700000000, 'Milliseconds input should floor to seconds');
+      assert.strictEqual(waManager.toUnixSecondsTimestamp({ toNumber: () => 1700000123 }), 1700000123, 'Long-like seconds mismatch');
+      assert.strictEqual(waManager.toUnixSecondsTimestamp({ toNumber: () => 1700000123456 }), 1700000123, 'Long-like ms mismatch');
+      const isoSample = '2026-01-15T12:00:00.000Z';
+      assert.strictEqual(waManager.toUnixSecondsTimestamp(isoSample), Math.floor(Date.parse(isoSample) / 1000), 'ISO string mismatch');
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const badVal of [undefined, null, '', 'not-a-date', 0, -42, { toNumber: () => NaN }]) {
+        const ts = waManager.toUnixSecondsTimestamp(badVal);
+        assert.ok(
+          Number.isInteger(ts) && ts >= nowSec - 2 && ts <= nowSec + 5,
+          `Fallback timestamp out of range for ${JSON.stringify(badVal)}: got ${ts} (now=${nowSec})`
+        );
+      }
+
+      // markChatUnreadOnWhatsApp: exact payload shape + remoteJid fallback + timestamp normalization
+      const modifyCalls = [];
+      const mockSock = {
+        chatModify: async (mod, jid) => {
+          modifyCalls.push({ mod, jid });
+        }
+      };
+      const chatJid = '5511900000055@s.whatsapp.net';
+
+      const okRes = await waManager.markChatUnreadOnWhatsApp(mockSock, chatJid, {
+        key: { id: 'WA_LAST_55', fromMe: true },
+        messageTimestamp: { toNumber: () => 1700000555123 }
+      });
+      assert.deepStrictEqual(okRes, { ok: true, jid: chatJid, msgId: 'WA_LAST_55' });
+      assert.strictEqual(modifyCalls.length, 1);
+      assert.deepStrictEqual(modifyCalls[0], {
+        mod: {
+          markRead: false,
+          lastMessages: [
+            {
+              key: { remoteJid: chatJid, id: 'WA_LAST_55', fromMe: true },
+              messageTimestamp: 1700000555
+            }
+          ]
+        },
+        jid: chatJid
+      });
+
+      // Preserves explicit key.remoteJid and coerces fromMe to boolean
+      modifyCalls.length = 0;
+      const altRemote = '123456789012345@lid';
+      await waManager.markChatUnreadOnWhatsApp(mockSock, chatJid, {
+        key: { remoteJid: altRemote, id: 'WA_LAST_56', fromMe: 0 },
+        messageTimestamp: 1700000556
+      });
+      assert.deepStrictEqual(modifyCalls[0].mod.lastMessages[0], {
+        key: { remoteJid: altRemote, id: 'WA_LAST_56', fromMe: false },
+        messageTimestamp: 1700000556
+      });
+      assert.strictEqual(modifyCalls[0].jid, chatJid);
+
+      // Refuses missing key.id without calling chatModify
+      modifyCalls.length = 0;
+      for (const badRef of [null, undefined, {}, { key: {} }, { key: { remoteJid: chatJid, fromMe: false } }]) {
+        const res = await waManager.markChatUnreadOnWhatsApp(mockSock, chatJid, badRef);
+        assert.deepStrictEqual(res, { ok: false, reason: 'missing_last_msg_key' });
+      }
+      assert.strictEqual(modifyCalls.length, 0, 'chatModify must not be called when key.id is missing');
+
+      // Refuses unsupported sock / missing chatJid
+      assert.deepStrictEqual(await waManager.markChatUnreadOnWhatsApp({}, chatJid, { key: { id: 'X' } }), { ok: false, reason: 'unsupported' });
+      assert.deepStrictEqual(await waManager.markChatUnreadOnWhatsApp(mockSock, '', { key: { id: 'X' } }), { ok: false, reason: 'unsupported' });
+
+      // Catches thrown errors cleanly without rejecting
+      const failingSock = {
+        chatModify: async () => {
+          throw new Error('chat_modify_boom');
+        }
+      };
+      const prevWarn = console.warn;
+      const warnMsgs = [];
+      console.warn = (...wArgs) => warnMsgs.push(wArgs.join(' '));
+      try {
+        const errRes = await waManager.markChatUnreadOnWhatsApp(failingSock, chatJid, {
+          key: { remoteJid: chatJid, id: 'WA_FAIL_1', fromMe: true },
+          messageTimestamp: 1700000557
+        });
+        assert.deepStrictEqual(errRes, { ok: false, reason: 'chat_modify_boom' });
+        assert.ok(warnMsgs.some(m => m.includes('chat_modify_boom')), 'Expected warning log for caught chatModify error');
+      } finally {
+        console.warn = prevWarn;
+      }
+    });
+
+    await record('qa-unread', 'D6 sendAiReplyWithProductMedia invokes onLastSent with last sent info and keeps sentIds unchanged', async () => {
+      let msgSeq = 0;
+      const sentInfos = [];
+      const fakeSock = {
+        sendMessage: async (jid, payload) => {
+          msgSeq++;
+          const info = {
+            key: { remoteJid: jid, id: `SENT_LAST_${msgSeq}`, fromMe: true },
+            messageTimestamp: 1700001000 + msgSeq
+          };
+          sentInfos.push({ info, hasImage: Boolean(payload.image) });
+          return info;
+        }
+      };
+
+      const jid = '5511900000056@s.whatsapp.net';
+      const cc350 = products.find(p => p.id === 'cc_350');
+      const cc2l = products.find(p => p.id === 'cc_2l');
+
+      // Case 1: suppressed intent (text only)
+      sentInfos.length = 0;
+      const seenText = [];
+      const textIds = await waManager.sendAiReplyWithProductMedia(
+        fakeSock,
+        jid,
+        'Vou verificar',
+        { intentType: 'stock_check', matchedProducts: [cc350] },
+        { onLastSent: (info) => seenText.push(info) }
+      );
+      assert.deepStrictEqual(textIds, [sentInfos[0].info.key.id]);
+      assert.strictEqual(seenText.length, 1);
+      assert.deepStrictEqual(seenText[0], sentInfos[0].info);
+
+      // Case 2: single product image
+      sentInfos.length = 0;
+      const seenSingle = [];
+      const singleIds = await waManager.sendAiReplyWithProductMedia(
+        fakeSock,
+        jid,
+        'COCA COLA 350ML',
+        { intentType: 'lead', queryIntent: 'product_exact', matchedProducts: [cc350] },
+        { onLastSent: (info) => seenSingle.push(info) }
+      );
+      assert.deepStrictEqual(singleIds, [sentInfos[0].info.key.id]);
+      assert.strictEqual(sentInfos[0].hasImage, true);
+      assert.strictEqual(seenSingle.length, 1);
+      assert.deepStrictEqual(seenSingle[0], sentInfos[0].info);
+
+      // Case 3: multi-product (text + 2 photos) -> last onLastSent matches last photo, sentIds has all 3
+      sentInfos.length = 0;
+      const seenMulti = [];
+      const multiIds = await waManager.sendAiReplyWithProductMedia(
+        fakeSock,
+        jid,
+        'Duas opções',
+        { intentType: 'lead', queryIntent: 'product_exact', matchedProducts: [cc350, cc2l] },
+        { onLastSent: (info) => seenMulti.push(info) }
+      );
+      assert.strictEqual(sentInfos.length, 3, `Expected 1 text + 2 photos, got ${sentInfos.length}`);
+      assert.deepStrictEqual(multiIds, sentInfos.map(s => s.info.key.id));
+      assert.strictEqual(seenMulti.length, 3);
+      assert.deepStrictEqual(seenMulti[seenMulti.length - 1], sentInfos[sentInfos.length - 1].info);
+
+      // Case 4: missing key.id skips onLastSent cleanly
+      const seenMissing = [];
+      const noIdSock = { sendMessage: async () => ({ key: {} }) };
+      const emptyIds = await waManager.sendAiReplyWithProductMedia(
+        noIdSock,
+        jid,
+        'Sem ID',
+        { intentType: 'greeting', matchedProducts: [] },
+        { onLastSent: (info) => seenMissing.push(info) }
+      );
+      assert.deepStrictEqual(emptyIds, []);
+      assert.strictEqual(seenMissing.length, 0);
+    });
+
+    await record('qa-unread', 'D7 processIncomingMessage awaiting_owner unread flow, follow-up, greeting, and resolvePendingStockCheck', async () => {
+      const origDbCache = require.cache[DB_MODULE_PATH];
+      const origWaCache = require.cache[WA_MODULE_PATH];
+      const prevFetch = global.fetch;
+
+      const userId = 'usr_rt_unread';
+      const clone = (v) => JSON.parse(JSON.stringify(v));
+      let memDb = {
+        users: [{ id: userId, email: 'owner@example.invalid' }],
+        workspaces: {
+          [userId]: {
+            ...clone(ws),
+            userId,
+            subscription: { status: 'active', stripeSubscriptionId: 'sub_rt_unread' },
+            automations: { aiAttendant: { enabled: true } },
+            stats: { messagesAnswered: 0, hotLeadsDetected: 0, ordersCreated: 0, audiosTranscribed: 0 },
+            activityLogs: [],
+            conversations: [],
+            orders: [],
+            clients: []
+          }
+        }
+      };
+
+      const isolatedDbExports = {
+        ...origDbCache.exports,
+        MAX_ACTIVE_CONV_MESSAGES: 12,
+        MAX_LEARNED_FAQ: 100,
+        pruneEphemeralData: () => false,
+        loadDB: () => clone(memDb),
+        saveDB: (nextDb) => {
+          memDb = clone(nextDb);
+        },
+        addActivityLog: () => {}
+      };
+
+      try {
+        require.cache[DB_MODULE_PATH] = {
+          id: DB_MODULE_PATH,
+          filename: DB_MODULE_PATH,
+          loaded: true,
+          exports: isolatedDbExports
+        };
+        delete require.cache[WA_MODULE_PATH];
+        const isoWa = require(WA_MODULE_PATH);
+
+        // 1) stock_check: unreadCount >= 1, markUnreadCallback runs AFTER replyCallback, markedUnreadOnWa = true
+        const stockEvents = [];
+        global.fetch = async () => makeMockGroqResponse({
+          intentType: 'stock_check',
+          reply: 'Vou verificar aqui rapidinho se temos *Budweiser 350ml* disponível e já te retorno!',
+          pendingStockCheck: { kind: 'stock', itemName: 'Budweiser 350ml', qty: 2 },
+          matchedProductIds: [],
+          leadStatus: 'aguardando_resposta'
+        });
+        await isoWa.processIncomingMessage({
+          userId,
+          customerJid: '5511900000071@s.whatsapp.net',
+          customerPhone: '5511900000071',
+          customerName: 'Cliente Estoque',
+          text: 'tem budweiser 350ml?',
+          msgId: 'MSG_STOCK_1',
+          isSimulation: false,
+          replyCallback: async () => {
+            stockEvents.push('reply');
+            return ['WA_STOCK_REPLY_1'];
+          },
+          markUnreadCallback: async () => {
+            stockEvents.push('markUnread');
+            const snap = memDb.workspaces[userId].conversations.find(c => c.customerPhone === '5511900000071');
+            const savedAssist = snap?.messages?.slice().reverse().find(m => m.sender === 'assistant');
+            assert.strictEqual(savedAssist?.waMsgId, 'WA_STOCK_REPLY_1', 'replyCallback waMsgId should be persisted before markUnreadCallback');
+            return { ok: true, jid: '5511900000071@s.whatsapp.net', msgId: 'WA_STOCK_REPLY_1' };
+          }
+        });
+
+        assert.deepStrictEqual(stockEvents, ['reply', 'markUnread'], 'markUnreadCallback must run AFTER replyCallback');
+        let stockConv = memDb.workspaces[userId].conversations.find(c => c.customerPhone === '5511900000071');
+        assert.ok(stockConv, 'stock_check conversation missing');
+        assert.strictEqual(stockConv.crm?.pendingStockCheck?.status, 'awaiting_owner');
+        assert.ok(stockConv.unreadCount >= 1, `Expected unreadCount >= 1 for stock_check, got ${stockConv.unreadCount}`);
+        assert.strictEqual(stockConv.crm.pendingStockCheck.markedUnreadOnWa, true, 'Expected markedUnreadOnWa = true persisted');
+        assert.ok(stockConv.crm.pendingStockCheck.unreadMarkedAt, 'Expected unreadMarkedAt persisted');
+
+        // 2) Follow-up while awaiting_owner (even if unreadCount races to 0 during replyCallback) keeps unreadCount >= 1 and calls markUnreadCallback
+        const followEvents = [];
+        global.fetch = async () => makeMockGroqResponse({
+          intentType: 'lead',
+          reply: 'Ainda estou aguardando a confirmação do responsável sobre a *Budweiser 350ml*!',
+          matchedProductIds: [],
+          leadStatus: 'aguardando_resposta'
+        });
+        await isoWa.processIncomingMessage({
+          userId,
+          customerJid: '5511900000071@s.whatsapp.net',
+          customerPhone: '5511900000071',
+          customerName: 'Cliente Estoque',
+          text: 'alguma novidade?',
+          msgId: 'MSG_STOCK_2',
+          isSimulation: false,
+          replyCallback: async () => {
+            followEvents.push('reply');
+            // Simulate concurrent read clearing unreadCount before post-reply guard runs
+            const c = memDb.workspaces[userId].conversations.find(x => x.customerPhone === '5511900000071');
+            if (c) c.unreadCount = 0;
+            return ['WA_STOCK_REPLY_2'];
+          },
+          markUnreadCallback: async () => {
+            followEvents.push('markUnread');
+            return { ok: true, jid: '5511900000071@s.whatsapp.net', msgId: 'WA_STOCK_REPLY_2' };
+          }
+        });
+
+        assert.deepStrictEqual(followEvents, ['reply', 'markUnread'], 'Follow-up while awaiting_owner must invoke markUnreadCallback AFTER replyCallback');
+        stockConv = memDb.workspaces[userId].conversations.find(c => c.customerPhone === '5511900000071');
+        assert.strictEqual(stockConv.crm?.pendingStockCheck?.status, 'awaiting_owner');
+        assert.ok(stockConv.unreadCount >= 1, `Follow-up while awaiting_owner must keep unreadCount >= 1, got ${stockConv.unreadCount}`);
+        assert.strictEqual(stockConv.crm.pendingStockCheck.markedUnreadOnWa, true);
+
+        // 3) resolvePendingStockCheck clears unreadCount = 0
+        await isoWa.resolvePendingStockCheck({
+          userId,
+          convId: stockConv.id,
+          decision: 'available',
+          ownerText: 'SIM 6,50',
+          price: '6,50'
+        });
+        stockConv = memDb.workspaces[userId].conversations.find(c => c.id === stockConv.id);
+        assert.strictEqual(stockConv.unreadCount, 0, `resolvePendingStockCheck must clear unreadCount = 0, got ${stockConv.unreadCount}`);
+        assert.strictEqual(stockConv.crm?.pendingStockCheck?.status, 'owner_confirmed');
+
+        // 4) ask_owner: unreadCount >= 1, markUnreadCallback AFTER replyCallback, markedUnreadOnWa = true
+        const faqEvents = [];
+        global.fetch = async () => makeMockGroqResponse({
+          intentType: 'ask_owner',
+          reply: 'Vou confirmar essa dúvida com o responsável e já te retorno!',
+          pendingStockCheck: {
+            kind: 'faq',
+            itemName: 'Entrega no sítio Santa Luzia',
+            question: 'Vocês entregam no sítio Santa Luzia?',
+            qty: 1
+          },
+          matchedProductIds: [],
+          leadStatus: 'aguardando_resposta'
+        });
+        await isoWa.processIncomingMessage({
+          userId,
+          customerJid: '5511900000072@s.whatsapp.net',
+          customerPhone: '5511900000072',
+          customerName: 'Cliente Duvida',
+          text: 'voces entregam no sitio santa luzia?',
+          msgId: 'MSG_FAQ_1',
+          isSimulation: false,
+          replyCallback: async () => {
+            faqEvents.push('reply');
+            return ['WA_FAQ_REPLY_1'];
+          },
+          markUnreadCallback: async () => {
+            faqEvents.push('markUnread');
+            return { ok: true, jid: '5511900000072@s.whatsapp.net', msgId: 'WA_FAQ_REPLY_1' };
+          }
+        });
+        assert.deepStrictEqual(faqEvents, ['reply', 'markUnread'], 'ask_owner must call markUnreadCallback AFTER replyCallback');
+        let faqConv = memDb.workspaces[userId].conversations.find(c => c.customerPhone === '5511900000072');
+        assert.ok(faqConv && faqConv.unreadCount >= 1, `ask_owner must keep unreadCount >= 1, got ${faqConv?.unreadCount}`);
+        assert.strictEqual(faqConv.crm?.pendingStockCheck?.status, 'awaiting_owner');
+        assert.strictEqual(faqConv.crm?.pendingStockCheck?.markedUnreadOnWa, true);
+
+        // 5) Normal greeting does NOT call markUnreadCallback
+        let greetingMarkCalls = 0;
+        const greetingEvents = [];
+        global.fetch = async () => makeMockGroqResponse({
+          intentType: 'greeting',
+          reply: 'Oi! Tudo bem? Como posso te ajudar hoje?',
+          matchedProductIds: [],
+          leadStatus: 'novo'
+        });
+        await isoWa.processIncomingMessage({
+          userId,
+          customerJid: '5511900000073@s.whatsapp.net',
+          customerPhone: '5511900000073',
+          customerName: 'Cliente Oi',
+          text: 'oi',
+          msgId: 'MSG_HI_1',
+          isSimulation: false,
+          replyCallback: async () => {
+            greetingEvents.push('reply');
+            return ['WA_HI_REPLY_1'];
+          },
+          markUnreadCallback: async () => {
+            greetingMarkCalls++;
+            greetingEvents.push('markUnread');
+            return { ok: true };
+          }
+        });
+        assert.strictEqual(greetingMarkCalls, 0, 'Normal greeting must NOT call markUnreadCallback');
+        assert.deepStrictEqual(greetingEvents, ['reply']);
+        const hiConv = memDb.workspaces[userId].conversations.find(c => c.customerPhone === '5511900000073');
+        assert.ok(hiConv && !hiConv.crm?.pendingStockCheck, 'Greeting must not create pendingStockCheck');
+      } finally {
+        global.fetch = prevFetch;
+        require.cache[DB_MODULE_PATH] = origDbCache;
+        require.cache[WA_MODULE_PATH] = origWaCache;
+      }
+    });
     // ------------------------------------------------------------------
     // SECTION E: Exact Transcript & Meta/Conversational/Quantifier Audit
     // ------------------------------------------------------------------
@@ -1349,6 +1727,1041 @@ async function runOfflineSuite() {
       });
       assert.strictEqual(res.intentType, 'lead');
       assert.strictEqual(res.pendingStockCheck, null);
+    });
+
+    await record('catalog-dev/ai-dev', 'E11 "Você tem aqueles galões de água de 10L ?" with 10L product -> product_exact (NO *Aqueles*!)', async () => {
+      const wsWith10L = {
+        ...ws,
+        products: [
+          ...products,
+          makeProduct('agua_10l_test', 'AGUA MINERAL GALAO 10L', 'Água', '15,00', { description: 'Galao 10 litros' })
+        ]
+      };
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'stock_check',
+        reply: 'Oi Vanessa! Vou verificar aqui rapidinho se temos *Aqueles* disponível!',
+        pendingStockCheck: { kind: 'stock', itemName: 'Aqueles', qty: 1 },
+        matchedProductIds: [],
+        leadStatus: 'aguardando_resposta'
+      });
+      const res = await aiEngine.generateAssistantReply({
+        workspace: wsWith10L,
+        customerName: 'Vanessa',
+        incomingText: 'Você tem aqueles galões de água de 10L ?',
+        history: []
+      });
+      assert.strictEqual(res.intentType, 'lead', `Expected lead, got ${res.intentType}`);
+      assert.strictEqual(res.pendingStockCheck, null, 'Must NOT trigger pendingStockCheck!');
+      assert.ok(!norm(res.reply).includes('aqueles'), `Must NOT mention *Aqueles*: "${res.reply}"`);
+      assert.ok(res.matchedProducts.some(p => p.id === 'agua_10l_test'), `Expected agua_10l_test, got ${res.matchedProducts.map(p => p.id).join(',')}`);
+    });
+
+    await record('catalog-dev', 'E12 "Você tem aqueles galões de água de 10L ?" without 10L product -> NEVER labels *Aqueles*', () => {
+      const wsOnly20L = [makeProduct('agua_20l_only', 'AGUA MINERAL GALAO 20L', 'Água', '18,00')];
+      const r = catalogSearch.retrieveCatalogForQuery(wsOnly20L, {
+        incomingText: 'Você tem aqueles galões de água de 10L ?'
+      });
+      assert.strictEqual(catalogSearch.hasStrictCatalogCandidate(r.candidates, r.classification, 'Você tem aqueles galões de água de 10L ?'), false);
+      assert.ok(!norm(r.classification.extractedItemName || '').includes('aqueles'), `Bad label: ${r.classification.extractedItemName}`);
+      assert.strictEqual(catalogSearch.isSuspiciousStockItemLabel('Aqueles'), true);
+    });
+
+    await record('catalog-dev', 'E13 delivery/policy words & "agua cristal" typo never trigger bogus stock_check', () => {
+      const r1 = catalogSearch.retrieveCatalogForQuery([
+        makeProduct('w20', 'AGUA MINERAL GALAO 20L', 'Água', '18,00'),
+        makeProduct('cry500', 'AGUA CRYSTAL 500ML', 'Água', '2,00')
+      ], { incomingText: 'tem agua 20l pra entrega hoje?' });
+      assert.strictEqual(r1.isOutOfMenu, false);
+      assert.ok(r1.candidates.some(c => c.id === 'w20'));
+
+      const r2 = catalogSearch.retrieveCatalogForQuery([
+        makeProduct('cry500', 'AGUA CRYSTAL 500ML', 'Água', '2,00')
+      ], { incomingText: 'tem agua cristal 500ml?' });
+      assert.strictEqual(r2.isOutOfMenu, false);
+      assert.ok(r2.candidates.some(c => c.id === 'cry500'));
+
+      const r3 = catalogSearch.retrieveCatalogForQuery(products, {
+        incomingText: 'tem coca cola 2l com desconto?'
+      });
+      assert.strictEqual(r3.isOutOfMenu, false);
+      assert.ok(r3.candidates.some(c => c.id === 'cc_2l'));
+    });
+
+    await record('ai-dev', 'E14 LLM hallucinates denial/empty on active product ("tem coca cola 2l?") -> recovered deterministically', async () => {
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'lead',
+        reply: 'Infelizmente não temos esse item no momento.',
+        matchedProductIds: [],
+        pendingStockCheck: null,
+        leadStatus: 'morno'
+      });
+      const res = await aiEngine.generateAssistantReply({
+        workspace: ws,
+        customerName: 'Cliente Teste',
+        incomingText: 'tem coca cola 2l?',
+        history: []
+      });
+      assert.strictEqual(res.intentType, 'lead');
+      assert.strictEqual(res.pendingStockCheck, null);
+      assert.ok(res.matchedProducts.some(p => p.id === 'cc_2l'), `Expected cc_2l recovery, got ${res.matchedProducts.map(p => p.id).join(',')}`);
+      assert.ok(res.reply.includes('R$'), `Expected real price in reply: "${res.reply}"`);
+    });
+
+    await record('ai-dev', 'E15 stale negative learnedFaq stock entry never overrides active catalog product', async () => {
+      const wsWithStaleFaq = {
+        ...ws,
+        business: {
+          ...ws.business,
+          learnedFaq: [{
+            id: 'faq_stale_1',
+            kind: 'stock',
+            itemName: 'Coca Cola 2L',
+            q: 'coca cola 2l',
+            a: 'Não temos no momento.',
+            available: false
+          }]
+        }
+      };
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'lead',
+        reply: '• *COCA COLA 2L* — R$ 12,00\n• Preço: R$ 12,00\n• Status: Disponível',
+        matchedProductIds: ['cc_2l'],
+        pendingStockCheck: null,
+        leadStatus: 'quente'
+      });
+      const res = await aiEngine.generateAssistantReply({
+        workspace: wsWithStaleFaq,
+        customerName: 'Cliente Teste',
+        incomingText: 'tem coca cola 2l?',
+        history: []
+      });
+      assert.notStrictEqual(res.model, 'learned_memory', 'Stale negative learnedFaq overrode active catalog!');
+      assert.ok(res.matchedProducts.some(p => p.id === 'cc_2l'), 'Expected live catalog cc_2l match!');
+    });
+
+    await record('catalog-dev/ai-dev', 'E16 mixed multi-item request confirms available items (incl. Bally/Energético) & checks owner ONLY for missing items', async () => {
+      const wsMixed = {
+        ...ws,
+        products: [
+          ...products,
+          makeProduct('cc_zero_ret_2l', 'COCA COLA ZERO 2L RETORNÁVEL', 'Refrigerante', '10,50'),
+          makeProduct('bally_pessego_2l', 'BALLY PESSEGO 2L', 'Energético', '11,00'),
+          makeProduct('bally_morango_2l', 'BALLY MORANGO 2L', 'Energético', '11,00')
+        ]
+      };
+      global.fetch = async () => makeMockGroqResponse({
+        analysis: { customerGoal: 'mixed query', items: [] },
+        intentType: 'stock_check',
+        reply: 'Vou verificar aqui rapidinho a disponibilidade e os preços de todos os itens (Água Rosa, Coca Zero retornável, Sprite normal e Energético Bali pêssego e morango) e já te retorno!',
+        pendingStockCheck: { kind: 'stock', itemName: 'Água Rosa, Coca Zero retornável, Sprite normal, Energético Bali', qty: 1 },
+        matchedProductIds: [],
+        leadStatus: 'aguardando_resposta'
+      });
+      const res = await aiEngine.generateAssistantReply({
+        workspace: wsMixed,
+        customerName: 'Vanessa',
+        incomingText: 'Água Rosa, Coca Zero retornável, Sprite normal e Energético Bali pêssego e morango',
+        history: []
+      });
+      assert.strictEqual(res.intentType, 'stock_check');
+      assert.ok(res.pendingStockCheck && res.pendingStockCheck.isMultiItem === true, `Expected multi missing stock check, got ${JSON.stringify(res.pendingStockCheck)}`);
+      assert.ok(norm(res.pendingStockCheck.itemName).includes('agua rosa'), `Missing Água Rosa in pendingStockCheck: ${res.pendingStockCheck.itemName}`);
+      assert.ok(norm(res.pendingStockCheck.itemName).includes('sprite'), `Missing Sprite in pendingStockCheck: ${res.pendingStockCheck.itemName}`);
+      assert.ok(!norm(res.pendingStockCheck.itemName).includes('coca'), `Available Coca Zero leaked into pendingStockCheck: ${res.pendingStockCheck.itemName}`);
+      assert.ok(!norm(res.pendingStockCheck.itemName).includes('bally') && !norm(res.pendingStockCheck.itemName).includes('bali'), `Available Bally leaked into pendingStockCheck: ${res.pendingStockCheck.itemName}`);
+      assert.ok(res.reply.includes('10,50') && res.reply.includes('11,00'), `Reply must confirm real prices of available items: "${res.reply}"`);
+    });
+
+    await record('catalog-dev/ai-dev', 'E17 short continuation "Pra mim" analyzes trailing customer request instead of blind stock_check', async () => {
+      const wsMixed = {
+        ...ws,
+        products: [
+          ...products,
+          makeProduct('cc_zero_ret_2l', 'COCA COLA ZERO 2L RETORNÁVEL', 'Refrigerante', '10,50')
+        ]
+      };
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'stock_check',
+        reply: 'Vou verificar todos os itens!',
+        pendingStockCheck: { kind: 'stock', itemName: 'Água Rosa, Coca Zero retornável, Sprite normal', qty: 1 },
+        matchedProductIds: [],
+        leadStatus: 'aguardando_resposta'
+      });
+      const res = await aiEngine.generateAssistantReply({
+        workspace: wsMixed,
+        customerName: 'Cliente',
+        incomingText: 'Pra mim',
+        history: [
+          { sender: 'customer', text: 'Água Rosa, Coca Zero retornável e Sprite normal' }
+        ]
+      });
+      assert.ok(res.reply.includes('10,50'), `Expected Coca Zero Retornável price in continuation reply: "${res.reply}"`);
+      assert.ok(res.pendingStockCheck && !norm(res.pendingStockCheck.itemName).includes('coca'), `Coca Zero must NOT be sent to owner: ${JSON.stringify(res.pendingStockCheck)}`);
+      assert.ok(norm(res.pendingStockCheck.itemName).includes('sprite'), `Expected Sprite in pendingStockCheck: ${JSON.stringify(res.pendingStockCheck)}`);
+    });
+
+    await record('ai-dev', 'E18 multi-item where ALL exist in catalog blocks stock_check & returns prices', async () => {
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'stock_check',
+        reply: 'Vou verificar aqui se temos Coca 2L e Heineken lata 350ml!',
+        pendingStockCheck: { kind: 'stock', itemName: 'Coca 2L e Heineken lata', qty: 1 },
+        matchedProductIds: [],
+        leadStatus: 'aguardando_resposta'
+      });
+      const res = await aiEngine.generateAssistantReply({
+        workspace: ws,
+        customerName: 'Cliente',
+        incomingText: 'tem coca cola 2l e heineken lata 350ml?',
+        history: []
+      });
+      assert.strictEqual(res.intentType, 'lead');
+      assert.strictEqual(res.pendingStockCheck, null);
+      assert.ok(res.reply.includes('12,00') && res.reply.includes('6,00'), `Expected both prices in reply: "${res.reply}"`);
+    });
+
+    await record('ai-dev', 'E19 callGroqChat uses medium reasoning effort and puts analysis before reply in schema', async () => {
+      let capturedBody = null;
+      global.fetch = async (url, opts) => {
+        capturedBody = JSON.parse(opts.body);
+        return makeMockGroqResponse({
+          analysis: { customerGoal: 'check price', items: [{ requested: 'coca 2l', status: 'available', productId: 'cc_2l', price: '12,00' }] },
+          intentType: 'lead',
+          reply: '• *COCA COLA 2L* — R$ 12,00\n• Preço: R$ 12,00\n• Status: Disponível',
+          matchedProductIds: ['cc_2l'],
+          pendingStockCheck: null,
+          leadStatus: 'quente'
+        });
+      };
+      await aiEngine.generateAssistantReply({
+        workspace: ws,
+        customerName: 'Cliente',
+        incomingText: 'quanto tá a coca cola 2l?',
+        history: []
+      });
+      assert.strictEqual(capturedBody?.reasoning_effort, 'medium', `Expected reasoning_effort=medium, got ${capturedBody?.reasoning_effort}`);
+      const sys = capturedBody?.messages?.[0]?.content || '';
+      assert.ok(sys.indexOf('"analysis"') > 0 && sys.indexOf('"analysis"') < sys.indexOf('"reply":'), 'JSON schema must place "analysis" before "reply"!');
+    });
+
+    // ------------------------------------------------------------------
+    // SECTION F: Pricing & Catalog Matching (Wave 1-3 regressions)
+    // ------------------------------------------------------------------
+    console.log('\n--- Section F: Pricing & Catalog Matching ---');
+
+    await record('qa-suite', 'F1 "Acqua Vita 2 L (galão)" resolves via findOrderItemCatalogMatch to real SKU & price', () => {
+      const testCatalog = [
+        makeProduct('av_2l', 'ACQUA VITA 2L', 'Água & Galão', '8,50', { description: 'Galao 2 litros' }),
+        makeProduct('aquavita_20l', 'AQUAVITA 20L', 'Água & Galão', '16,00', { description: 'Galao 20 litros' }),
+        makeProduct('cc_2l', 'COCA COLA 2L', 'Refrigerante', '12,00')
+      ];
+      const match = aiEngine.findOrderItemCatalogMatch(testCatalog, [], { rawName: 'Acqua Vita 2 L (galão)' });
+      assert.ok(match, 'Expected findOrderItemCatalogMatch to resolve "Acqua Vita 2 L (galão)"');
+      assert.strictEqual(match.id, 'av_2l', `Expected av_2l, got ${match.id} (${match.name})`);
+      assert.strictEqual(match.price, '8,50', `Expected price 8,50, got ${match.price}`);
+    });
+
+    await record('qa-suite', 'F2 genuinely unpriced item in order flags pricePending: true', async () => {
+      const wsUnpriced = {
+        ...ws,
+        products: [
+          ...ws.products,
+          makeProduct('unpriced_gelo', 'GELO SABORIZADO ESPECIAL 5KG', 'Gelo', '', { pixPrice: '', description: 'Valor sob consulta' })
+        ]
+      };
+      global.fetch = async () => makeMockGroqResponse({
+        intentType: 'order',
+        reply: 'Anotei seu pedido de 2x GELO SABORIZADO ESPECIAL 5KG! Vou confirmar o valor com o responsável.',
+        matchedProductIds: [],
+        detectedOrder: {
+          items: [{ productId: 'unpriced_gelo', product: 'GELO SABORIZADO ESPECIAL 5KG', qty: 2, unitPrice: '0,00' }],
+          paymentMethod: 'Pix'
+        },
+        leadStatus: 'pedido'
+      });
+      const res = await aiEngine.generateAssistantReply({
+        workspace: wsUnpriced,
+        customerName: 'Cliente Teste',
+        incomingText: 'quero 2 gelo saborizado especial 5kg no pix',
+        history: []
+      });
+      assert.strictEqual(res.intentType, 'order', `Expected order, got ${res.intentType}`);
+      assert.ok(res.detectedOrder, 'Expected detectedOrder object');
+      assert.strictEqual(res.detectedOrder.pricePending, true, `Expected detectedOrder.pricePending=true, got ${JSON.stringify(res.detectedOrder)}`);
+      assert.strictEqual(res.detectedOrder.items[0].pricePending, true, `Expected item.pricePending=true, got ${JSON.stringify(res.detectedOrder.items[0])}`);
+      assert.strictEqual(res.detectedOrder.total, 0, `Expected total=0 for unpriced item, got ${res.detectedOrder.total}`);
+      assert.strictEqual((res.matchedProducts || []).length, 0, 'Order must have 0 cards');
+    });
+
+    await record('qa-suite', 'F3 parseMoneyVal rejects negatives/zero/invalid and parses BR currency', () => {
+      assert.strictEqual(catalogSearch.parseMoneyVal('-10'), 0);
+      assert.strictEqual(catalogSearch.parseMoneyVal('-12,50'), 0);
+      assert.strictEqual(catalogSearch.parseMoneyVal('-R$ 5,00'), 0);
+      assert.strictEqual(catalogSearch.parseMoneyVal('0'), 0);
+      assert.strictEqual(catalogSearch.parseMoneyVal('0,00'), 0);
+      assert.strictEqual(catalogSearch.parseMoneyVal(''), 0);
+      assert.strictEqual(catalogSearch.parseMoneyVal('abc'), 0);
+      assert.strictEqual(catalogSearch.parseMoneyVal(NaN), 0);
+      assert.strictEqual(catalogSearch.parseMoneyVal('1.250,00'), 1250);
+      assert.strictEqual(catalogSearch.parseMoneyVal('R$ 15,50'), 15.5);
+      assert.strictEqual(catalogSearch.parseMoneyVal('19.90'), 19.9);
+    });
+
+    // ------------------------------------------------------------------
+    // SECTION G: Audio & Media Safety
+    // ------------------------------------------------------------------
+    console.log('\n--- Section G: Audio & Media Safety ---');
+
+    function createIsolatedWaEnv(seedWs = {}) {
+      const origDbCache = require.cache[DB_MODULE_PATH];
+      const origWaCache = require.cache[WA_MODULE_PATH];
+      const prevFetch = global.fetch;
+      const userId = 'usr_rt_iso_w4';
+      const clone = (v) => JSON.parse(JSON.stringify(v));
+      let memDb = {
+        users: [{ id: userId, email: 'owner@example.invalid' }],
+        workspaces: {
+          [userId]: {
+            ...clone(ws),
+            userId,
+            botPaused: false,
+            ignoredPhones: [],
+            subscription: { status: 'active', stripeSubscriptionId: 'sub_rt_w4' },
+            automations: { aiAttendant: { enabled: true }, audioSecretary: { enabled: true } },
+            stats: { messagesAnswered: 0, hotLeadsDetected: 0, ordersCreated: 0, audiosTranscribed: 0 },
+            activityLogs: [],
+            conversations: [],
+            orders: [],
+            clients: [],
+            ...clone(seedWs)
+          }
+        }
+      };
+
+      const isolatedDbExports = {
+        ...origDbCache.exports,
+        MAX_ACTIVE_CONV_MESSAGES: 12,
+        MAX_LEARNED_FAQ: 100,
+        pruneEphemeralData: () => false,
+        loadDB: () => clone(memDb),
+        saveDB: (nextDb) => {
+          memDb = clone(nextDb);
+        },
+        addActivityLog: () => {}
+      };
+
+      require.cache[DB_MODULE_PATH] = {
+        id: DB_MODULE_PATH,
+        filename: DB_MODULE_PATH,
+        loaded: true,
+        exports: isolatedDbExports
+      };
+      delete require.cache[WA_MODULE_PATH];
+      const isoWa = require(WA_MODULE_PATH);
+
+      return {
+        userId,
+        isoWa,
+        getDb: () => memDb,
+        getWs: () => memDb.workspaces[userId],
+        setWs: (patchFn) => {
+          patchFn(memDb.workspaces[userId]);
+        },
+        restore: () => {
+          global.fetch = prevFetch;
+          require.cache[DB_MODULE_PATH] = origDbCache;
+          require.cache[WA_MODULE_PATH] = origWaCache;
+        }
+      };
+    }
+
+    await record('qa-suite', 'G1 paused/ignored audio does NOT invoke Whisper/AI and does NOT increment audiosTranscribed', async () => {
+      const env = createIsolatedWaEnv({
+        botPaused: true,
+        ignoredPhones: ['5511900000202']
+      });
+      try {
+        let fetchCalls = 0;
+        global.fetch = async () => {
+          fetchCalls++;
+          throw new Error('Whisper/AI MUST NOT be invoked for paused/ignored audio!');
+        };
+
+        // Case 1: botPaused = true
+        const rPaused = await env.isoWa.processIncomingMessage({
+          userId: env.userId,
+          customerJid: '5511900000201@s.whatsapp.net',
+          customerPhone: '5511900000201',
+          customerName: 'Audio Pausado',
+          text: 'Áudio recebido (não transcrito — bot pausado)',
+          kind: 'audio',
+          isAudio: true,
+          transcribed: false,
+          audioTranscript: '',
+          skipAi: true,
+          msgId: 'MSG_AUD_PAUSED'
+        });
+        assert.strictEqual(rPaused, null);
+
+        // Case 2: ignored phone even when bot is active
+        env.setWs(w => { w.botPaused = false; });
+        const rIgnored = await env.isoWa.processIncomingMessage({
+          userId: env.userId,
+          customerJid: '5511900000202@s.whatsapp.net',
+          customerPhone: '5511900000202',
+          customerName: 'Audio Ignorado',
+          text: 'Áudio recebido (não transcrito — contato ignorado)',
+          kind: 'audio',
+          isAudio: true,
+          transcribed: false,
+          audioTranscript: '',
+          msgId: 'MSG_AUD_IGNORED'
+        });
+        assert.strictEqual(rIgnored, null);
+
+        assert.strictEqual(fetchCalls, 0, `Expected 0 fetch calls, got ${fetchCalls}`);
+        assert.strictEqual(env.getWs().stats.audiosTranscribed, 0, 'audiosTranscribed must remain 0');
+
+        const cPaused = env.getWs().conversations.find(c => c.customerPhone === '5511900000201');
+        const cIgnored = env.getWs().conversations.find(c => c.customerPhone === '5511900000202');
+        assert.strictEqual(cPaused?.messages?.[0]?.kind, 'audio');
+        assert.strictEqual(cPaused?.messages?.[0]?.transcribed, false);
+        assert.strictEqual(cPaused?.messages?.[0]?.audioTranscript, '');
+        assert.strictEqual(cIgnored?.messages?.[0]?.kind, 'audio');
+        assert.strictEqual(cIgnored?.messages?.[0]?.transcribed, false);
+        assert.strictEqual(cIgnored?.messages?.[0]?.audioTranscript, '');
+      } finally {
+        env.restore();
+      }
+    });
+
+    await record('qa-suite', 'G2 sticker/media without caption skips AI and never opens stock_check/owner alert', async () => {
+      const env = createIsolatedWaEnv({
+        business: { ...ws.business, ownerWhatsapp: '5511999990000' }
+      });
+      try {
+        let fetchCalls = 0;
+        let alertCalls = 0;
+        global.fetch = async () => {
+          fetchCalls++;
+          throw new Error('AI MUST NOT be called for captionless sticker/media!');
+        };
+        const rSticker = await env.isoWa.processIncomingMessage({
+          userId: env.userId,
+          customerJid: '5511900000203@s.whatsapp.net',
+          customerPhone: '5511900000203',
+          customerName: 'Cliente Figurinha',
+          text: '[Figurinha recebida]',
+          kind: 'sticker',
+          isAudio: false,
+          transcribed: false,
+          skipAi: true,
+          msgId: 'MSG_STICKER_1',
+          replyCallback: async () => {
+            alertCalls++;
+            return ['SHOULD_NOT_SEND'];
+          }
+        });
+        assert.strictEqual(rSticker, null);
+        assert.strictEqual(fetchCalls, 0, 'Captionless sticker must not call AI');
+        assert.strictEqual(alertCalls, 0, 'Captionless sticker must not trigger reply/alert callback');
+        const conv = env.getWs().conversations.find(c => c.customerPhone === '5511900000203');
+        assert.ok(conv, 'Expected sticker conversation to be saved visibly');
+        assert.strictEqual(conv.messages[0].kind, 'sticker');
+        assert.ok(!conv.crm?.pendingStockCheck && !conv.crm?.pendingChecks, 'Must not open pendingStockCheck/pendingChecks');
+        assert.strictEqual(env.getWs().stats.messagesAnswered, 0);
+      } finally {
+        env.restore();
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // SECTION H: Owner Pending Queue & parseOwnerStockReply
+    // ------------------------------------------------------------------
+    console.log('\n--- Section H: Owner Pending Queue & Parser ---');
+
+    await record('qa-suite', 'H1 two unknown items in same conversation do NOT overwrite #1', async () => {
+      const env = createIsolatedWaEnv({
+        business: { ...ws.business, ownerWhatsapp: '5511999990000' }
+      });
+      try {
+        global.fetch = async () => makeMockGroqResponse({
+          intentType: 'stock_check',
+          reply: 'Vou verificar aqui se temos *Budweiser 350ml* e já te retorno!',
+          pendingStockCheck: { kind: 'stock', itemName: 'Budweiser 350ml', qty: 2 },
+          matchedProductIds: [],
+          leadStatus: 'aguardando_resposta'
+        });
+        await env.isoWa.processIncomingMessage({
+          userId: env.userId,
+          customerJid: '5511900000301@s.whatsapp.net',
+          customerPhone: '5511900000301',
+          customerName: 'Cliente Fila',
+          text: 'tem budweiser 350ml?',
+          msgId: 'MSG_Q_1'
+        });
+
+        global.fetch = async () => makeMockGroqResponse({
+          intentType: 'stock_check',
+          reply: 'Vou verificar aqui se temos *Pepsi 2L* e já te retorno!',
+          pendingStockCheck: { kind: 'stock', itemName: 'Pepsi 2L', qty: 1 },
+          matchedProductIds: [],
+          leadStatus: 'aguardando_resposta'
+        });
+        await env.isoWa.processIncomingMessage({
+          userId: env.userId,
+          customerJid: '5511900000301@s.whatsapp.net',
+          customerPhone: '5511900000301',
+          customerName: 'Cliente Fila',
+          text: 'e tem pepsi 2l?',
+          msgId: 'MSG_Q_2'
+        });
+
+        const conv = env.getWs().conversations.find(c => c.customerPhone === '5511900000301');
+        assert.ok(conv && Array.isArray(conv.crm?.pendingChecks), 'Expected pendingChecks array');
+        assert.strictEqual(conv.crm.pendingChecks.length, 2, `Expected 2 queued checks, got ${conv.crm.pendingChecks.length}`);
+        const c1 = conv.crm.pendingChecks.find(c => norm(c.itemName).includes('budweiser'));
+        const c2 = conv.crm.pendingChecks.find(c => norm(c.itemName).includes('pepsi'));
+        assert.ok(c1 && c2, 'Both #1 (Budweiser) and #2 (Pepsi) must remain in pendingChecks');
+        assert.notStrictEqual(c1.code, c2.code, 'Each check must keep its own unique #code');
+        assert.strictEqual(c1.status, 'awaiting_owner');
+        assert.strictEqual(c2.status, 'awaiting_owner');
+      } finally {
+        env.restore();
+      }
+    });
+
+    await record('qa-suite', 'H2 explicit #99 mismatch does NOT fall back to pendingConvs[0]', async () => {
+      const nowIso = new Date().toISOString();
+      const env = createIsolatedWaEnv({
+        conversations: [{
+          id: 'conv_q_only',
+          customerName: 'Cliente Um',
+          customerPhone: '5511900000302',
+          jid: '5511900000302@s.whatsapp.net',
+          leadStatus: 'aguardando_resposta',
+          unreadCount: 1,
+          lastMessageAt: nowIso,
+          messages: [],
+          crm: {
+            pendingChecks: [{
+              status: 'awaiting_owner',
+              code: 1,
+              kind: 'stock',
+              itemName: 'Budweiser 350ml',
+              qty: 1,
+              askedAt: nowIso
+            }],
+            pendingStockCheck: {
+              status: 'awaiting_owner',
+              code: 1,
+              kind: 'stock',
+              itemName: 'Budweiser 350ml',
+              qty: 1,
+              askedAt: nowIso
+            }
+          }
+        }]
+      });
+      try {
+        const res = await env.isoWa.handleOwnerWhatsAppMessage({
+          userId: env.userId,
+          text: '#99 SIM 10,00'
+        });
+        assert.strictEqual(res.handled, true);
+        assert.strictEqual(res.command, 'check_not_found', `Expected check_not_found, got ${res.command}`);
+        assert.ok(res.ackText.includes('#99'), `Expected #99 notice in ackText: "${res.ackText}"`);
+        const conv = env.getWs().conversations.find(c => c.id === 'conv_q_only');
+        assert.strictEqual(conv.crm.pendingChecks[0].status, 'awaiting_owner', 'Check #1 must remain untouched');
+        assert.strictEqual(conv.unreadCount, 1, 'unreadCount must remain 1');
+      } finally {
+        env.restore();
+      }
+    });
+
+    await record('qa-suite', 'H3 casual owner message does NOT resolve kind: "faq" check', async () => {
+      const nowIso = new Date().toISOString();
+      const env = createIsolatedWaEnv({
+        business: { ...ws.business, learnedFaq: [] },
+        conversations: [{
+          id: 'conv_faq_only',
+          customerName: 'Cliente Dúvida',
+          customerPhone: '5511900000303',
+          jid: '5511900000303@s.whatsapp.net',
+          leadStatus: 'aguardando_resposta',
+          unreadCount: 1,
+          lastMessageAt: nowIso,
+          messages: [],
+          crm: {
+            pendingChecks: [{
+              status: 'awaiting_owner',
+              code: 1,
+              kind: 'faq',
+              itemName: 'Entrega no sítio',
+              question: 'Vocês entregam no sítio?',
+              qty: 1,
+              askedAt: nowIso
+            }],
+            pendingStockCheck: {
+              status: 'awaiting_owner',
+              code: 1,
+              kind: 'faq',
+              itemName: 'Entrega no sítio',
+              question: 'Vocês entregam no sítio?',
+              qty: 1,
+              askedAt: nowIso
+            }
+          }
+        }]
+      });
+      try {
+        for (const casual of ['valeu, ja te falo', 'to indo almoçar', 'SIM 10,00']) {
+          const res = await env.isoWa.handleOwnerWhatsAppMessage({
+            userId: env.userId,
+            text: casual
+          });
+          assert.strictEqual(res.handled, false, `Casual message "${casual}" must NOT resolve FAQ check`);
+        }
+        const conv = env.getWs().conversations.find(c => c.id === 'conv_faq_only');
+        assert.strictEqual(conv.crm.pendingChecks[0].status, 'awaiting_owner', 'FAQ check must stay awaiting_owner');
+        assert.strictEqual(env.getWs().business.learnedFaq.length, 0, 'learnedFaq must remain empty');
+      } finally {
+        env.restore();
+      }
+    });
+
+    await record('qa-suite', 'H4 parseOwnerStockReply parses BRL thousands & SIM 15, ignores 1,5L/10 min, rejects casual/deferred', () => {
+      assert.deepStrictEqual(waManager.parseOwnerStockReply('R$ 1.250,00'), { decision: 'available', price: '1250,00' });
+      assert.deepStrictEqual(waManager.parseOwnerStockReply('SIM 15'), { decision: 'available', price: '15,00' });
+      assert.deepStrictEqual(waManager.parseOwnerStockReply('SIM 1,5L'), { decision: 'available', price: '' });
+      assert.deepStrictEqual(waManager.parseOwnerStockReply('SIM chego em 10 min'), { decision: 'available', price: '' });
+      assert.deepStrictEqual(waManager.parseOwnerStockReply('temos 1,5L por R$ 8,50'), { decision: 'available', price: '8,50' });
+      for (const rejectTxt of ['ok', 'blz', 'vou ver', 'não sei']) {
+        assert.deepStrictEqual(
+          waManager.parseOwnerStockReply(rejectTxt),
+          { decision: 'unknown', price: '' },
+          `Expected "${rejectTxt}" to return unknown`
+        );
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // SECTION I: BR Phone Matching & Clara Routing Safety
+    // ------------------------------------------------------------------
+    console.log('\n--- Section I: Phones & Clara Routing Safety ---');
+
+    await record('qa-suite', 'I1 phonesMatchBR rejects cross-DDD same last-8 digits & matches same-DDD 12/13 digits', () => {
+      assert.strictEqual(waManager.phonesMatchBR('5511999998888', '5521999998888'), false, 'Cross-DDD 11 vs 21 must NOT match');
+      assert.strictEqual(waManager.phonesMatchBR('(11) 98888-7777', '(31) 98888-7777'), false, 'Cross-DDD 11 vs 31 must NOT match');
+      assert.strictEqual(waManager.phonesMatchBR('5511988887777', '988887777'), false, 'Missing DDD (<10 digits) must NOT match');
+      assert.strictEqual(waManager.phonesMatchBR('123456789012345@lid', '5511988887777'), false, '@lid must NOT match PN');
+      assert.strictEqual(waManager.phonesMatchBR('5511988887777', '551188887777'), true, 'Same DDD BR 13 vs 12 digits MUST match');
+    });
+
+    await record('qa-suite', 'I2 Clara discards stale targetConvId when targetQuery switches João -> Maria & inspect_status returns pendingClarification: false', async () => {
+      const CLARA_MODULE_PATH = require.resolve(path.join(SERVICES_DIR, 'claraAgent.js'));
+      const origDbCache = require.cache[DB_MODULE_PATH];
+      const origWaCache = require.cache[WA_MODULE_PATH];
+      const origClaraCache = require.cache[CLARA_MODULE_PATH];
+      const prevFetch = global.fetch;
+
+      const userId = 'usr_rt_clara';
+      const nowIso = new Date().toISOString();
+      const clone = (v) => JSON.parse(JSON.stringify(v));
+      let memDb = {
+        users: [{ id: userId, email: 'owner@example.invalid' }],
+        workspaces: {
+          [userId]: {
+            ...clone(ws),
+            userId,
+            conversations: [
+              {
+                id: 'conv_joao',
+                customerName: 'João Pereira',
+                customerPhone: '5511900000401',
+                jid: '5511900000401@s.whatsapp.net',
+                leadStatus: 'morno',
+                unreadCount: 0,
+                lastMessageAt: nowIso,
+                messages: [{ sender: 'customer', text: 'Oi, quero cancelar o pedido', timestamp: nowIso }],
+                crm: {}
+              },
+              {
+                id: 'conv_maria',
+                customerName: 'Maria Souza',
+                customerPhone: '5511900000402',
+                jid: '5511900000402@s.whatsapp.net',
+                leadStatus: 'quente',
+                unreadCount: 1,
+                lastMessageAt: nowIso,
+                messages: [{ sender: 'customer', text: 'Quero 2 coca 2l', timestamp: nowIso }],
+                crm: {}
+              }
+            ]
+          }
+        }
+      };
+
+      try {
+        require.cache[DB_MODULE_PATH] = {
+          id: DB_MODULE_PATH,
+          filename: DB_MODULE_PATH,
+          loaded: true,
+          exports: {
+            ...origDbCache.exports,
+            loadDB: () => clone(memDb),
+            saveDB: (nextDb) => { memDb = clone(nextDb); },
+            addActivityLog: () => {}
+          }
+        };
+        delete require.cache[WA_MODULE_PATH];
+        delete require.cache[CLARA_MODULE_PATH];
+        const claraAgent = require(CLARA_MODULE_PATH);
+
+        // Sanity: cross-DDD phonesMatchBR exported by claraAgent too
+        assert.strictEqual(claraAgent.phonesMatchBR('5511999998888', '5521999998888'), false);
+
+        // Direct target resolution check: targetQuery="Maria" must override stale targetConvId="conv_joao"
+        const cands = claraAgent.findTargetCandidates(memDb.workspaces[userId], {
+          targetConvId: 'conv_joao',
+          targetQuery: 'Maria'
+        });
+        assert.strictEqual(cands.length, 1);
+        assert.strictEqual(cands[0].convId, 'conv_maria', `Expected conv_maria, got ${cands[0].convId}`);
+
+        // Turn 1: sensitive send_message for João -> sets pendingState with targetConvId="conv_joao" & pendingClarification=true
+        let callIdx = 0;
+        global.fetch = async () => {
+          callIdx++;
+          if (callIdx === 1) {
+            return makeMockGroqResponse({
+              analysis: 'Enviar mensagem para João',
+              mode: 'delegate_to_bot',
+              claraMessageToBot: 'Mande mensagem para o João sobre estorno.',
+              botDirective: {
+                action: 'send_message',
+                targetConvId: 'conv_joao',
+                targetQuery: 'João',
+                messageText: 'Vamos cancelar e fazer o estorno do seu pedido.'
+              }
+            });
+          }
+          if (callIdx === 2) {
+            return makeMockGroqResponse({
+              decision: 'execute',
+              finalMessage: 'Vamos cancelar e fazer o estorno do seu pedido.',
+              replyToClara: 'Enviando...'
+            });
+          }
+          // Turn 2 (Call 3): switch targetQuery to Maria with inspect_status (stale targetConvId must be ignored)
+          return makeMockGroqResponse({
+            analysis: 'Consultar status da Maria',
+            mode: 'delegate_to_bot',
+            claraMessageToBot: 'Consulte o status da Maria.',
+            botDirective: {
+              action: 'inspect_status',
+              targetConvId: '',
+              targetQuery: 'Maria'
+            }
+          });
+        };
+
+        const t1 = await claraAgent.runClaraCoordinator({
+          userId,
+          question: 'manda mensagem pro joao que vamos cancelar e fazer estorno',
+          currentTab: 'chat',
+          activeChatId: 'conv_joao',
+          history: []
+        });
+        assert.strictEqual(t1.pendingClarification, true, 'Turn 1 sensitive send must wait for confirmation');
+        assert.ok(t1.answer.includes('João'), `Turn 1 should reference João: "${t1.answer}"`);
+
+        const t2 = await claraAgent.runClaraCoordinator({
+          userId,
+          question: 'e como está o status da Maria?',
+          currentTab: 'chat',
+          activeChatId: 'conv_joao',
+          history: []
+        });
+        assert.strictEqual(t2.pendingClarification, false, 'inspect_status MUST return pendingClarification: false');
+        assert.ok(t2.answer.includes('Maria'), `Turn 2 inspect_status must report Maria: "${t2.answer}"`);
+        assert.ok(!t2.answer.includes('João'), `Turn 2 inspect_status leaked stale João target: "${t2.answer}"`);
+        assert.strictEqual(callIdx, 3, 'inspect_status must use fast-path (no extra executor/synth LLM call)');
+      } finally {
+        global.fetch = prevFetch;
+        require.cache[DB_MODULE_PATH] = origDbCache;
+        require.cache[WA_MODULE_PATH] = origWaCache;
+        require.cache[CLARA_MODULE_PATH] = origClaraCache;
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // SECTION J: Storage, Billing, SSRF & Convênio
+    // ------------------------------------------------------------------
+    console.log('\n--- Section J: Storage, Billing, SSRF & Convênio ---');
+
+    await record('qa-suite', 'J1 db.js compactMessageForStorage preserves extraWaMsgIds, audioTranscript, kind, transcribed & normalizes bad timestamp', () => {
+      const savedDbCache = require.cache[DB_MODULE_PATH];
+      const supaStorePath = require.resolve(path.join(SERVICES_DIR, 'supabaseStore.js'));
+      const savedSupaCache = require.cache[supaStorePath];
+      const prevLoad = Module._load;
+      let realDb;
+      try {
+        Module._load = function patchedSupaLoad(request, parent, isMain) {
+          if (request === '@supabase/supabase-js') {
+            try {
+              return prevLoad.call(this, request, parent, isMain);
+            } catch (err) {
+              if (err && err.code === 'MODULE_NOT_FOUND') {
+                return { createClient: () => ({}) };
+              }
+              throw err;
+            }
+          }
+          return prevLoad.call(this, request, parent, isMain);
+        };
+        delete require.cache[supaStorePath];
+        delete require.cache[DB_MODULE_PATH];
+        realDb = require(DB_MODULE_PATH);
+      } finally {
+        Module._load = prevLoad;
+        require.cache[DB_MODULE_PATH] = savedDbCache;
+        if (savedSupaCache) require.cache[supaStorePath] = savedSupaCache;
+        else delete require.cache[supaStorePath];
+      }
+      assert.strictEqual(typeof realDb.compactMessageForStorage, 'function');
+
+      const beforeMs = Date.now() - 2000;
+      const compactedAudio = realDb.compactMessageForStorage({
+        sender: 'customer',
+        text: 'quero 2 cocas',
+        kind: 'audio',
+        isAudio: true,
+        transcribed: true,
+        audioTranscript: 'quero 2 cocas',
+        extraWaMsgIds: ['EX_1', '', null, 'EX_2'],
+        timestamp: 'not-a-valid-date'
+      });
+      const parsedTs = Date.parse(compactedAudio.timestamp);
+      assert.ok(Number.isFinite(parsedTs) && parsedTs >= beforeMs, `Bad timestamp not normalized: ${compactedAudio.timestamp}`);
+      assert.deepStrictEqual(compactedAudio.extraWaMsgIds, ['EX_1', 'EX_2']);
+      assert.strictEqual(compactedAudio.audioTranscript, 'quero 2 cocas');
+      assert.strictEqual(compactedAudio.kind, 'audio');
+      assert.strictEqual(compactedAudio.transcribed, true);
+      assert.strictEqual(compactedAudio.isAudio, true);
+
+      const compactedPaused = realDb.compactMessageForStorage({
+        sender: 'customer',
+        text: 'Áudio recebido (não transcrito)',
+        kind: 'audio',
+        isAudio: true,
+        transcribed: false,
+        audioTranscript: '',
+        timestamp: 0
+      });
+      assert.strictEqual(compactedPaused.kind, 'audio');
+      assert.strictEqual(compactedPaused.transcribed, false);
+      assert.strictEqual(compactedPaused.audioTranscript, undefined);
+      assert.ok(Number.isFinite(Date.parse(compactedPaused.timestamp)));
+    });
+
+    await record('qa-suite', 'J2 stripeBilling rejects unsigned webhook when STRIPE_WEBHOOK_SECRET is unset', () => {
+      const STRIPE_MOD_PATH = require.resolve(path.join(SERVICES_DIR, 'stripeBilling.js'));
+      const prevSecret = process.env.STRIPE_WEBHOOK_SECRET;
+      try {
+        delete process.env.STRIPE_WEBHOOK_SECRET;
+        delete require.cache[STRIPE_MOD_PATH];
+        const stripeBilling = require(STRIPE_MOD_PATH);
+        assert.throws(
+          () => stripeBilling.constructWebhookEvent(Buffer.from('{"type":"test"}'), ''),
+          (err) => err && err.code === 'STRIPE_WEBHOOK_SECRET_MISSING'
+        );
+      } finally {
+        if (prevSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
+        else process.env.STRIPE_WEBHOOK_SECRET = prevSecret;
+      }
+    });
+
+    await record('qa-suite', 'J3 n8nBridge blocks 169.254.169.254 & 10.0.0.1 SSRF and allows 127.0.0.1:5678 only when configured', () => {
+      const N8N_MOD_PATH = require.resolve(path.join(SERVICES_DIR, 'n8nBridge.js'));
+      const prevN8nUrl = process.env.N8N_INTERNAL_URL;
+      const prevAllowLocal = process.env.ALLOW_LOCAL_N8N;
+      const loadBridge = (internalUrl, allowLocal = '') => {
+        if (internalUrl === undefined) delete process.env.N8N_INTERNAL_URL;
+        else process.env.N8N_INTERNAL_URL = internalUrl;
+        if (!allowLocal) delete process.env.ALLOW_LOCAL_N8N;
+        else process.env.ALLOW_LOCAL_N8N = allowLocal;
+        delete require.cache[N8N_MOD_PATH];
+        return require(N8N_MOD_PATH);
+      };
+      try {
+        // Default configured local target: http://127.0.0.1:5678
+        const defaultBridge = loadBridge('http://127.0.0.1:5678');
+        assert.strictEqual(defaultBridge.validateWebhookUrl('http://169.254.169.254/latest/meta-data/').valid, false);
+        assert.strictEqual(defaultBridge.validateWebhookUrl('http://10.0.0.1/webhook').valid, false);
+        assert.strictEqual(defaultBridge.validateWebhookUrl('http://192.168.1.50/hook').valid, false);
+        assert.strictEqual(defaultBridge.validateWebhookUrl('http://172.16.0.5/hook').valid, false);
+        assert.strictEqual(defaultBridge.validateWebhookUrl('http://[::ffff:169.254.169.254]/').valid, false);
+        assert.strictEqual(defaultBridge.validateWebhookUrl('http://metadata.google.internal/').valid, false);
+        assert.strictEqual(defaultBridge.validateWebhookUrl('http://127.0.0.1:9999/internal').valid, false);
+        const localOk = defaultBridge.validateWebhookUrl('http://127.0.0.1:5678/webhook/test');
+        assert.strictEqual(localOk.valid, true);
+        assert.strictEqual(localOk.isLocalN8n, true);
+        const pubOk = defaultBridge.validateWebhookUrl('https://hooks.example.com/zapverde');
+        assert.strictEqual(pubOk.valid, true);
+        assert.strictEqual(pubOk.isLocalN8n, false);
+
+        // When configured to a non-local URL without ALLOW_LOCAL_N8N, 127.0.0.1:5678 MUST be blocked!
+        const remoteBridge = loadBridge('https://n8n.example.com:8443', '');
+        assert.strictEqual(remoteBridge.validateWebhookUrl('http://127.0.0.1:5678/webhook/test').valid, false);
+        assert.strictEqual(remoteBridge.validateWebhookUrl('http://169.254.169.254/latest/meta-data/').valid, false);
+      } finally {
+        if (prevN8nUrl === undefined) delete process.env.N8N_INTERNAL_URL;
+        else process.env.N8N_INTERNAL_URL = prevN8nUrl;
+        if (prevAllowLocal === undefined) delete process.env.ALLOW_LOCAL_N8N;
+        else process.env.ALLOW_LOCAL_N8N = prevAllowLocal;
+      }
+    });
+
+    await record('qa-suite', 'J4 convenioHelper word-boundary (Silva != Silveira) and paid-order cancel estorno', () => {
+      const convenioHelper = require(path.join(SERVICES_DIR, 'convenioHelper.js'));
+      const wsConv = {
+        clients: [
+          { id: 'cl_silveira', names: ['João Silveira'], phones: ['5511900000501'], convenioActive: true, debtHistory: [], items: [] },
+          { id: 'cl_silva', names: ['João Silva'], phones: ['5511900000502'], convenioActive: true, debtHistory: [], items: [] }
+        ]
+      };
+      // Word boundary: Silva MUST match João Silva, NEVER João Silveira
+      const onlySilveiraWs = { clients: [wsConv.clients[0]] };
+      assert.strictEqual(
+        convenioHelper.findMatchingClientForOrder(onlySilveiraWs, { convenioAccountName: 'João Silva' }),
+        null,
+        'Substring bug: "João Silva" must NOT match "João Silveira"!'
+      );
+      assert.strictEqual(
+        convenioHelper.findMatchingClientForOrder(wsConv, { convenioAccountName: 'João Silva' })?.id,
+        'cl_silva'
+      );
+
+      // Paid-order cancel creates auditable estorno & keeps debtBalance at 0 (no phantom credit)
+      const paidClient = {
+        id: 'cl_paid',
+        names: ['Ana Teste'],
+        phones: ['5511900000503'],
+        convenioActive: true,
+        debtBalance: 0,
+        debtHistory: [
+          { id: 'deb_1', orderId: 'ord_paid_1', type: 'debito', amount: 50, description: 'Pedido #001 — Convênio' },
+          { id: 'pag_1', orderId: '', type: 'pagamento', amount: 50, description: 'Pagamento Pix' }
+        ],
+        items: [{ id: 'it_1', orderId: 'ord_paid_1', name: '2x COCA 2L', price: '50,00' }]
+      };
+      const wsPaid = { clients: [paidClient] };
+      const syncRes = convenioHelper.syncOrderConvenioDebt(wsPaid, {
+        id: 'ord_paid_1',
+        paymentMethod: 'Convênio (Marcar)',
+        status: 'cancelado',
+        total: 50
+      });
+      assert.strictEqual(syncRes.removed, true);
+      assert.ok(Array.isArray(syncRes.refundAdjustments) && syncRes.refundAdjustments.length === 1, 'Expected 1 estorno adjustment');
+      const estorno = paidClient.debtHistory.find(e => e.type === 'estorno' && e.reversedOrderId === 'ord_paid_1');
+      assert.ok(estorno, 'Expected auditable estorno entry in debtHistory');
+      assert.strictEqual(estorno.refundPending, true);
+      assert.strictEqual(estorno.amount, 50);
+      assert.strictEqual(paidClient.debtBalance, 0, `Expected debtBalance=0 after estorno, got ${paidClient.debtBalance}`);
+    });
+
+    // ------------------------------------------------------------------
+    // SECTION K: Frontend Pure Helpers (vm extracted from public/js/app.js)
+    // ------------------------------------------------------------------
+    console.log('\n--- Section K: Frontend Pure Helpers (public/js/app.js via vm) ---');
+
+    function extractJsFunctionSource(src, fnName) {
+      const marker = new RegExp(`(?:^|\\r?\\n)(function\\s+${fnName}\\s*\\([\\s\\S]*?\\)\\s*\\{)`);
+      const m = marker.exec(src);
+      if (!m) throw new Error(`Function ${fnName} not found in public/js/app.js`);
+      const startIdx = m.index + (m[0].startsWith('\r\n') ? 2 : (m[0].startsWith('\n') ? 1 : 0));
+      const closeMatch = /\r?\n\}(?=\r?\n|$)/.exec(src.slice(startIdx));
+      if (!closeMatch) throw new Error(`Unclosed function body for ${fnName}`);
+      return src.slice(startIdx, startIdx + closeMatch.index + closeMatch[0].length);
+    }
+
+    const vm = require('vm');
+    const appJsSrc = fs.readFileSync(path.join(ROOT_DIR, 'public', 'js', 'app.js'), 'utf8');
+    const tabConstsMatch = appJsSrc.match(/const TAB_PARENT_MAP = \{[\s\S]*?const TAB_DEFAULT_CHILD = \{[\s\S]*?\};/);
+    assert.ok(tabConstsMatch, 'Could not locate TAB_PARENT_MAP / VALID_TABS / TAB_DEFAULT_CHILD in app.js');
+
+    const feCtx = vm.createContext({ Intl, Date, Set, Map, RegExp, Array, String, Number, Math, Object });
+    vm.runInContext([
+      tabConstsMatch[0],
+      extractJsFunctionSource(appJsSrc, 'resolveCanonicalTab'),
+      extractJsFunctionSource(appJsSrc, 'escapeHtml'),
+      extractJsFunctionSource(appJsSrc, 'getLocalDayStartMs'),
+      extractJsFunctionSource(appJsSrc, 'formatChatListDateBr'),
+      extractJsFunctionSource(appJsSrc, 'stripWaMarkdown'),
+      extractJsFunctionSource(appJsSrc, 'formatWaBubbleText'),
+      extractJsFunctionSource(appJsSrc, 'isAudioTranscribed'),
+      extractJsFunctionSource(appJsSrc, 'formatBrMoney'),
+      extractJsFunctionSource(appJsSrc, 'sanitizeBrPriceWhileTyping')
+    ].join('\n\n'), feCtx);
+
+    await record('qa-suite', 'K1 sanitizeBrPriceWhileTyping preserves BR thousands and converts decimal dot', () => {
+      assert.strictEqual(feCtx.sanitizeBrPriceWhileTyping('1.250,00'), '1.250,00');
+      assert.strictEqual(feCtx.sanitizeBrPriceWhileTyping('1.250'), '1.250');
+      assert.strictEqual(feCtx.sanitizeBrPriceWhileTyping('19.90'), '19,90');
+      assert.strictEqual(feCtx.sanitizeBrPriceWhileTyping('R$ 12,345'), '12,34');
+      assert.strictEqual(feCtx.sanitizeBrPriceWhileTyping(''), '');
+    });
+
+    await record('qa-suite', 'K2 formatBrMoney formats 1234.5 as "R$ 1.234,50"', () => {
+      const formatted = feCtx.formatBrMoney(1234.5).replace(/\u00a0/g, ' ');
+      assert.strictEqual(formatted, 'R$ 1.234,50');
+      assert.strictEqual(feCtx.formatBrMoney(0).replace(/\u00a0/g, ' '), 'R$ 0,00');
+      assert.strictEqual(feCtx.formatBrMoney(NaN).replace(/\u00a0/g, ' '), 'R$ 0,00');
+    });
+
+    await record('qa-suite', 'K3 formatChatListDateBr formats today HH:MM, Ontem, weekday, DD/MM/YY', () => {
+      const nowRef = new Date(2026, 11, 26, 15, 30, 0); // Sat Dec 26 2026
+      assert.strictEqual(feCtx.formatChatListDateBr(new Date(2026, 11, 26, 9, 5, 0).toISOString(), nowRef), '09:05');
+      assert.strictEqual(feCtx.formatChatListDateBr(new Date(2026, 11, 25, 22, 0, 0).toISOString(), nowRef), 'Ontem');
+      assert.strictEqual(feCtx.formatChatListDateBr(new Date(2026, 11, 23, 12, 0, 0).toISOString(), nowRef), 'Qua');
+      assert.strictEqual(feCtx.formatChatListDateBr(new Date(2026, 11, 10, 12, 0, 0).toISOString(), nowRef), '10/12/26');
+      assert.strictEqual(feCtx.formatChatListDateBr('invalid', nowRef), '');
+      assert.strictEqual(feCtx.formatChatListDateBr('', nowRef), '');
+    });
+
+    await record('qa-suite', 'K4 stripWaMarkdown removes markdown markers and truncates with ellipsis', () => {
+      assert.strictEqual(feCtx.stripWaMarkdown('*Coca Cola*\n~antigo~ _gelada_ **promo**'), 'Coca Cola antigo gelada promo');
+      assert.strictEqual(feCtx.stripWaMarkdown('*Oferta especial*', 6), 'Oferta…');
+    });
+
+    await record('qa-suite', 'K5 formatWaBubbleText escapes XSS and renders WhatsApp bold/italic/del + safe https URLs', () => {
+      const out = feCtx.formatWaBubbleText('<script>alert(1)</script> *Oferta* _top_ ~velho~ https://example.com/a_b?c=1');
+      assert.ok(!out.includes('<script>'), `Raw <script> leaked: ${out}`);
+      assert.ok(out.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), `Expected escaped script tag: ${out}`);
+      assert.ok(out.includes('<strong>Oferta</strong>'), `Expected bold: ${out}`);
+      assert.ok(out.includes('<em>top</em>'), `Expected italic: ${out}`);
+      assert.ok(out.includes('<del>velho</del>'), `Expected del: ${out}`);
+      assert.ok(out.includes('href="https://example.com/a_b?c=1"'), `Expected intact https link: ${out}`);
+      assert.ok(!feCtx.formatWaBubbleText('javascript:alert(1)').includes('<a '), 'javascript: URL must not be linkified');
+    });
+
+    await record('qa-suite', 'K6 isAudioTranscribed distinguishes paused/empty audio from transcribed audio', () => {
+      assert.strictEqual(feCtx.isAudioTranscribed({ kind: 'audio', transcribed: false, audioTranscript: '' }), false);
+      assert.strictEqual(feCtx.isAudioTranscribed({ kind: 'audio', audioTranscript: '   ' }), false);
+      assert.strictEqual(feCtx.isAudioTranscribed({ kind: 'audio', transcribed: true, audioTranscript: '' }), true);
+      assert.strictEqual(feCtx.isAudioTranscribed({ kind: 'audio', transcribed: false, audioTranscript: 'Quero 2 cocas' }), true);
+      assert.strictEqual(feCtx.isAudioTranscribed(null), false);
+    });
+
+    await record('qa-suite', 'K7 resolveCanonicalTab maps catalog -> products and falls back to home', () => {
+      assert.strictEqual(feCtx.resolveCanonicalTab('catalog'), 'products');
+      assert.strictEqual(feCtx.resolveCanonicalTab('CATALOG'), 'products');
+      assert.strictEqual(feCtx.resolveCanonicalTab('CHAT'), 'chat');
+      assert.strictEqual(feCtx.resolveCanonicalTab('orders'), 'orders');
+      assert.strictEqual(feCtx.resolveCanonicalTab('settings'), 'settings');
+      assert.strictEqual(feCtx.resolveCanonicalTab('unknown-tab'), 'home');
+      assert.strictEqual(feCtx.resolveCanonicalTab(''), 'home');
     });
 
   } finally {

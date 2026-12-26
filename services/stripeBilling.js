@@ -14,7 +14,11 @@ function getStripeConfig() {
   const publishableKey = String(process.env.STRIPE_PUBLISHABLE_KEY || '').trim();
   const webhookSecret = String(process.env.STRIPE_WEBHOOK_SECRET || '').trim();
   const priceId = String(process.env.STRIPE_PRICE_ID || '').trim();
-  const baseUrl = String(process.env.APP_BASE_URL || 'https://app.eternityarcana.com').replace(/\/+$/, '');
+  const configuredBaseUrl = String(
+    process.env.APP_URL ||
+    process.env.APP_BASE_URL ||
+    'https://app.eternityarcana.com'
+  ).replace(/\/+$/, '');
 
   return {
     configured: Boolean(secretKey && (secretKey.startsWith('sk_') || secretKey.startsWith('rk_'))),
@@ -22,7 +26,7 @@ function getStripeConfig() {
     publishableKey,
     webhookSecret,
     priceId,
-    baseUrl,
+    baseUrl: configuredBaseUrl,
     mode: secretKey.startsWith('sk_live_') || secretKey.startsWith('rk_live_') ? 'live' : (secretKey ? 'test' : 'unconfigured'),
     plan: {
       id: 'pro_monthly_3990',
@@ -47,12 +51,55 @@ function getStripeClient() {
   return stripeInstance;
 }
 
+const DEFAULT_ALLOWED_ORIGIN = 'https://app.eternityarcana.com';
+
+function parseHttpOrigin(rawUrl = '') {
+  const str = String(rawUrl || '').trim();
+  if (!str) return null;
+  try {
+    const parsed = new URL(str);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function getAllowedOrigins() {
+  const allowed = new Set([DEFAULT_ALLOWED_ORIGIN]);
+  const candidates = [
+    process.env.APP_URL,
+    process.env.APP_BASE_URL,
+    ...String(process.env.ALLOWED_ORIGINS || '').split(',')
+  ];
+  for (const item of candidates) {
+    const parsed = parseHttpOrigin(item);
+    if (parsed) allowed.add(parsed.origin);
+  }
+  return allowed;
+}
+
+function isDevLoopbackOrigin(parsedUrl) {
+  if (!parsedUrl || parsedUrl.protocol !== 'http:') return false;
+  const isProd = String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+  if (isProd) return false;
+  return parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1';
+}
+
 function normalizeBaseUrl(reqOrigin = '') {
   const cfg = getStripeConfig();
-  if (reqOrigin && /^https?:\/\//i.test(reqOrigin)) {
-    return reqOrigin.replace(/\/+$/, '');
+  const parsedFallback = parseHttpOrigin(cfg.baseUrl);
+  const safeFallback = parsedFallback ? parsedFallback.origin : DEFAULT_ALLOWED_ORIGIN;
+
+  const parsedCandidate = parseHttpOrigin(reqOrigin);
+  if (!parsedCandidate) return safeFallback;
+
+  const allowedOrigins = getAllowedOrigins();
+  if (allowedOrigins.has(parsedCandidate.origin) || isDevLoopbackOrigin(parsedCandidate)) {
+    return parsedCandidate.origin;
   }
-  return cfg.baseUrl;
+  return safeFallback;
 }
 
 function extractSubscriptionSnapshot(stripeSub, fallbackCustomerId = '') {
@@ -143,13 +190,13 @@ async function verifyCheckoutSession(sessionId) {
   });
 
   const subObj = typeof session.subscription === 'object' ? session.subscription : null;
-  const isPaid = session.payment_status === 'paid' || session.status === 'complete' || subObj?.status === 'active' || subObj?.status === 'trialing';
+  const isPaid = session.payment_status === 'paid' || session.payment_status === 'no_payment_required';
 
   const snapshot = subObj
     ? extractSubscriptionSnapshot(subObj, typeof session.customer === 'string' ? session.customer : session.customer?.id)
     : {
         plan: 'pro_monthly_3990',
-        status: isPaid ? 'active' : String(session.status || 'pending'),
+        status: isPaid ? 'active' : String(session.payment_status || session.status || 'pending'),
         priceBrl: PLAN_PRICE_BRL,
         currency: 'BRL',
         interval: 'month',
@@ -186,15 +233,16 @@ async function createBillingPortalSession({ stripeCustomerId, origin = '' }) {
 
 function constructWebhookEvent(rawBodyBuffer, stripeSignatureHeader) {
   const cfg = getStripeConfig();
+  if (!cfg.webhookSecret) {
+    const err = new Error('STRIPE_WEBHOOK_SECRET não configurado; webhook recusado por segurança.');
+    err.code = 'STRIPE_WEBHOOK_SECRET_MISSING';
+    throw err;
+  }
   const stripe = getStripeClient();
   if (!stripe) {
     throw new Error('Stripe não configurada.');
   }
-  if (cfg.webhookSecret) {
-    return stripe.webhooks.constructEvent(rawBodyBuffer, stripeSignatureHeader, cfg.webhookSecret);
-  }
-  // Fallback when webhook secret is not yet added during initial test setup
-  return JSON.parse(rawBodyBuffer.toString('utf8'));
+  return stripe.webhooks.constructEvent(rawBodyBuffer, stripeSignatureHeader, cfg.webhookSecret);
 }
 
 module.exports = {
@@ -203,6 +251,8 @@ module.exports = {
   PLAN_NAME,
   getStripeConfig,
   getStripeClient,
+  normalizeBaseUrl,
+  getAllowedOrigins,
   extractSubscriptionSnapshot,
   createCheckoutSession,
   verifyCheckoutSession,

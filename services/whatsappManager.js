@@ -4,8 +4,14 @@ const QRCode = require('qrcode');
 const pino = require('pino');
 
 const { DATA_DIR, MAX_ACTIVE_CONV_MESSAGES, MAX_LEARNED_FAQ, pruneEphemeralData, loadDB, saveDB, addActivityLog } = require('./db');
-const { transcribeAudioBuffer, generateAssistantReply, formatProductCardCaption } = require('./aiEngine');
-const { isSuspiciousStockItemLabel } = require('./catalogSearch');
+const { transcribeAudioBuffer, generateAssistantReply, formatProductCardCaption, findOrderItemCatalogMatch } = require('./aiEngine');
+const {
+  isSuspiciousStockItemLabel,
+  parseMoneyVal,
+  canonicalizeQueryTokens,
+  getDistinctiveQueryTokens,
+  normalizeSearchText
+} = require('./catalogSearch');
 const { dispatchN8nEvent } = require('./n8nBridge');
 const { canonicalizePaymentMethod, isConvenioPayment, syncOrderConvenioDebt } = require('./convenioHelper');
 const { computeAccessStatus } = require('./accessControl');
@@ -27,12 +33,97 @@ async function getBaileys() {
 // Active Baileys sockets per userId
 const activeSessions = new Map();
 
+// Per-conversation async mutex queues to serialize concurrent bursts from the same chat
+const conversationQueues = new Map();
+
 // Recent bot-sent WhatsApp message IDs (waMsgId -> expiry ms) to suppress Baileys fromMe echoes
 const SENT_WA_ID_TTL_MS = 5 * 60 * 1000;
 const recentlySentWaIds = new Map();
 
-// In-memory Baileys LID (@lid) -> Phone Number JID (@s.whatsapp.net) map
+// Bounded in-memory caches for Baileys retries & getMessage support
+const MAX_RECENT_WA_MESSAGES = 300;
+const recentWaMessages = new Map();
+
+// Bounded Baileys LID (@lid) -> Phone Number JID (@s.whatsapp.net) LRU map
+const MAX_LID_MAP_ENTRIES = 500;
+const MAX_MEM_LID_MAP_ENTRIES = 2000;
 const lidToPnMap = new Map();
+
+// Debounced per-workspace lidMap persistence queues (multi-tenant safe)
+const pendingLidPersistQueues = new Map();
+const pendingLidPersistTimers = new Map();
+
+// Pending owner check TTL (12 hours for both awaiting_owner and owner_confirmed)
+const PENDING_CHECK_TTL_MS = 12 * 60 * 60 * 1000;
+const MAX_RESOLVED_CHECK_HISTORY = 10;
+
+// Meta Cloud API fetch timeout
+const META_TIMEOUT_MS = 20000;
+
+// Baileys reconnect limits (exponential backoff + jitter)
+const MAX_RECONNECT_ATTEMPTS = 8;
+const RECONNECT_BASE_MS = 2000;
+const RECONNECT_MAX_MS = 60000;
+
+// Scheduler guard (prevents overlapping ticks & duplicate intervals)
+let schedulerTimer = null;
+let isSchedulerRunning = false;
+
+function setLruEntry(map, key, value, maxEntries) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function getLruEntry(map, key) {
+  if (!map.has(key)) return undefined;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+function createBoundedRetryCache(maxEntries = 1000) {
+  const store = new Map();
+  return {
+    get(key) {
+      return getLruEntry(store, String(key));
+    },
+    set(key, value) {
+      setLruEntry(store, String(key), value, maxEntries);
+    },
+    del(key) {
+      store.delete(String(key));
+    },
+    flushAll() {
+      store.clear();
+    }
+  };
+}
+
+function rememberSentMessageProto(sentInfo) {
+  const id = String(sentInfo?.key?.id || '').trim();
+  const message = sentInfo?.message;
+  if (!id || !message) return;
+  setLruEntry(recentWaMessages, id, message, MAX_RECENT_WA_MESSAGES);
+}
+
+function enqueueConversationTask(key, taskFn) {
+  const lockKey = String(key || 'default');
+  const prev = conversationQueues.get(lockKey) || Promise.resolve();
+  const next = prev.then(taskFn, taskFn);
+  const tail = next.finally(() => {
+    if (conversationQueues.get(lockKey) === tail) {
+      conversationQueues.delete(lockKey);
+    }
+  });
+  conversationQueues.set(lockKey, tail);
+  return next;
+}
 
 function pruneExpiredSentWaIds(now = Date.now()) {
   for (const [id, exp] of recentlySentWaIds.entries()) {
@@ -73,7 +164,72 @@ function normalizeLid(raw = '') {
   return `${digits}@lid`;
 }
 
-function registerLidMapping(lid, pnJidOrPhone) {
+function persistLidMappingOnWorkspace(ws, cleanLid, pnJid) {
+  if (!ws || !cleanLid || !pnJid) return false;
+  if (!ws.whatsapp || typeof ws.whatsapp !== 'object') ws.whatsapp = {};
+  if (!ws.whatsapp.lidMap || typeof ws.whatsapp.lidMap !== 'object' || Array.isArray(ws.whatsapp.lidMap)) {
+    ws.whatsapp.lidMap = {};
+  }
+  const existingKeys = Object.keys(ws.whatsapp.lidMap);
+  const alreadyLatest = ws.whatsapp.lidMap[cleanLid] === pnJid && existingKeys[existingKeys.length - 1] === cleanLid;
+  if (alreadyLatest && existingKeys.length <= MAX_LID_MAP_ENTRIES) return false;
+
+  const changedValue = ws.whatsapp.lidMap[cleanLid] !== pnJid;
+  if (Object.prototype.hasOwnProperty.call(ws.whatsapp.lidMap, cleanLid)) {
+    delete ws.whatsapp.lidMap[cleanLid];
+  }
+  ws.whatsapp.lidMap[cleanLid] = pnJid;
+
+  const keysAfter = Object.keys(ws.whatsapp.lidMap);
+  if (keysAfter.length > MAX_LID_MAP_ENTRIES) {
+    const excess = keysAfter.length - MAX_LID_MAP_ENTRIES;
+    for (let i = 0; i < excess; i++) {
+      delete ws.whatsapp.lidMap[keysAfter[i]];
+    }
+  }
+  return changedValue || keysAfter.length > MAX_LID_MAP_ENTRIES;
+}
+
+function queueLidPersist(userId, lid, pnJidOrPhone) {
+  const uid = String(userId || '').trim();
+  const cleanLid = normalizeLid(lid);
+  const rawPn = String(pnJidOrPhone || '').trim();
+  if (!uid || !cleanLid || !rawPn) return;
+  const lowerPn = rawPn.toLowerCase();
+  if (lowerPn.endsWith('@lid') || lowerPn.endsWith('@g.us') || lowerPn.endsWith('@newsletter') || lowerPn === 'status@broadcast') return;
+  const cleanPn = normalizePhone(rawPn);
+  if (!cleanPn || cleanPn === cleanLid.split('@')[0]) return;
+  const pnJid = `${cleanPn}@s.whatsapp.net`;
+
+  let q = pendingLidPersistQueues.get(uid);
+  if (!q) {
+    q = new Map();
+    pendingLidPersistQueues.set(uid, q);
+  }
+  setLruEntry(q, cleanLid, pnJid, MAX_LID_MAP_ENTRIES);
+
+  if (pendingLidPersistTimers.has(uid)) return;
+  const timer = setTimeout(() => {
+    pendingLidPersistTimers.delete(uid);
+    const batch = pendingLidPersistQueues.get(uid);
+    pendingLidPersistQueues.delete(uid);
+    if (!batch || batch.size === 0) return;
+    try {
+      const db = loadDB();
+      const ws = db.workspaces?.[uid];
+      if (!ws) return;
+      let changed = false;
+      for (const [bLid, bPn] of batch.entries()) {
+        if (persistLidMappingOnWorkspace(ws, bLid, bPn)) changed = true;
+      }
+      if (changed) saveDB(db);
+    } catch (_) {}
+  }, 2000);
+  if (typeof timer.unref === 'function') timer.unref();
+  pendingLidPersistTimers.set(uid, timer);
+}
+
+function registerLidMapping(lid, pnJidOrPhone, ws = null) {
   const cleanLid = normalizeLid(lid);
   if (!cleanLid) return '';
   const rawPn = String(pnJidOrPhone || '').trim();
@@ -87,15 +243,29 @@ function registerLidMapping(lid, pnJidOrPhone) {
   const lidDigits = cleanLid.split('@')[0];
   if (cleanPn === lidDigits) return '';
   const pnJid = `${cleanPn}@s.whatsapp.net`;
-  lidToPnMap.set(cleanLid, pnJid);
+  setLruEntry(lidToPnMap, cleanLid, pnJid, MAX_MEM_LID_MAP_ENTRIES);
+  if (ws) {
+    persistLidMappingOnWorkspace(ws, cleanLid, pnJid);
+  }
   return pnJid;
 }
 
 function resolveLidToPn(lid, ws = null) {
   const cleanLid = normalizeLid(lid);
   if (!cleanLid) return '';
-  const cached = lidToPnMap.get(cleanLid);
+
+  // Prefer workspace-persisted lidMap first (survives restarts & isolates tenants)
+  if (ws?.whatsapp?.lidMap && typeof ws.whatsapp.lidMap === 'object' && !Array.isArray(ws.whatsapp.lidMap)) {
+    const persisted = ws.whatsapp.lidMap[cleanLid];
+    if (persisted && typeof persisted === 'string' && persisted.endsWith('@s.whatsapp.net')) {
+      setLruEntry(lidToPnMap, cleanLid, persisted, MAX_MEM_LID_MAP_ENTRIES);
+      return persisted;
+    }
+  }
+
+  const cached = getLruEntry(lidToPnMap, cleanLid);
   if (cached) return cached;
+
   if (ws) {
     const lidDigits = cleanLid.split('@')[0];
     const convMatch = (ws.conversations || []).find(c => {
@@ -108,31 +278,39 @@ function resolveLidToPn(lid, ws = null) {
       const pnRaw = (convMatch.jid && String(convMatch.jid).endsWith('@s.whatsapp.net'))
         ? convMatch.jid
         : convMatch.customerPhone;
-      const registered = registerLidMapping(cleanLid, pnRaw);
+      const registered = registerLidMapping(cleanLid, pnRaw, ws);
       if (registered) return registered;
     }
     const contactMatch = (ws.waContacts || []).find(c =>
       c && c.lid && normalizeLid(c.lid) === cleanLid && c.jid && String(c.jid).endsWith('@s.whatsapp.net')
     );
     if (contactMatch) {
-      const registered = registerLidMapping(cleanLid, contactMatch.jid);
+      const registered = registerLidMapping(cleanLid, contactMatch.jid, ws);
       if (registered) return registered;
     }
   }
   return '';
 }
 
-function resolvePnToLids(pnJidOrPhone) {
+function resolvePnToLids(pnJidOrPhone, ws = null) {
   const candidates = buildBrazilPhoneCandidates(pnJidOrPhone);
   if (candidates.length === 0) return [];
-  const matches = [];
+  const matches = new Set();
   for (const [mappedLid, mappedPn] of lidToPnMap.entries()) {
     const mappedDigits = normalizePhone(mappedPn);
     if (mappedDigits && candidates.includes(mappedDigits)) {
-      matches.push(mappedLid);
+      matches.add(mappedLid);
     }
   }
-  return matches;
+  if (ws?.whatsapp?.lidMap && typeof ws.whatsapp.lidMap === 'object' && !Array.isArray(ws.whatsapp.lidMap)) {
+    for (const [mappedLid, mappedPn] of Object.entries(ws.whatsapp.lidMap)) {
+      const mappedDigits = normalizePhone(mappedPn);
+      if (mappedDigits && candidates.includes(mappedDigits)) {
+        matches.add(normalizeLid(mappedLid));
+      }
+    }
+  }
+  return Array.from(matches).filter(Boolean);
 }
 
 const MEDIA_SUPPRESSED_INTENTS = new Set(['order', 'stock_check', 'ask_owner', 'store_info', 'greeting', 'payment_info']);
@@ -162,6 +340,20 @@ function buildBrazilPhoneCandidates(raw = '') {
   return Array.from(candidates);
 }
 
+function phonesMatchBR(a = '', b = '') {
+  const rawA = String(a || '').trim();
+  const rawB = String(b || '').trim();
+  if (!rawA || !rawB) return false;
+  if (rawA.toLowerCase().endsWith('@lid') || rawB.toLowerCase().endsWith('@lid')) return false;
+  const candA = buildBrazilPhoneCandidates(rawA);
+  const candB = buildBrazilPhoneCandidates(rawB);
+  if (candA.length === 0 || candB.length === 0) return false;
+  // Require DDD + local number (at least 10 digits) to avoid cross-DDD or short-tail collisions
+  if (candA[0].length < 10 || candB[0].length < 10) return false;
+  const setB = new Set(candB);
+  return candA.some(c => setB.has(c));
+}
+
 function isPhoneIgnored(ws, rawPhoneOrJid = '') {
   const list = Array.isArray(ws?.ignoredPhones) ? ws.ignoredPhones : [];
   if (list.length === 0) return false;
@@ -170,66 +362,333 @@ function isPhoneIgnored(ws, rawPhoneOrJid = '') {
 
   // Resolve @lid -> real phone JID so ignored numbers can NEVER slip past via WhatsApp LID!
   const candidateStrings = new Set([raw]);
-  if (raw.endsWith('@lid')) {
+  if (raw.toLowerCase().endsWith('@lid')) {
     const mappedPn = resolveLidToPn(raw, ws);
     if (mappedPn) candidateStrings.add(mappedPn);
   }
-  const allIncomingDigits = [];
-  for (const s of candidateStrings) {
-    if (s.endsWith('@lid')) continue;
-    for (const c of buildBrazilPhoneCandidates(s)) {
-      allIncomingDigits.push(c);
-    }
-  }
-  if (allIncomingDigits.length === 0) return false;
-  const incomingTails = new Set(allIncomingDigits.map(d => d.slice(-8)).filter(t => t.length === 8));
+  const resolvedRefs = Array.from(candidateStrings).filter(s => !s.toLowerCase().endsWith('@lid'));
+  if (resolvedRefs.length === 0) return false;
 
   return list.some(item => {
     const storedPhone = typeof item === 'string' ? item : (item?.phone || '');
-    const storedCandidates = buildBrazilPhoneCandidates(storedPhone);
-    if (storedCandidates.some(sc => allIncomingDigits.includes(sc))) return true;
-    const storedTail = storedCandidates[0]?.slice(-8) || '';
-    if (storedTail.length === 8 && incomingTails.has(storedTail)) return true;
-    return false;
+    if (!storedPhone) return false;
+    return resolvedRefs.some(ref => phonesMatchBR(storedPhone, ref));
   });
 }
 
-function extractMessageText(messageObj) {
-  if (!messageObj) return '';
-  if (messageObj.conversation) return messageObj.conversation;
-  if (messageObj.extendedTextMessage?.text) return messageObj.extendedTextMessage.text;
-  if (messageObj.imageMessage?.caption) return messageObj.imageMessage.caption || '📷 Imagem';
-  if (messageObj.imageMessage) return '📷 Foto';
-  if (messageObj.videoMessage?.caption) return messageObj.videoMessage.caption || '🎥 Vídeo';
-  if (messageObj.videoMessage) return '🎥 Vídeo';
-  if (messageObj.documentMessage?.fileName) return `📄 ${messageObj.documentMessage.fileName}`;
-  if (messageObj.audioMessage) return '🎙️ Áudio';
-  if (messageObj.stickerMessage) return '✨ Figurinha';
-  if (messageObj.ephemeralMessage?.message) return extractMessageText(messageObj.ephemeralMessage.message);
-  if (messageObj.viewOnceMessage?.message) return extractMessageText(messageObj.viewOnceMessage.message);
+function messageTimestampToIso(ts) {
+  return new Date(toUnixSecondsTimestamp(ts) * 1000).toISOString();
+}
+
+function unwrapMessageContent(messageObj, maxDepth = 5) {
+  let cur = messageObj;
+  let depth = 0;
+  while (cur && typeof cur === 'object' && depth < maxDepth) {
+    if (cur.ephemeralMessage?.message) {
+      cur = cur.ephemeralMessage.message;
+    } else if (cur.viewOnceMessage?.message) {
+      cur = cur.viewOnceMessage.message;
+    } else if (cur.viewOnceMessageV2?.message) {
+      cur = cur.viewOnceMessageV2.message;
+    } else if (cur.viewOnceMessageV2Extension?.message) {
+      cur = cur.viewOnceMessageV2Extension.message;
+    } else if (cur.documentWithCaptionMessage?.message) {
+      cur = cur.documentWithCaptionMessage.message;
+    } else if (cur.editedMessage?.message?.protocolMessage?.editedMessage) {
+      cur = cur.editedMessage.message.protocolMessage.editedMessage;
+    } else {
+      break;
+    }
+    depth++;
+  }
+  return cur || null;
+}
+
+function extractQuotedStanzaId(msg) {
+  if (!msg || typeof msg !== 'object') return '';
+  const holders = [
+    msg.extendedTextMessage,
+    msg.imageMessage,
+    msg.videoMessage,
+    msg.documentMessage,
+    msg.audioMessage,
+    msg.stickerMessage,
+    msg.locationMessage,
+    msg.contactMessage
+  ];
+  for (const h of holders) {
+    if (h?.contextInfo?.stanzaId) return String(h.contextInfo.stanzaId);
+  }
   return '';
 }
 
+function extractMessageDetails(messageObj) {
+  const m = unwrapMessageContent(messageObj);
+  if (!m || typeof m !== 'object') {
+    return { kind: 'other', text: '', rawCaption: '', hasRealText: false, audioMessage: null, quotedStanzaId: '' };
+  }
+  const quotedStanzaId = extractQuotedStanzaId(m);
+
+  if (typeof m.conversation === 'string' && m.conversation.trim()) {
+    const txt = m.conversation.trim();
+    return { kind: 'text', text: m.conversation, rawCaption: txt, hasRealText: true, audioMessage: null, quotedStanzaId };
+  }
+  if (m.extendedTextMessage?.text !== undefined && String(m.extendedTextMessage.text).trim()) {
+    const txt = String(m.extendedTextMessage.text);
+    return { kind: 'text', text: txt, rawCaption: txt.trim(), hasRealText: true, audioMessage: null, quotedStanzaId };
+  }
+  if (m.audioMessage) {
+    return { kind: 'audio', text: 'Áudio recebido', rawCaption: '', hasRealText: false, audioMessage: m.audioMessage, quotedStanzaId };
+  }
+  if (m.imageMessage) {
+    const caption = String(m.imageMessage.caption || '').trim();
+    return {
+      kind: 'image',
+      text: caption || 'Imagem recebida',
+      rawCaption: caption,
+      hasRealText: Boolean(caption),
+      audioMessage: null,
+      quotedStanzaId
+    };
+  }
+  if (m.videoMessage) {
+    const caption = String(m.videoMessage.caption || '').trim();
+    return {
+      kind: 'video',
+      text: caption || 'Vídeo recebido',
+      rawCaption: caption,
+      hasRealText: Boolean(caption),
+      audioMessage: null,
+      quotedStanzaId
+    };
+  }
+  if (m.documentMessage) {
+    const caption = String(m.documentMessage.caption || '').trim();
+    const fileName = String(m.documentMessage.fileName || '').trim();
+    return {
+      kind: 'document',
+      text: caption || (fileName ? `Documento: ${fileName}` : 'Documento recebido'),
+      rawCaption: caption,
+      hasRealText: Boolean(caption),
+      audioMessage: null,
+      quotedStanzaId
+    };
+  }
+  if (m.stickerMessage) {
+    return { kind: 'sticker', text: 'Figurinha recebida', rawCaption: '', hasRealText: false, audioMessage: null, quotedStanzaId };
+  }
+  if (m.locationMessage || m.liveLocationMessage) {
+    const loc = m.locationMessage || m.liveLocationMessage;
+    const label = [loc.name, loc.address].filter(Boolean).join(' — ');
+    const coords = (typeof loc.degreesLatitude === 'number' && typeof loc.degreesLongitude === 'number')
+      ? `${loc.degreesLatitude.toFixed(5)}, ${loc.degreesLongitude.toFixed(5)}`
+      : '';
+    const locText = label
+      ? `Localização recebida: ${label}`
+      : (coords ? `Localização recebida (${coords})` : 'Localização recebida');
+    return { kind: 'location', text: locText, rawCaption: '', hasRealText: false, audioMessage: null, quotedStanzaId };
+  }
+  if (m.contactMessage) {
+    const displayName = String(m.contactMessage.displayName || '').trim();
+    return {
+      kind: 'contact',
+      text: displayName ? `Contato recebido: ${displayName}` : 'Contato recebido',
+      rawCaption: '',
+      hasRealText: false,
+      audioMessage: null,
+      quotedStanzaId
+    };
+  }
+  if (m.contactsArrayMessage) {
+    const names = (Array.isArray(m.contactsArrayMessage.contacts) ? m.contactsArrayMessage.contacts : [])
+      .map(c => String(c?.displayName || '').trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    return {
+      kind: 'contact',
+      text: names.length > 0 ? `Contatos recebidos: ${names.join(', ')}` : 'Contatos recebidos',
+      rawCaption: '',
+      hasRealText: false,
+      audioMessage: null,
+      quotedStanzaId
+    };
+  }
+
+  return { kind: 'other', text: '', rawCaption: '', hasRealText: false, audioMessage: null, quotedStanzaId };
+}
+
+function extractMessageText(messageObj) {
+  return extractMessageDetails(messageObj).text;
+}
+
 function upsertContactInWorkspace(ws, { jid = '', phone = '', name = '', notify = '', verifiedName = '', avatarUrl = '', lid = '' }) {
-  // Keep @lid <-> PN mapping strictly in RAM for deduplication; DO NOT dump phonebook contacts into DB (near-zero cost!)
+  // Keep @lid <-> PN mapping bounded in RAM + ws.whatsapp.lidMap (max 500 entries); DO NOT dump phonebook contacts into DB
   const cleanLid = normalizeLid(lid || (String(jid || '').endsWith('@lid') ? jid : ''));
   if (cleanLid && String(jid || '').endsWith('@s.whatsapp.net')) {
-    registerLidMapping(cleanLid, jid);
+    registerLidMapping(cleanLid, jid, ws);
   } else if (cleanLid && phone) {
-    registerLidMapping(cleanLid, phone);
+    registerLidMapping(cleanLid, phone, ws);
   }
   return null;
 }
 
+function isPendingCheckExpired(check, nowMs = Date.now()) {
+  if (!check || typeof check !== 'object') return false;
+  if (check.status !== 'awaiting_owner' && check.status !== 'owner_confirmed') return false;
+  const tsStr = check.status === 'owner_confirmed'
+    ? (check.resolvedAt || check.askedAt)
+    : check.askedAt;
+  if (!tsStr) return false;
+  const tsMs = new Date(tsStr).getTime();
+  if (!Number.isFinite(tsMs) || tsMs <= 0) return false;
+  return (nowMs - tsMs) > PENDING_CHECK_TTL_MS;
+}
+
+function getPendingCheckIdentity(check) {
+  if (!check || typeof check !== 'object') return '';
+  if (check.code !== undefined && check.code !== null && check.code !== '') {
+    return `code:${Number(check.code)}`;
+  }
+  return `legacy:${check.kind || 'stock'}:${normalizeSearchText(check.itemName || '')}:${check.askedAt || ''}`;
+}
+
+function getConvPendingChecks(conv) {
+  const crm = conv?.crm;
+  if (!crm || typeof crm !== 'object') return [];
+  const seen = new Set();
+  const list = [];
+  if (Array.isArray(crm.pendingChecks)) {
+    for (const item of crm.pendingChecks) {
+      if (!item || typeof item !== 'object') continue;
+      const key = getPendingCheckIdentity(item);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push(item);
+    }
+  }
+  if (crm.pendingStockCheck && typeof crm.pendingStockCheck === 'object') {
+    const key = getPendingCheckIdentity(crm.pendingStockCheck);
+    if (!seen.has(key)) {
+      list.push(crm.pendingStockCheck);
+    }
+  }
+  return list;
+}
+
+function syncConvPendingStockCheckMirror(conv) {
+  if (!conv) return;
+  if (!conv.crm || typeof conv.crm !== 'object') conv.crm = {};
+  const allChecks = getConvPendingChecks(conv);
+  const activeAwaiting = allChecks
+    .filter(c => c.status === 'awaiting_owner')
+    .sort((a, b) => new Date(b.askedAt || 0).getTime() - new Date(a.askedAt || 0).getTime());
+  const activeConfirmed = allChecks
+    .filter(c => c.status === 'owner_confirmed')
+    .sort((a, b) => new Date(b.resolvedAt || b.askedAt || 0).getTime() - new Date(a.resolvedAt || a.askedAt || 0).getTime());
+  const resolvedHistory = allChecks
+    .filter(c => c.status !== 'awaiting_owner' && c.status !== 'owner_confirmed' && c.status !== 'answered')
+    .sort((a, b) => new Date(b.orderedAt || b.resolvedAt || b.askedAt || 0).getTime() - new Date(a.orderedAt || a.resolvedAt || a.askedAt || 0).getTime())
+    .slice(0, MAX_RESOLVED_CHECK_HISTORY);
+
+  const nextChecks = [...activeAwaiting, ...activeConfirmed, ...resolvedHistory];
+  if (nextChecks.length > 0) {
+    conv.crm.pendingChecks = nextChecks;
+  } else {
+    delete conv.crm.pendingChecks;
+  }
+
+  // Mirror latest active check into conv.crm.pendingStockCheck for existing UI / callers
+  if (activeAwaiting.length > 0) {
+    conv.crm.pendingStockCheck = activeAwaiting[0];
+  } else if (activeConfirmed.length > 0) {
+    conv.crm.pendingStockCheck = activeConfirmed[0];
+  } else if (resolvedHistory.length > 0) {
+    conv.crm.pendingStockCheck = resolvedHistory[0];
+  } else {
+    delete conv.crm.pendingStockCheck;
+  }
+}
+
+function hasAwaitingOwnerCheck(conv) {
+  return getConvPendingChecks(conv).some(c => c.status === 'awaiting_owner');
+}
+
+function pruneExpiredPendingChecksForConv(conv, nowMs = Date.now()) {
+  if (!conv?.crm || typeof conv.crm !== 'object') return false;
+  const beforeChecks = getConvPendingChecks(conv);
+  if (beforeChecks.length === 0) return false;
+  const kept = beforeChecks.filter(c => !isPendingCheckExpired(c, nowMs));
+  const changed = kept.length !== beforeChecks.length;
+  if (!changed) return false;
+  if (kept.length > 0) {
+    conv.crm.pendingChecks = kept;
+  } else {
+    delete conv.crm.pendingChecks;
+  }
+  delete conv.crm.pendingStockCheck;
+  syncConvPendingStockCheckMirror(conv);
+  if (conv.leadStatus === 'aguardando_resposta' && !hasAwaitingOwnerCheck(conv)) {
+    conv.leadStatus = 'morno';
+  }
+  return true;
+}
+
+function pruneExpiredPendingChecksForWorkspace(ws, nowMs = Date.now()) {
+  if (!ws || !Array.isArray(ws.conversations)) return false;
+  let changed = false;
+  for (const conv of ws.conversations) {
+    if (pruneExpiredPendingChecksForConv(conv, nowMs)) {
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function getNextPendingOwnerCode(ws) {
-  const used = new Set(
-    (ws.conversations || [])
-      .filter(c => c.crm?.pendingStockCheck?.status === 'awaiting_owner' && c.crm?.pendingStockCheck?.code)
-      .map(c => Number(c.crm.pendingStockCheck.code))
-  );
-  let code = 1;
+  if (!ws.business || typeof ws.business !== 'object') ws.business = {};
+  const used = new Set();
+  let maxUsed = 0;
+  for (const c of (ws.conversations || [])) {
+    for (const chk of getConvPendingChecks(c)) {
+      const codeNum = Number(chk?.code);
+      if (Number.isInteger(codeNum) && codeNum > 0) {
+        used.add(codeNum);
+        if (codeNum > maxUsed) maxUsed = codeNum;
+      }
+    }
+  }
+  const storedNext = parseInt(ws.business.nextOwnerCheckCode || 0, 10) || 0;
+  let code = Math.max(1, storedNext, maxUsed + 1);
   while (used.has(code)) code++;
+  ws.business.nextOwnerCheckCode = code + 1;
   return code;
+}
+
+function orderMatchesPendingCheck(order, check) {
+  if (!order || !check || check.kind === 'faq') return false;
+  if (check.status !== 'awaiting_owner' && check.status !== 'owner_confirmed') return false;
+  const checkNorm = normalizeSearchText(check.itemName || '');
+  if (!checkNorm) return false;
+  const checkToks = Array.from(new Set(getDistinctiveQueryTokens(canonicalizeQueryTokens(check.itemName || ''))));
+  const items = Array.isArray(order.items) ? order.items : [];
+  for (const it of items) {
+    const prodName = String(it?.product || '').trim();
+    const prodNorm = normalizeSearchText(prodName);
+    if (!prodNorm) continue;
+    if (prodNorm === checkNorm) return true;
+    if (checkNorm.length >= 4 && (prodNorm.includes(checkNorm) || checkNorm.includes(prodNorm))) {
+      // Ensure we don't match on a completely different distinctive token
+      const prodToks = new Set(getDistinctiveQueryTokens(canonicalizeQueryTokens(prodName)));
+      if (checkToks.length === 0 || checkToks.every(t => prodToks.has(t))) return true;
+    }
+    if (checkToks.length > 0) {
+      const prodToks = new Set(getDistinctiveQueryTokens(canonicalizeQueryTokens(prodName)));
+      const hits = checkToks.filter(t => prodToks.has(t)).length;
+      if (checkToks.length <= 2 && hits === checkToks.length) return true;
+      if (checkToks.length >= 3 && hits >= 2 && (hits / checkToks.length) >= 0.7) return true;
+    }
+  }
+  return false;
 }
 
 function normalizeLearnedKey(str = '') {
@@ -297,7 +756,7 @@ function findOrCreateConversation(ws, { jid = '', phone = '', customerName = '',
   }
 
   if (cleanLid && pnJid) {
-    registerLidMapping(cleanLid, pnJid);
+    registerLidMapping(cleanLid, pnJid, ws);
   }
 
   const cleanPhone = pnJid
@@ -309,7 +768,7 @@ function findOrCreateConversation(ws, { jid = '', phone = '', customerName = '',
   // Reverse lookup: when called with PN only (no lid param), match any @lid mapped to this PN (incl. BR 9th-digit variants)
   const mappedLids = cleanLid
     ? [cleanLid]
-    : (phoneCandidates.length > 0 ? resolvePnToLids(cleanPhone) : []);
+    : (phoneCandidates.length > 0 ? resolvePnToLids(cleanPhone, ws) : []);
   if (!cleanLid && mappedLids.length === 1) {
     cleanLid = mappedLids[0];
   }
@@ -472,15 +931,21 @@ async function processIncomingMessage({
   customerPhone,
   customerName,
   text,
+  kind = '',
   isAudio = false,
+  transcribed = undefined,
   audioTranscript = '',
+  timestamp = '',
+  skipAi = false,
   msgId = '',
   isSimulation = false,
-  replyCallback
+  replyCallback,
+  markUnreadCallback = null
 }) {
   const db = loadDB();
   const ws = db.workspaces[userId];
   if (!ws) return null;
+  if (!ws.stats || typeof ws.stats !== 'object') ws.stats = {};
 
   const cleanLid = normalizeLid(customerLid || (String(customerJid || '').endsWith('@lid') ? customerJid : ''));
   const cleanPhone = normalizePhone(customerPhone || (String(customerJid || '').endsWith('@lid') ? '' : customerJid));
@@ -488,30 +953,21 @@ async function processIncomingMessage({
   const conv = findOrCreateConversation(ws, { jid: customerJid, phone: cleanPhone, customerName, lid: cleanLid });
 
   // Deduplicate by msgId if present
-  if (msgId && conv.messages.some(m => m.waMsgId === msgId)) {
+  if (msgId && conv.messages.some(m => m.waMsgId === msgId || (Array.isArray(m.extraWaMsgIds) && m.extraWaMsgIds.includes(msgId)))) {
     return null;
   }
 
-  conv.lastMessageAt = new Date().toISOString();
-  if (!isSimulation) {
-    conv.unreadCount = Number(conv.unreadCount || 0) + 1;
-  }
-
-  conv.messages.push({
-    sender: 'customer',
-    text: text || '(Áudio)',
-    isAudio,
-    audioTranscript: isAudio ? audioTranscript : '',
-    waMsgId: msgId || undefined,
-    timestamp: new Date().toISOString()
-  });
-
-  // Move conversation to top of inbox (like WhatsApp Web)
-  ws.conversations = [conv, ...ws.conversations.filter(c => c.id !== conv.id)];
-
-  if (isAudio) {
-    ws.stats.audiosTranscribed = Number(ws.stats.audiosTranscribed || 0) + 1;
-  }
+  const msgIsoTs = timestamp ? messageTimestampToIso(timestamp) : new Date().toISOString();
+  const effectiveKind = kind || (isAudio ? 'audio' : 'text');
+  const cleanTranscript = isAudio ? String(audioTranscript || '').trim() : '';
+  const effectiveTranscribed = typeof transcribed === 'boolean'
+    ? (isAudio && transcribed && Boolean(cleanTranscript))
+    : Boolean(isAudio && cleanTranscript);
+  const storedText = isAudio
+    ? (effectiveTranscribed
+        ? (String(text || '').trim() || cleanTranscript)
+        : (String(text || '').replace(/^🎙️\s*/u, '').trim() || 'Áudio recebido (não transcrito)'))
+    : (String(text || '').trim() || (effectiveKind !== 'text' ? 'Mídia recebida' : ''));
 
   // Only auto-reply if Beta/Subscription is active, NOT ignored, bot is NOT globally paused, global AI Attendant is enabled, AND this chat is NOT manually paused
   const accessUser = (db.users || []).find(u => u.id === userId) || null;
@@ -524,55 +980,135 @@ async function processIncomingMessage({
     conv.lid,
     customerLid
   ].some(ref => ref && isPhoneIgnored(ws, ref));
-  if (trialBlocked || phoneIsIgnored || (!isSimulation && ws.botPaused) || !ws.automations?.aiAttendant?.enabled || conv.aiPaused) {
+  const aiBlocked = Boolean(
+    skipAi ||
+    trialBlocked ||
+    phoneIsIgnored ||
+    (!isSimulation && ws.botPaused) ||
+    !ws.automations?.aiAttendant?.enabled ||
+    conv.aiPaused
+  );
+
+  conv.lastMessageAt = msgIsoTs;
+  if (!isSimulation) {
+    conv.unreadCount = Number(conv.unreadCount || 0) + 1;
+  }
+
+  conv.messages.push({
+    sender: 'customer',
+    kind: effectiveKind,
+    text: storedText,
+    isAudio: Boolean(isAudio),
+    transcribed: Boolean(isAudio && effectiveTranscribed),
+    audioTranscript: (isAudio && effectiveTranscribed) ? cleanTranscript : '',
+    waMsgId: msgId || undefined,
+    timestamp: msgIsoTs
+  });
+  if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
+    conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
+  }
+
+  // Move conversation to top of inbox (like WhatsApp Web)
+  ws.conversations = [conv, ...ws.conversations.filter(c => c.id !== conv.id)];
+
+  if (!isSimulation && isAudio && effectiveTranscribed && !aiBlocked) {
+    ws.stats.audiosTranscribed = Number(ws.stats.audiosTranscribed || 0) + 1;
+  }
+
+  if (aiBlocked) {
+    pruneExpiredPendingChecksForConv(conv);
+    pruneEphemeralData(ws);
     saveDB(db);
     return null;
+  }
+
+  if (!conv.crm || typeof conv.crm !== 'object') conv.crm = {};
+  // Prune expired (>12h) awaiting_owner / owner_confirmed checks BEFORE calling AI
+  pruneExpiredPendingChecksForConv(conv);
+  // Self-heal any stale/bogus awaiting_owner stock check left over from before the intent-guard fix
+  {
+    const existingChecks = getConvPendingChecks(conv);
+    const cleanedChecks = existingChecks.filter(c => !(
+      c?.status === 'awaiting_owner' &&
+      c.kind !== 'faq' &&
+      isSuspiciousStockItemLabel(c.itemName)
+    ));
+    if (cleanedChecks.length !== existingChecks.length) {
+      if (cleanedChecks.length > 0) conv.crm.pendingChecks = cleanedChecks;
+      else delete conv.crm.pendingChecks;
+      delete conv.crm.pendingStockCheck;
+      syncConvPendingStockCheckMirror(conv);
+    }
   }
 
   const aiResult = await generateAssistantReply({
     workspace: ws,
     customerName: conv.customerName,
     customerPhone: conv.customerPhone,
-    incomingText: text,
+    incomingText: storedText,
     history: conv.messages.slice(0, -1),
     isAudio,
     pendingStockCheck: conv.crm?.pendingStockCheck || null
   });
 
-  if (!conv.crm || typeof conv.crm !== 'object') conv.crm = {};
-  // Self-heal any stale/bogus pendingStockCheck left over from before the intent-guard fix
-  if (
-    conv.crm.pendingStockCheck?.status === 'awaiting_owner' &&
-    conv.crm.pendingStockCheck.kind !== 'faq' &&
-    isSuspiciousStockItemLabel(conv.crm.pendingStockCheck.itemName)
-  ) {
-    delete conv.crm.pendingStockCheck;
-  }
   let stockCheckAlertToOwner = null;
 
   const scCandidate = aiResult.pendingStockCheck;
   const scIsFaq = aiResult.intentType === 'ask_owner' || scCandidate?.kind === 'faq';
-  const scIsValid = Boolean(scCandidate && (scIsFaq || !isSuspiciousStockItemLabel(scCandidate.itemName)));
+  const scIsValid = Boolean(scCandidate && (scIsFaq || scCandidate.isMultiItem || !isSuspiciousStockItemLabel(scCandidate.itemName)));
 
   if ((aiResult.intentType === 'stock_check' || aiResult.intentType === 'ask_owner') && scIsValid) {
     const sc = scCandidate;
     const isFaq = scIsFaq;
-    const qCode = getNextPendingOwnerCode(ws);
-    conv.crm.pendingStockCheck = {
-      status: 'awaiting_owner',
-      code: qCode,
-      kind: isFaq ? 'faq' : 'stock',
-      itemName: sc.itemName,
-      question: String(sc.question || text || '').slice(0, 240),
-      qty: Number(sc.qty || 1),
-      notes: sc.notes || '',
-      requestedText: String(text || '').slice(0, 240),
-      askedAt: new Date().toISOString(),
-      ownerAlertWaMsgId: ''
-    };
+    const kindTag = isFaq ? 'faq' : 'stock';
+    const itemKeyNorm = normalizeSearchText(sc.itemName || sc.question || '');
+    const currentChecks = getConvPendingChecks(conv);
+    const dupIdx = currentChecks.findIndex(c =>
+      c &&
+      c.status === 'awaiting_owner' &&
+      (c.kind || 'stock') === kindTag &&
+      normalizeSearchText(c.itemName || c.question || '') === itemKeyNorm
+    );
+
+    let activeCheck;
+    let qCode;
+    if (dupIdx >= 0) {
+      qCode = Number(currentChecks[dupIdx].code || getNextPendingOwnerCode(ws));
+      activeCheck = {
+        ...currentChecks[dupIdx],
+        code: qCode,
+        qty: Number(sc.qty || currentChecks[dupIdx].qty || 1),
+        notes: sc.notes || currentChecks[dupIdx].notes || '',
+        question: String(sc.question || storedText || currentChecks[dupIdx].question || '').slice(0, 240),
+        requestedText: String(storedText || '').slice(0, 240),
+        askedAt: new Date().toISOString()
+      };
+      currentChecks[dupIdx] = activeCheck;
+    } else {
+      qCode = getNextPendingOwnerCode(ws);
+      activeCheck = {
+        status: 'awaiting_owner',
+        code: qCode,
+        kind: kindTag,
+        itemName: sc.itemName,
+        question: String(sc.question || storedText || '').slice(0, 240),
+        qty: Number(sc.qty || 1),
+        notes: sc.notes || '',
+        requestedText: String(storedText || '').slice(0, 240),
+        askedAt: new Date().toISOString(),
+        ownerAlertWaMsgId: ''
+      };
+      currentChecks.push(activeCheck);
+    }
+    conv.crm.pendingChecks = currentChecks;
+    syncConvPendingStockCheckMirror(conv);
+
     conv.leadStatus = 'aguardando_resposta';
     conv.leadSummary = aiResult.leadSummary;
     conv.lastMessageAt = new Date().toISOString();
+    if (!isSimulation) {
+      conv.unreadCount = Math.max(1, Number(conv.unreadCount || 0));
+    }
     addActivityLog(
       ws,
       'clock',
@@ -583,18 +1119,18 @@ async function processIncomingMessage({
       convId: conv.id,
       customerName: conv.customerName,
       customerPhone: conv.customerPhone,
-      pendingStockCheck: conv.crm.pendingStockCheck
+      pendingStockCheck: activeCheck
     });
     const ownerRaw = String(ws.business?.ownerWhatsapp || '').trim();
     const ownerDigits = normalizePhone(ownerRaw);
-    const custDigits = normalizePhone(conv.customerPhone || customerPhone || '');
-    if (!isSimulation && ownerDigits.length >= 10 && ownerDigits.slice(-8) !== custDigits.slice(-8)) {
+    if (!isSimulation && ownerDigits.length >= 10 && !phonesMatchBR(ownerRaw, conv.customerPhone || customerPhone || '')) {
       const alertText = isFaq
-        ? `❓ *DÚVIDA #${qCode}*\n\nCliente: *${conv.customerName}*\nPerguntou: "${String(text || '').slice(0, 200)}"\n\nResponda aqui *(ou responda esta msg)* com a resposta pro cliente. Vou enviar pra ele e *registrar na memória* pra não te perguntar de novo!`
-        : `⏳ *ESTOQUE #${qCode}*\n\nCliente: *${conv.customerName}*\nPediu: *${sc.qty}x ${sc.itemName}*${sc.notes ? `\nObs: ${sc.notes}` : ''}\nMensagem: "${String(text || '').slice(0, 160)}"\n\nResponda:\n• *SIM 10,00* (ou *SIM*) se tiver disponível\n• *NÃO* se estiver indisponível\n_(Vou avisar o cliente e registrar na memória!)_`;
+        ? `❓ *DÚVIDA #${qCode}*\n\nCliente: *${conv.customerName}*\nPerguntou: "${String(storedText || '').slice(0, 200)}"\n\nResponda *#${qCode} sua resposta* *(ou responda esta msg)* para enviar ao cliente e *registrar na memória*!`
+        : `⏳ *ESTOQUE #${qCode}*\n\nCliente: *${conv.customerName}*\nPediu: *${activeCheck.qty}x ${sc.itemName}*${sc.notes ? `\nObs: ${sc.notes}` : ''}\nMensagem: "${String(storedText || '').slice(0, 160)}"\n\nResponda:\n• *#${qCode} SIM 10,00* (ou *SIM*) se tiver disponível\n• *#${qCode} NÃO* se estiver indisponível\n_(Vou avisar o cliente e registrar na memória!)_`;
       stockCheckAlertToOwner = {
         ownerDigits,
         convId: conv.id,
+        checkCode: qCode,
         text: alertText
       };
     }
@@ -616,6 +1152,7 @@ async function processIncomingMessage({
   const assistantMsgEntry = {
     sender: 'assistant',
     by: 'ai',
+    kind: 'text',
     text: aiResult.reply,
     productCard: (isLeadIntent && matchedCards.length === 1) ? matchedCards[0] : undefined,
     timestamp: new Date().toISOString()
@@ -627,9 +1164,13 @@ async function processIncomingMessage({
   }
   pruneEphemeralData(ws);
 
-  ws.stats.messagesAnswered = Number(ws.stats.messagesAnswered || 0) + 1;
+  if (!isSimulation) {
+    ws.stats.messagesAnswered = Number(ws.stats.messagesAnswered || 0) + 1;
+  }
   if (aiResult.leadStatus === 'quente') {
-    ws.stats.hotLeadsDetected = Number(ws.stats.hotLeadsDetected || 0) + 1;
+    if (!isSimulation) {
+      ws.stats.hotLeadsDetected = Number(ws.stats.hotLeadsDetected || 0) + 1;
+    }
     addActivityLog(ws, 'flame', `Lead Quente detectado: ${conv.customerName}`, aiResult.leadSummary);
   } else {
     addActivityLog(
@@ -645,25 +1186,40 @@ async function processIncomingMessage({
   if (aiResult.intentType === 'order' && aiResult.detectedOrder) {
     if (!Array.isArray(ws.orders)) ws.orders = [];
     const det = aiResult.detectedOrder;
-    const phoneTail = String(conv.customerPhone || '').replace(/\D/g, '').slice(-8);
-    const recentOpen = phoneTail.length >= 8
+    const recentOpen = conv.customerPhone
       ? ws.orders.find(o => {
-          const oTail = String(o.customerPhone || '').replace(/\D/g, '').slice(-8);
+          if (!phonesMatchBR(o.customerPhone, conv.customerPhone)) return false;
           const ageMs = Date.now() - new Date(o.createdAt || 0).getTime();
-          return oTail === phoneTail && o.status === 'novo' && ageMs < 45 * 60 * 1000;
+          return o.status === 'novo' && ageMs < 45 * 60 * 1000;
         })
       : null;
 
     if (recentOpen && (det.isUpdateToOpenOrder || det.items.length === 0)) {
       if (det.items.length > 0) {
+        if (!Array.isArray(recentOpen.items)) recentOpen.items = [];
         for (const it of det.items) {
-          const existingIt = (recentOpen.items || []).find(
-            x => String(x.product || '').toLowerCase() === String(it.product || '').toLowerCase()
+          const itNormName = normalizeSearchText(it.product || '');
+          const existingIt = recentOpen.items.find(x =>
+            (it.productId && x.productId && x.productId === it.productId) ||
+            (itNormName && normalizeSearchText(x.product || '') === itNormName)
           );
           if (existingIt) {
-            existingIt.qty = Number(it.qty || existingIt.qty || 1);
-            existingIt.unitPrice = it.unitPrice || existingIt.unitPrice;
-            existingIt.subtotal = Number(it.subtotal || existingIt.subtotal || 0);
+            const nextQty = Number(it.qty || existingIt.qty || 1);
+            const existingUnitVal = parseMoneyVal(existingIt.unitPrice);
+            const incomingUnitVal = parseMoneyVal(it.unitPrice);
+            existingIt.qty = nextQty;
+            if (it.productId && !existingIt.productId) existingIt.productId = it.productId;
+            if (incomingUnitVal > 0) {
+              existingIt.unitPrice = it.unitPrice;
+              existingIt.pricePending = false;
+              existingIt.subtotal = Number((incomingUnitVal * nextQty).toFixed(2));
+            } else if (existingUnitVal > 0) {
+              // NEVER overwrite a real unitPrice with '0,00'
+              existingIt.subtotal = Number((existingUnitVal * nextQty).toFixed(2));
+            } else {
+              existingIt.subtotal = Number(it.subtotal || existingIt.subtotal || 0);
+              if (it.pricePending) existingIt.pricePending = true;
+            }
           } else {
             recentOpen.items.push(it);
           }
@@ -671,6 +1227,7 @@ async function processIncomingMessage({
         recentOpen.total = Number(
           recentOpen.items.reduce((sum, x) => sum + Number(x.subtotal || 0), 0).toFixed(2)
         );
+        recentOpen.pricePending = recentOpen.items.some(x => x.pricePending || parseMoneyVal(x.unitPrice) <= 0);
       }
       if (det.paymentMethod && det.paymentMethod !== 'A combinar') recentOpen.paymentMethod = canonicalizePaymentMethod(det.paymentMethod);
       if (det.deliveryAddress) recentOpen.deliveryAddress = det.deliveryAddress;
@@ -678,9 +1235,11 @@ async function processIncomingMessage({
       recentOpen.updatedAt = new Date().toISOString();
       createdOrUpdatedOrder = recentOpen;
       const debtSync = syncOrderConvenioDebt(ws, recentOpen);
-      const debtNote = debtSync.charged
-        ? ` • 📒 Débito Convênio de ${debtSync.client?.names?.[0] || conv.customerName}: R$ ${Number(debtSync.balance || 0).toFixed(2).replace('.', ',')}`
-        : '';
+      const debtNote = debtSync.blockedInactive
+        ? ` • ⛔ Convênio INATIVO de ${debtSync.client?.names?.[0] || recentOpen.convenioClientName || conv.customerName} — não debitado`
+        : (debtSync.charged
+          ? ` • 📒 Débito Convênio de ${debtSync.client?.names?.[0] || conv.customerName}: R$ ${Number(debtSync.balance || 0).toFixed(2).replace('.', ',')}`
+          : '');
       addActivityLog(
         ws,
         debtSync.charged ? 'book-open' : 'shopping-bag',
@@ -691,6 +1250,7 @@ async function processIncomingMessage({
     } else if (det.items.length > 0) {
       const maxNum = ws.orders.reduce((m, o) => Math.max(m, Number(o.orderNumber || 0)), 0);
       const orderNum = maxNum + 1;
+      const hasPricePending = Boolean(det.pricePending) || det.items.some(x => x.pricePending || parseMoneyVal(x.unitPrice) <= 0);
       const newOrder = {
         id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         orderNumber: orderNum,
@@ -698,6 +1258,7 @@ async function processIncomingMessage({
         customerPhone: conv.customerPhone || '',
         items: det.items,
         total: Number(det.total || 0),
+        ...(hasPricePending ? { pricePending: true } : {}),
         paymentMethod: canonicalizePaymentMethod(det.paymentMethod || 'A combinar'),
         deliveryAddress: det.deliveryAddress || '',
         notes: det.notes || '',
@@ -707,13 +1268,17 @@ async function processIncomingMessage({
         updatedAt: new Date().toISOString()
       };
       ws.orders.unshift(newOrder);
-      ws.stats.ordersCreated = Number(ws.stats.ordersCreated || 0) + 1;
+      if (!isSimulation) {
+        ws.stats.ordersCreated = Number(ws.stats.ordersCreated || 0) + 1;
+      }
       createdOrUpdatedOrder = newOrder;
       const debtSync = syncOrderConvenioDebt(ws, newOrder);
       const itemsSummary = newOrder.items.map(it => `${it.qty}x ${it.product}`).join(', ');
-      const debtNote = debtSync.charged
-        ? ` • 📒 Marcado no débito (Saldo: R$ ${Number(debtSync.balance || 0).toFixed(2).replace('.', ',')})`
-        : '';
+      const debtNote = debtSync.blockedInactive
+        ? ` • ⛔ Convênio INATIVO de ${debtSync.client?.names?.[0] || newOrder.convenioClientName || newOrder.customerName} — não debitado`
+        : (debtSync.charged
+          ? ` • 📒 Marcado no débito de ${debtSync.client?.names?.[0] || newOrder.convenioClientName} (Saldo: R$ ${Number(debtSync.balance || 0).toFixed(2).replace('.', ',')})`
+          : '');
       addActivityLog(
         ws,
         debtSync.charged ? 'book-open' : 'shopping-bag',
@@ -725,13 +1290,24 @@ async function processIncomingMessage({
 
     if (createdOrUpdatedOrder) {
       conv.leadStatus = 'pedido';
-      if (conv.crm?.pendingStockCheck && ['owner_confirmed', 'awaiting_owner'].includes(conv.crm.pendingStockCheck.status)) {
-        conv.crm.pendingStockCheck = {
-          ...conv.crm.pendingStockCheck,
-          status: 'ordered',
-          orderNumber: createdOrUpdatedOrder.orderNumber,
-          orderedAt: new Date().toISOString()
-        };
+      // Only mark a pending check as 'ordered' if the ordered items ACTUALLY match that pending check!
+      const currentChecks = getConvPendingChecks(conv);
+      let checksChanged = false;
+      const nextChecks = currentChecks.map(chk => {
+        if (orderMatchesPendingCheck(createdOrUpdatedOrder, chk)) {
+          checksChanged = true;
+          return {
+            ...chk,
+            status: 'ordered',
+            orderNumber: createdOrUpdatedOrder.orderNumber,
+            orderedAt: new Date().toISOString()
+          };
+        }
+        return chk;
+      });
+      if (checksChanged) {
+        conv.crm.pendingChecks = nextChecks;
+        syncConvPendingStockCheckMirror(conv);
       }
       assistantMsgEntry.orderSummary = {
         id: createdOrUpdatedOrder.id,
@@ -770,7 +1346,9 @@ async function processIncomingMessage({
       createdAt: new Date().toISOString()
     };
     ws.appointments.unshift(appt);
-    ws.stats.appointmentsBooked = Number(ws.stats.appointmentsBooked || 0) + 1;
+    if (!isSimulation) {
+      ws.stats.appointmentsBooked = Number(ws.stats.appointmentsBooked || 0) + 1;
+    }
     addActivityLog(ws, 'calendar-check', `Novo Agendamento: ${conv.customerName}`, `${appt.service} em ${appt.date} às ${appt.time}`);
     await dispatchN8nEvent(ws, 'appointment.created', appt);
   }
@@ -785,7 +1363,7 @@ async function processIncomingMessage({
       const matchedProd = (ws.products || []).find(
         p => (target.id && p.id === target.id) || (p.name && target.name && p.name.toLowerCase().includes(target.name.toLowerCase()))
       );
-      if (matchedProd) {
+      if (matchedProd && !isSimulation) {
         matchedProd.interestCount = Number(matchedProd.interestCount || 0) + 1;
       }
     }
@@ -806,7 +1384,7 @@ async function processIncomingMessage({
   await dispatchN8nEvent(ws, 'message.processed', {
     customerName: conv.customerName,
     customerPhone: conv.customerPhone,
-    incomingText: text,
+    incomingText: storedText,
     isAudio,
     reply: aiResult.reply,
     leadStatus: aiResult.leadStatus,
@@ -832,6 +1410,42 @@ async function processIncomingMessage({
     }
   }
 
+  // Keep conversation explicitly UNREAD on WhatsApp & panel while awaiting the owner's answer
+  if (!isSimulation) {
+    const postDb = loadDB();
+    const postConv = postDb.workspaces[userId]?.conversations?.find(c => c.id === conv.id);
+    if (postConv && hasAwaitingOwnerCheck(postConv)) {
+      const prevUnread = Number(postConv.unreadCount || 0);
+      if (prevUnread < 1) {
+        postConv.unreadCount = 1;
+        saveDB(postDb);
+      }
+      if (typeof markUnreadCallback === 'function') {
+        try {
+          const unreadRes = await markUnreadCallback(postConv.id);
+          if (unreadRes?.ok) {
+            const markDb = loadDB();
+            const markConv = markDb.workspaces[userId]?.conversations?.find(c => c.id === conv.id);
+            if (markConv && hasAwaitingOwnerCheck(markConv)) {
+              markConv.unreadCount = Math.max(1, Number(markConv.unreadCount || 0));
+              const nowIso = new Date().toISOString();
+              const checks = getConvPendingChecks(markConv).map(c =>
+                c.status === 'awaiting_owner'
+                  ? { ...c, markedUnreadOnWa: true, unreadMarkedAt: nowIso }
+                  : c
+              );
+              markConv.crm.pendingChecks = checks;
+              syncConvPendingStockCheckMirror(markConv);
+              saveDB(markDb);
+            }
+          }
+        } catch (unreadErr) {
+          console.warn('[WhatsApp Mark Unread Warning]:', unreadErr.message);
+        }
+      }
+    }
+  }
+
   // Send instant WhatsApp alert to owner if item is outside menu or AI has a doubt & ownerWhatsapp is configured
   if (stockCheckAlertToOwner) {
     try {
@@ -839,8 +1453,15 @@ async function processIncomingMessage({
       if (alertRes?.waMsgId) {
         const freshDb = loadDB();
         const freshConv = freshDb.workspaces[userId]?.conversations?.find(c => c.id === stockCheckAlertToOwner.convId);
-        if (freshConv?.crm?.pendingStockCheck) {
-          freshConv.crm.pendingStockCheck.ownerAlertWaMsgId = alertRes.waMsgId;
+        if (freshConv) {
+          const checks = getConvPendingChecks(freshConv).map(c =>
+            Number(c.code) === Number(stockCheckAlertToOwner.checkCode)
+              ? { ...c, ownerAlertWaMsgId: alertRes.waMsgId }
+              : c
+          );
+          if (!freshConv.crm || typeof freshConv.crm !== 'object') freshConv.crm = {};
+          freshConv.crm.pendingChecks = checks;
+          syncConvPendingStockCheckMirror(freshConv);
           saveDB(freshDb);
         }
       }
@@ -852,8 +1473,13 @@ async function processIncomingMessage({
   return aiResult;
 }
 
-async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult) {
+async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult, { onLastSent } = {}) {
   const sentIds = [];
+  const notifyLastSent = (info) => {
+    if (info?.key?.id && typeof onLastSent === 'function') {
+      onLastSent(info);
+    }
+  };
   const isSuppressedIntent = MEDIA_SUPPRESSED_INTENTS.has(aiResult?.intentType) || Boolean(aiResult?.createdOrder);
   const matched = Array.isArray(aiResult?.matchedProducts) ? aiResult.matchedProducts : [];
   const isGroupedList = aiResult?.queryIntent === 'category_list' || aiResult?.queryIntent === 'brand_list';
@@ -864,7 +1490,9 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult)
     const textInfo = await sock.sendMessage(remoteJid, { text: replyText });
     if (textInfo?.key?.id) {
       rememberSentWaId(textInfo.key.id);
+      rememberSentMessageProto(textInfo);
       sentIds.push(textInfo.key.id);
+      notifyLastSent(textInfo);
     }
     return sentIds;
   }
@@ -886,7 +1514,9 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult)
       });
       if (info?.key?.id) {
         rememberSentWaId(info.key.id);
+        rememberSentMessageProto(info);
         sentIds.push(info.key.id);
+        notifyLastSent(info);
       }
       return sentIds;
     } catch (imgErr) {
@@ -898,7 +1528,9 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult)
   const textInfo = await sock.sendMessage(remoteJid, { text: replyText });
   if (textInfo?.key?.id) {
     rememberSentWaId(textInfo.key.id);
+    rememberSentMessageProto(textInfo);
     sentIds.push(textInfo.key.id);
+    notifyLastSent(textInfo);
   }
 
   // ...then send each product's photo + caption underneath strictly in grouped brand/size order!
@@ -911,7 +1543,9 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult)
       });
       if (imgInfo?.key?.id) {
         rememberSentWaId(imgInfo.key.id);
+        rememberSentMessageProto(imgInfo);
         sentIds.push(imgInfo.key.id);
+        notifyLastSent(imgInfo);
       }
     } catch (imgErr) {
       console.warn('[AI Auto Multi Product Image Notice]:', imgErr.message);
@@ -921,7 +1555,7 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult)
   return sentIds;
 }
 
-async function startQrSession(userId, forceReset = false) {
+async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0 } = {}) {
   const {
     default: makeWASocket,
     useMultiFileAuthState,
@@ -933,13 +1567,19 @@ async function startQrSession(userId, forceReset = false) {
 
   const sessionFolder = path.join(SESSIONS_DIR, String(userId));
 
-  // Close existing socket if open
+  // Close existing socket & cancel pending reconnect timer if open
   const existing = activeSessions.get(userId);
-  if (existing?.sock) {
-    try {
-      existing.manualClose = true;
-      existing.sock.end();
-    } catch (_) {}
+  if (existing) {
+    if (existing.reconnectTimer) {
+      clearTimeout(existing.reconnectTimer);
+      existing.reconnectTimer = null;
+    }
+    if (existing.sock) {
+      try {
+        existing.manualClose = true;
+        existing.sock.end();
+      } catch (_) {}
+    }
     activeSessions.delete(userId);
   }
 
@@ -957,7 +1597,9 @@ async function startQrSession(userId, forceReset = false) {
     lastError: '',
     syncedContactsCount: 0,
     sock: null,
-    manualClose: false
+    manualClose: false,
+    reconnectAttempts: reconnectAttempt,
+    reconnectTimer: null
   };
   activeSessions.set(userId, sessionObj);
 
@@ -975,6 +1617,8 @@ async function startQrSession(userId, forceReset = false) {
       ? Browsers.ubuntu('Eternity Arcana IA')
       : ['Eternity Arcana IA', 'Chrome', '126.0.0'];
 
+    const msgRetryCounterCache = createBoundedRetryCache(1000);
+
     const sock = makeWASocket({
       version,
       auth: state,
@@ -983,41 +1627,39 @@ async function startQrSession(userId, forceReset = false) {
       browser: browserTuple,
       syncFullHistory: false,
       shouldSyncHistoryMessage: () => false,
-      markOnlineOnConnect: true,
-      generateHighQualityLinkPreview: false
+      markOnlineOnConnect: false,
+      generateHighQualityLinkPreview: false,
+      msgRetryCounterCache,
+      getMessage: async (key) => {
+        const msgId = String(key?.id || '').trim();
+        if (!msgId) return undefined;
+        return getLruEntry(recentWaMessages, msgId) || undefined;
+      }
     });
 
     sessionObj.sock = sock;
 
     sock.ev.on('creds.update', saveCreds);
 
-    // 1. Minimal history hook: capture ONLY in-memory @lid <-> PN mappings (ZERO DB bloat!)
-    sock.ev.on('messaging-history.set', ({ contacts = [] }) => {
-      try {
-        for (const c of contacts) {
-          if (!c?.id) continue;
-          if (c.id.endsWith('@lid') && c.phoneNumber) {
-            registerLidMapping(c.id, c.phoneNumber);
-          } else if (c.lid && (c.phoneNumber || c.id.endsWith('@s.whatsapp.net'))) {
-            registerLidMapping(c.lid, c.phoneNumber || c.id);
-          }
-        }
-      } catch (_) {}
-    });
-
-    // 2. Contacts upsert/update: ONLY maintain in-memory @lid <-> PN map (ZERO DB writes!)
+    // 1. Minimal history hook: capture bounded @lid <-> PN mappings (RAM + debounced ws.whatsapp.lidMap, ZERO contact bloat!)
     const handleContactsBatch = (contacts = []) => {
       try {
         for (const c of contacts) {
           if (!c?.id) continue;
           if (c.id.endsWith('@lid') && c.phoneNumber) {
-            registerLidMapping(c.id, c.phoneNumber);
+            if (registerLidMapping(c.id, c.phoneNumber)) {
+              queueLidPersist(userId, c.id, c.phoneNumber);
+            }
           } else if (c.lid && (c.phoneNumber || c.id.endsWith('@s.whatsapp.net'))) {
-            registerLidMapping(c.lid, c.phoneNumber || c.id);
+            const targetPn = c.phoneNumber || c.id;
+            if (registerLidMapping(c.lid, targetPn)) {
+              queueLidPersist(userId, c.lid, targetPn);
+            }
           }
         }
       } catch (_) {}
     };
+    sock.ev.on('messaging-history.set', ({ contacts = [] }) => handleContactsBatch(contacts));
     sock.ev.on('contacts.upsert', handleContactsBatch);
     sock.ev.on('contacts.update', handleContactsBatch);
 
@@ -1038,10 +1680,13 @@ async function startQrSession(userId, forceReset = false) {
               c.jid === resolvedUpJid ||
               c.jid === up.id ||
               (upLid && c.lid && normalizeLid(c.lid) === upLid) ||
-              (cleanPhone && normalizePhone(c.customerPhone) === cleanPhone)
+              (cleanPhone && phonesMatchBR(c.customerPhone, cleanPhone))
           );
-          if (conv && conv.unreadCount !== up.unreadCount) {
-            conv.unreadCount = Math.max(0, up.unreadCount);
+          const nextUnread = Math.max(0, up.unreadCount);
+          const isAwaitingOwner = hasAwaitingOwnerCheck(conv);
+          const effectiveUnread = isAwaitingOwner ? Math.max(1, nextUnread) : nextUnread;
+          if (conv && conv.unreadCount !== effectiveUnread) {
+            conv.unreadCount = effectiveUnread;
             touched = true;
           }
         }
@@ -1074,6 +1719,11 @@ async function startQrSession(userId, forceReset = false) {
         sessionObj.qrDataUrl = null;
         sessionObj.phoneNumber = connectedPhone;
         sessionObj.lastError = '';
+        sessionObj.reconnectAttempts = 0;
+        if (sessionObj.reconnectTimer) {
+          clearTimeout(sessionObj.reconnectTimer);
+          sessionObj.reconnectTimer = null;
+        }
 
         const db = loadDB();
         const ws = db.workspaces[userId];
@@ -1090,236 +1740,405 @@ async function startQrSession(userId, forceReset = false) {
       }
 
       if (connection === 'close') {
+        if (sessionObj.reconnectTimer) {
+          clearTimeout(sessionObj.reconnectTimer);
+          sessionObj.reconnectTimer = null;
+        }
+        if (sessionObj.manualClose) return;
+
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
+        const connectionReplaced = statusCode === 440 || (DisconnectReason.connectionReplaced !== undefined && statusCode === DisconnectReason.connectionReplaced);
+        const badSession = DisconnectReason.badSession !== undefined && statusCode === DisconnectReason.badSession;
+        const forbidden = statusCode === 403 || (DisconnectReason.forbidden !== undefined && statusCode === DisconnectReason.forbidden);
 
-        if (sessionObj.manualClose) return;
+        const markDbDisconnected = (clearPhone = false) => {
+          const db = loadDB();
+          const ws = db.workspaces[userId];
+          if (ws?.whatsapp) {
+            ws.whatsapp.status = 'disconnected';
+            if (clearPhone) {
+              ws.whatsapp.phoneNumber = '';
+              ws.whatsapp.connectedAt = null;
+            }
+            saveDB(db);
+          }
+        };
 
         if (loggedOut) {
           sessionObj.status = 'disconnected';
           sessionObj.qrDataUrl = null;
           sessionObj.phoneNumber = '';
+          sessionObj.sock = null;
+          sessionObj.lastError = 'Sessão desconectada no WhatsApp (loggedOut).';
+          if (activeSessions.get(userId) === sessionObj) {
+            activeSessions.delete(userId);
+          }
           if (fs.existsSync(sessionFolder)) {
             fs.rmSync(sessionFolder, { recursive: true, force: true });
           }
-          const db = loadDB();
-          if (db.workspaces[userId]) {
-            db.workspaces[userId].whatsapp.status = 'disconnected';
-            saveDB(db);
-          }
+          markDbDisconnected(true);
+        } else if (connectionReplaced || badSession || forbidden) {
+          sessionObj.status = 'disconnected';
+          sessionObj.qrDataUrl = null;
+          sessionObj.sock = null;
+          sessionObj.lastError = connectionReplaced
+            ? 'Conexão substituída por outra sessão ativa (440).'
+            : (badSession ? 'Sessão inválida (badSession). Desconecte e gere um novo QR Code.' : 'Acesso recusado pelo WhatsApp (403).');
+          markDbDisconnected(false);
+          console.warn(`[EternityArcana WA Stopped] user=${userId} statusCode=${statusCode} reason=${sessionObj.lastError}`);
+        } else if (sessionObj.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+          sessionObj.status = 'disconnected';
+          sessionObj.sock = null;
+          sessionObj.lastError = 'Limite de tentativas de reconexão atingido. Reconecte pelo painel.';
+          markDbDisconnected(false);
+          console.warn(`[EternityArcana WA Max Retries] user=${userId} statusCode=${statusCode}`);
         } else {
+          const nextAttempt = sessionObj.reconnectAttempts + 1;
+          const expDelay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * Math.pow(2, nextAttempt - 1));
+          const jitter = Math.floor(Math.random() * 1000);
+          const delayMs = expDelay + jitter;
           sessionObj.status = 'connecting';
-          setTimeout(() => {
-            if (!sessionObj.manualClose) {
-              startQrSession(userId, false).catch(() => {});
+          sessionObj.sock = null;
+          sessionObj.reconnectAttempts = nextAttempt;
+          markDbDisconnected(false);
+          sessionObj.reconnectTimer = setTimeout(() => {
+            sessionObj.reconnectTimer = null;
+            if (!sessionObj.manualClose && activeSessions.get(userId) === sessionObj) {
+              startQrSession(userId, false, { reconnectAttempt: nextAttempt }).catch(() => {});
             }
-          }, 4000);
+          }, delayMs);
         }
       }
     });
 
     // 5. REAL-TIME MESSAGES (BOTH INCOMING CUSTOMER + OUTGOING PHONE MESSAGES)
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
-      for (const msg of messages) {
-        try {
-          if (!msg.message) continue;
-          const remoteJid = msg.key.remoteJid || '';
-          if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast' || remoteJid.endsWith('@newsletter')) continue;
+      const batchPromises = [];
+      for (const msg of (messages || [])) {
+        if (!msg?.message) continue;
+        const remoteJid = msg.key?.remoteJid || '';
+        if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast' || remoteJid.endsWith('@newsletter')) continue;
 
-          const rawLid = remoteJid.endsWith('@lid')
-            ? normalizeLid(remoteJid)
-            : (msg.key.remoteJidAlt && msg.key.remoteJidAlt.endsWith('@lid') ? normalizeLid(msg.key.remoteJidAlt) : '');
+        const rawLid = remoteJid.endsWith('@lid')
+          ? normalizeLid(remoteJid)
+          : (msg.key?.remoteJidAlt && msg.key.remoteJidAlt.endsWith('@lid') ? normalizeLid(msg.key.remoteJidAlt) : '');
 
-          // Resolve actual phone JID when Baileys v7 includes remoteJidAlt (LID -> PN mapping)
-          let preferredJid = remoteJid;
-          if (msg.key.remoteJidAlt && msg.key.remoteJidAlt.endsWith('@s.whatsapp.net')) {
-            preferredJid = msg.key.remoteJidAlt;
-            if (remoteJid.endsWith('@lid')) {
-              registerLidMapping(remoteJid, preferredJid);
-            }
-          } else if (remoteJid.endsWith('@lid')) {
-            const mappedPn = resolveLidToPn(remoteJid);
-            if (mappedPn) {
-              preferredJid = mappedPn;
-            }
+        // Resolve actual phone JID when Baileys v7 includes remoteJidAlt (LID -> PN mapping)
+        let preferredJid = remoteJid;
+        if (msg.key?.remoteJidAlt && msg.key.remoteJidAlt.endsWith('@s.whatsapp.net')) {
+          preferredJid = msg.key.remoteJidAlt;
+          if (remoteJid.endsWith('@lid')) {
+            registerLidMapping(remoteJid, preferredJid);
+            queueLidPersist(userId, remoteJid, preferredJid);
           }
+        } else if (remoteJid.endsWith('@lid')) {
+          const checkDbLid = loadDB();
+          const mappedPn = resolveLidToPn(remoteJid, checkDbLid.workspaces?.[userId] || null);
+          if (mappedPn) {
+            preferredJid = mappedPn;
+          }
+        }
 
-          const phone = preferredJid.endsWith('@lid') ? '' : normalizePhone(preferredJid);
-          const pushName = msg.pushName || '';
-          const waId = msg.key.id || '';
+        const lockPhone = preferredJid.endsWith('@lid') ? '' : normalizePhone(preferredJid);
+        const queueKey = `${userId}::${lockPhone || rawLid || remoteJid}`;
 
-          // Outgoing message sent from the phone itself -> mirror into WhatsApp Web view without triggering AI!
-          if (msg.key.fromMe) {
-            if (waId && wasRecentlySentByBot(waId)) continue;
-            const textBody = extractMessageText(msg.message);
-            if (!textBody) continue;
-            // Skip automated bot alerts sent to owner
-            if (
-              textBody.includes('VERIFICAÇÃO DE ESTOQUE') ||
-              textBody.includes('*DÚVIDA #') ||
-              textBody.includes('*ESTOQUE #') ||
-              textBody.includes('registrado na memória')
-            ) continue;
-            const db = loadDB();
-            const ws = db.workspaces[userId];
-            if (!ws) continue;
-            if (remoteJid.endsWith('@lid') && !preferredJid.endsWith('@s.whatsapp.net')) {
-              const dbMappedPn = resolveLidToPn(remoteJid, ws);
-              if (dbMappedPn) preferredJid = dbMappedPn;
-            }
-            const resolvedPhone = preferredJid.endsWith('@lid') ? '' : normalizePhone(preferredJid);
-            upsertContactInWorkspace(ws, { jid: preferredJid, phone: resolvedPhone, lid: rawLid });
-            const existingConv = (ws.conversations || []).find(c =>
-              (preferredJid.endsWith('@s.whatsapp.net') && c.jid === preferredJid) ||
-              (rawLid && c.lid && normalizeLid(c.lid) === rawLid) ||
-              (resolvedPhone && normalizePhone(c.customerPhone) === resolvedPhone)
-            );
-            // If conversation isn't actively tracked, don't bloat DB with random personal phone chats!
-            if (!existingConv) continue;
-            const conv = existingConv;
-            if (waId && conv.messages.some(x => x.waMsgId === waId || (Array.isArray(x.extraWaMsgIds) && x.extraWaMsgIds.includes(waId)))) continue;
-            conv.messages.push({
-              sender: 'assistant',
-              by: 'human',
-              text: textBody,
-              waMsgId: waId || undefined,
-              timestamp: new Date().toISOString()
-            });
-            if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
-              conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
-            }
-            conv.unreadCount = 0;
-            conv.lastMessageAt = new Date().toISOString();
-            ws.conversations = [conv, ...ws.conversations.filter(c => c.id !== conv.id)];
-            const pendingSc = conv.crm?.pendingStockCheck?.status === 'awaiting_owner' ? conv.crm.pendingStockCheck : null;
-            saveDB(db);
-            // If owner replied manually inside this customer's chat while awaiting answer, learn & resolve!
-            if (pendingSc) {
-              if (pendingSc.kind === 'faq') {
-                await resolvePendingStockCheck({
-                  userId,
-                  convId: conv.id,
-                  decision: 'faq_answer',
-                  ownerText: textBody.trim(),
-                  fromMeDirect: true
-                }).catch(() => {});
-              } else {
-                const parsedOwner = parseOwnerStockReply(textBody);
-                if (parsedOwner.decision === 'available' || parsedOwner.decision === 'unavailable') {
+        const task = enqueueConversationTask(queueKey, async () => {
+          try {
+            const details = extractMessageDetails(msg.message);
+            const msgIsoTs = messageTimestampToIso(msg.messageTimestamp);
+            const pushName = msg.pushName || '';
+            const waId = msg.key?.id || '';
+
+            // Outgoing message sent from the phone itself -> mirror into WhatsApp Web view without triggering AI!
+            if (msg.key?.fromMe) {
+              if (waId && wasRecentlySentByBot(waId)) return;
+              const textBody = details.text;
+              if (!textBody) return;
+              // Skip automated bot alerts sent to owner
+              if (
+                textBody.includes('VERIFICAÇÃO DE ESTOQUE') ||
+                textBody.includes('*DÚVIDA #') ||
+                textBody.includes('*ESTOQUE #') ||
+                textBody.includes('registrado na memória')
+              ) return;
+              const db = loadDB();
+              const ws = db.workspaces[userId];
+              if (!ws) return;
+              let convTargetJid = preferredJid;
+              if (remoteJid.endsWith('@lid') && !convTargetJid.endsWith('@s.whatsapp.net')) {
+                const dbMappedPn = resolveLidToPn(remoteJid, ws);
+                if (dbMappedPn) convTargetJid = dbMappedPn;
+              }
+              const resolvedPhone = convTargetJid.endsWith('@lid') ? '' : normalizePhone(convTargetJid);
+              upsertContactInWorkspace(ws, { jid: convTargetJid, phone: resolvedPhone, lid: rawLid });
+              const existingConv = (ws.conversations || []).find(c =>
+                (convTargetJid.endsWith('@s.whatsapp.net') && c.jid === convTargetJid) ||
+                (rawLid && c.lid && normalizeLid(c.lid) === rawLid) ||
+                (resolvedPhone && phonesMatchBR(c.customerPhone, resolvedPhone))
+              );
+              // If conversation isn't actively tracked, don't bloat DB with random personal phone chats!
+              if (!existingConv) return;
+              const conv = existingConv;
+              if (waId && conv.messages.some(x => x.waMsgId === waId || (Array.isArray(x.extraWaMsgIds) && x.extraWaMsgIds.includes(waId)))) return;
+              conv.messages.push({
+                sender: 'assistant',
+                by: 'human',
+                kind: details.kind,
+                text: textBody,
+                waMsgId: waId || undefined,
+                timestamp: msgIsoTs
+              });
+              if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
+                conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
+              }
+              pruneExpiredPendingChecksForConv(conv);
+              const pendingSc = conv.crm?.pendingStockCheck?.status === 'awaiting_owner' ? conv.crm.pendingStockCheck : null;
+              conv.unreadCount = pendingSc ? Math.max(1, Number(conv.unreadCount || 0)) : 0;
+              conv.lastMessageAt = msgIsoTs;
+              ws.conversations = [conv, ...ws.conversations.filter(c => c.id !== conv.id)];
+              saveDB(db);
+              // Only real text/captions from the owner can manually resolve a pending check (never stickers/media-only!)
+              if (pendingSc && details.hasRealText) {
+                if (pendingSc.kind === 'faq') {
                   await resolvePendingStockCheck({
                     userId,
                     convId: conv.id,
-                    decision: parsedOwner.decision,
+                    checkCode: pendingSc.code,
+                    decision: 'faq_answer',
                     ownerText: textBody.trim(),
-                    price: parsedOwner.price || '',
                     fromMeDirect: true
                   }).catch(() => {});
+                } else {
+                  const parsedOwner = parseOwnerStockReply(textBody);
+                  if (parsedOwner.decision === 'available' || parsedOwner.decision === 'unavailable') {
+                    await resolvePendingStockCheck({
+                      userId,
+                      convId: conv.id,
+                      checkCode: pendingSc.code,
+                      decision: parsedOwner.decision,
+                      ownerText: textBody.trim(),
+                      price: parsedOwner.price || '',
+                      fromMeDirect: true
+                    }).catch(() => {});
+                  }
                 }
               }
+              return;
             }
-            continue;
-          }
 
-          // Ignore historical 'append' messages completely (keep DB near zero cost!)
-          if (type !== 'notify') {
-            continue;
-          }
+            // Ignore historical 'append' messages completely (keep DB near zero cost!)
+            if (type !== 'notify') {
+              return;
+            }
 
-          const audioMsg = msg.message.audioMessage;
-          const textBody = extractMessageText(msg.message);
-
-          if (audioMsg) {
             const db = loadDB();
             const ws = db.workspaces[userId];
-            if (remoteJid.endsWith('@lid') && !preferredJid.endsWith('@s.whatsapp.net') && ws) {
-              const dbMappedPn = resolveLidToPn(remoteJid, ws);
-              if (dbMappedPn) preferredJid = dbMappedPn;
-            }
-            const resolvedPhone = preferredJid.endsWith('@lid') ? '' : normalizePhone(preferredJid);
-            if (ws?.botPaused || isPhoneIgnored(ws, resolvedPhone || preferredJid)) {
-              await processIncomingMessage({
-                userId,
-                customerJid: preferredJid,
-                customerLid: rawLid,
-                customerPhone: resolvedPhone,
-                customerName: pushName || (resolvedPhone ? `+${resolvedPhone}` : ''),
-                text: isPhoneIgnored(ws, resolvedPhone || preferredJid) ? '🎙️ Áudio recebido (Telefone ignorado pelo Bot)' : '🎙️ Áudio recebido (Bot pausado)',
-                isAudio: true,
-                msgId: waId
-              });
-              continue;
-            }
-            if (!ws?.automations?.audioSecretary?.enabled) continue;
+            if (!ws) return;
 
-            const audioBuffer = await downloadMediaMessage(
-              msg,
-              'buffer',
-              {},
-              { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }
+            let convTargetJid = preferredJid;
+            if (remoteJid.endsWith('@lid') && !convTargetJid.endsWith('@s.whatsapp.net')) {
+              const dbMappedPn = resolveLidToPn(remoteJid, ws);
+              if (dbMappedPn) convTargetJid = dbMappedPn;
+            }
+            const resolvedPhone = convTargetJid.endsWith('@lid') ? '' : normalizePhone(convTargetJid);
+            const existingConv = (ws.conversations || []).find(c =>
+              (convTargetJid.endsWith('@s.whatsapp.net') && c.jid === convTargetJid) ||
+              (rawLid && c.lid && normalizeLid(c.lid) === rawLid) ||
+              (resolvedPhone && phonesMatchBR(c.customerPhone, resolvedPhone))
             );
-            const transcript = await transcribeAudioBuffer({
-              buffer: audioBuffer,
-              filename: `wa_${Date.now()}.ogg`,
-              mimeType: audioMsg.mimetype || 'audio/ogg',
-              apiKey: ws.apiKeys?.groqKey
-            });
-            if (transcript) {
+
+            // 1. AUDIO MESSAGES
+            if (details.kind === 'audio' && details.audioMessage) {
+              const accessUser = (db.users || []).find(u => u.id === userId) || null;
+              const trialBlocked = computeAccessStatus(ws, accessUser).blocked;
+              const phoneIsIgnored = [
+                resolvedPhone,
+                convTargetJid,
+                rawLid,
+                existingConv?.customerPhone,
+                existingConv?.jid,
+                existingConv?.lid
+              ].some(ref => ref && isPhoneIgnored(ws, ref));
+
+              let skipReason = '';
+              if (phoneIsIgnored) skipReason = 'telefone ignorado';
+              else if (trialBlocked) skipReason = 'acesso bloqueado';
+              else if (ws.botPaused) skipReason = 'bot pausado';
+              else if (existingConv?.aiPaused) skipReason = 'IA pausada neste chat';
+              else if (!ws.automations?.aiAttendant?.enabled) skipReason = 'atendente IA desativado';
+              else if (!ws.automations?.audioSecretary?.enabled) skipReason = 'secretária de áudio desativada';
+
+              if (skipReason) {
+                await processIncomingMessage({
+                  userId,
+                  customerJid: convTargetJid,
+                  customerLid: rawLid,
+                  customerPhone: resolvedPhone,
+                  customerName: pushName || (resolvedPhone ? `+${resolvedPhone}` : ''),
+                  text: `Áudio recebido (não transcrito — ${skipReason})`,
+                  kind: 'audio',
+                  isAudio: true,
+                  transcribed: false,
+                  audioTranscript: '',
+                  timestamp: msgIsoTs,
+                  skipAi: true,
+                  msgId: waId
+                });
+                return;
+              }
+
+              let transcript = '';
+              try {
+                const audioBuffer = await downloadMediaMessage(
+                  msg,
+                  'buffer',
+                  {},
+                  { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }
+                );
+                transcript = String(await transcribeAudioBuffer({
+                  buffer: audioBuffer,
+                  filename: `wa_${Date.now()}.ogg`,
+                  mimeType: details.audioMessage.mimetype || 'audio/ogg',
+                  apiKey: ws.apiKeys?.groqKey
+                }) || '').trim();
+              } catch (audioErr) {
+                console.warn('[Audio Transcribe Error]:', audioErr.message);
+                transcript = '';
+              }
+
+              if (!transcript) {
+                await processIncomingMessage({
+                  userId,
+                  customerJid: convTargetJid,
+                  customerLid: rawLid,
+                  customerPhone: resolvedPhone,
+                  customerName: pushName || (resolvedPhone ? `+${resolvedPhone}` : ''),
+                  text: 'Áudio recebido (não transcrito)',
+                  kind: 'audio',
+                  isAudio: true,
+                  transcribed: false,
+                  audioTranscript: '',
+                  timestamp: msgIsoTs,
+                  skipAi: true,
+                  msgId: waId
+                });
+                return;
+              }
+
+              let lastSentAudioReply = null;
               await processIncomingMessage({
                 userId,
-                customerJid: preferredJid,
+                customerJid: convTargetJid,
                 customerLid: rawLid,
                 customerPhone: resolvedPhone,
                 customerName: pushName || (resolvedPhone ? `+${resolvedPhone}` : ''),
                 text: transcript,
+                kind: 'audio',
                 isAudio: true,
+                transcribed: true,
                 audioTranscript: transcript,
+                timestamp: msgIsoTs,
                 msgId: waId,
-                replyCallback: async (replyText, aiResult) => sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult)
+                replyCallback: async (replyText, aiResult) => sendAiReplyWithProductMedia(
+                  sock,
+                  remoteJid,
+                  replyText,
+                  aiResult,
+                  { onLastSent: (info) => { lastSentAudioReply = info; } }
+                ),
+                markUnreadCallback: async (targetConvId) => {
+                  if (lastSentAudioReply) await new Promise(r => setTimeout(r, 500));
+                  const latestDb = loadDB();
+                  const latestConv = latestDb.workspaces[userId]?.conversations?.find(c => c.id === targetConvId);
+                  if (!latestConv || !hasAwaitingOwnerCheck(latestConv)) {
+                    return { ok: false, reason: 'resolved_before_mark_unread' };
+                  }
+                  return markChatUnreadOnWhatsApp(sock, remoteJid, lastSentAudioReply || { key: msg.key, messageTimestamp: msg.messageTimestamp });
+                }
               });
-            }
-          } else if (textBody && textBody.trim()) {
-            // Check if the sender is the OWNER managing the bot or answering a pending doubt via WhatsApp!
-            const trimmedIncoming = textBody.trim();
-            const quotedStanzaId = msg.message?.extendedTextMessage?.contextInfo?.stanzaId || '';
-            const checkDb = loadDB();
-            const checkWs = checkDb.workspaces[userId];
-            if (remoteJid.endsWith('@lid') && !preferredJid.endsWith('@s.whatsapp.net') && checkWs) {
-              const dbMappedPn = resolveLidToPn(remoteJid, checkWs);
-              if (dbMappedPn) preferredJid = dbMappedPn;
-            }
-            const resolvedPhone = preferredJid.endsWith('@lid') ? '' : normalizePhone(preferredJid);
-            const ownerDigits = normalizePhone(checkWs?.business?.ownerWhatsapp || '');
-            const senderDigits = normalizePhone(resolvedPhone || preferredJid);
-            const isFromOwner = ownerDigits.length >= 10 && senderDigits.slice(-8) === ownerDigits.slice(-8);
-            if (isFromOwner) {
-              const ownerOutcome = await handleOwnerWhatsAppMessage({
-                userId,
-                text: trimmedIncoming,
-                quotedMsgId: quotedStanzaId
-              });
-              if (ownerOutcome?.handled && ownerOutcome.ackText) {
-                const ackInfo = await sock.sendMessage(remoteJid, { text: ownerOutcome.ackText });
-                if (ackInfo?.key?.id) rememberSentWaId(ackInfo.key.id);
-                continue;
-              }
+              return;
             }
 
-            await processIncomingMessage({
-              userId,
-              customerJid: preferredJid,
-              customerLid: rawLid,
-              customerPhone: resolvedPhone,
-              customerName: pushName || (resolvedPhone ? `+${resolvedPhone}` : ''),
-              text: trimmedIncoming,
-              isAudio: false,
-              msgId: waId,
-              replyCallback: async (replyText, aiResult) => sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult)
-            });
+            // 2. TEXT OR MEDIA WITH REAL CAPTION
+            if (details.hasRealText) {
+              const trimmedIncoming = details.rawCaption || details.text.trim();
+              const ownerRaw = String(ws.business?.ownerWhatsapp || '').trim();
+              const ownerDigits = normalizePhone(ownerRaw);
+              const isFromOwner = ownerDigits.length >= 10 && phonesMatchBR(resolvedPhone || convTargetJid, ownerRaw);
+              if (isFromOwner) {
+                const ownerOutcome = await handleOwnerWhatsAppMessage({
+                  userId,
+                  text: trimmedIncoming,
+                  quotedMsgId: details.quotedStanzaId
+                });
+                if (ownerOutcome?.handled && ownerOutcome.ackText) {
+                  const ackInfo = await sock.sendMessage(remoteJid, { text: ownerOutcome.ackText });
+                  if (ackInfo?.key?.id) {
+                    rememberSentWaId(ackInfo.key.id);
+                    rememberSentMessageProto(ackInfo);
+                  }
+                  return;
+                }
+              }
+
+              let lastSentTextReply = null;
+              await processIncomingMessage({
+                userId,
+                customerJid: convTargetJid,
+                customerLid: rawLid,
+                customerPhone: resolvedPhone,
+                customerName: pushName || (resolvedPhone ? `+${resolvedPhone}` : ''),
+                text: trimmedIncoming,
+                kind: details.kind,
+                isAudio: false,
+                transcribed: false,
+                timestamp: msgIsoTs,
+                msgId: waId,
+                replyCallback: async (replyText, aiResult) => sendAiReplyWithProductMedia(
+                  sock,
+                  remoteJid,
+                  replyText,
+                  aiResult,
+                  { onLastSent: (info) => { lastSentTextReply = info; } }
+                ),
+                markUnreadCallback: async (targetConvId) => {
+                  if (lastSentTextReply) await new Promise(r => setTimeout(r, 500));
+                  const latestDb = loadDB();
+                  const latestConv = latestDb.workspaces[userId]?.conversations?.find(c => c.id === targetConvId);
+                  if (!latestConv || !hasAwaitingOwnerCheck(latestConv)) {
+                    return { ok: false, reason: 'resolved_before_mark_unread' };
+                  }
+                  return markChatUnreadOnWhatsApp(sock, remoteJid, lastSentTextReply || { key: msg.key, messageTimestamp: msg.messageTimestamp });
+                }
+              });
+              return;
+            }
+
+            // 3. MEDIA WITHOUT CAPTION (stickers, photos, videos, docs, locations, contacts) -> save visibly for human inbox WITHOUT invoking AI!
+            if (details.text) {
+              await processIncomingMessage({
+                userId,
+                customerJid: convTargetJid,
+                customerLid: rawLid,
+                customerPhone: resolvedPhone,
+                customerName: pushName || (resolvedPhone ? `+${resolvedPhone}` : ''),
+                text: details.text,
+                kind: details.kind,
+                isAudio: false,
+                transcribed: false,
+                timestamp: msgIsoTs,
+                skipAi: true,
+                msgId: waId
+              });
+            }
+          } catch (err) {
+            console.error('[EternityArcana Incoming Message Error]:', err.message);
           }
-        } catch (err) {
-          console.error('[EternityArcana Incoming Message Error]:', err.message);
-        }
+        });
+        batchPromises.push(task);
       }
+      await Promise.allSettled(batchPromises);
     });
 
     // Wait up to 4.5s for QR or Open state so UI receives QR immediately
@@ -1331,7 +2150,15 @@ async function startQrSession(userId, forceReset = false) {
     return getSessionState(userId);
   } catch (err) {
     sessionObj.status = 'disconnected';
+    sessionObj.sock = null;
     sessionObj.lastError = err.message;
+    try {
+      const db = loadDB();
+      if (db.workspaces[userId]?.whatsapp) {
+        db.workspaces[userId].whatsapp.status = 'disconnected';
+        saveDB(db);
+      }
+    } catch (_) {}
     return getSessionState(userId);
   }
 }
@@ -1340,6 +2167,10 @@ async function disconnectQrSession(userId) {
   const existing = activeSessions.get(userId);
   if (existing) {
     existing.manualClose = true;
+    if (existing.reconnectTimer) {
+      clearTimeout(existing.reconnectTimer);
+      existing.reconnectTimer = null;
+    }
     // Hard 2.5s timeout on sock.logout() so disconnect NEVER hangs if the socket is stale
     if (existing.sock) {
       try {
@@ -1370,27 +2201,34 @@ async function disconnectQrSession(userId) {
 
 async function sendMetaCloudMessage({ phoneNumberId, accessToken, to, text }) {
   const cleanTo = normalizePhone(to);
-  const res = await fetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/messages`, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      messaging_product: 'whatsapp',
-      to: cleanTo,
-      type: 'text',
-      text: { body: text }
-    })
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error?.message || `Meta API HTTP ${res.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), META_TIMEOUT_MS);
+  try {
+    const res = await fetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/messages`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: cleanTo,
+        type: 'text',
+        text: { body: text }
+      }),
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Meta API HTTP ${res.status}`);
+    }
+    return { sent: true, provider: 'meta_cloud', data };
+  } finally {
+    clearTimeout(timer);
   }
-  return { sent: true, provider: 'meta_cloud', data };
 }
 
-function recordOutgoingChatMessage(userId, { jid = '', phone = '', text = '', productCard = null, waMsgId = '' }) {
+function recordOutgoingChatMessage(userId, { jid = '', phone = '', text = '', productCard = null, waMsgId = '', kind = '' }) {
   const db = loadDB();
   const ws = db.workspaces[userId];
   if (!ws) return;
@@ -1402,12 +2240,17 @@ function recordOutgoingChatMessage(userId, { jid = '', phone = '', text = '', pr
   conv.messages.push({
     sender: 'assistant',
     by: 'human',
+    kind: kind || (productCard?.imageUrl ? 'image' : 'text'),
     text,
     productCard: productCard || undefined,
     waMsgId: waMsgId || undefined,
     timestamp: new Date().toISOString()
   });
-  conv.unreadCount = 0;
+  if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
+    conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
+  }
+  const isAwaitingOwner = hasAwaitingOwnerCheck(conv);
+  conv.unreadCount = isAwaitingOwner ? Math.max(1, Number(conv.unreadCount || 0)) : 0;
   conv.lastMessageAt = new Date().toISOString();
   ws.conversations = [conv, ...ws.conversations.filter(c => c.id !== conv.id)];
   saveDB(db);
@@ -1425,7 +2268,10 @@ async function sendWhatsAppMessage(userId, phoneOrJid, text, { recordInChat = tr
     try {
       const sentInfo = await mem.sock.sendMessage(resolved.jid, { text });
       const waMsgId = sentInfo?.key?.id || '';
-      if (waMsgId) rememberSentWaId(waMsgId);
+      if (waMsgId) {
+        rememberSentWaId(waMsgId);
+        rememberSentMessageProto(sentInfo);
+      }
       if (recordInChat) {
         recordOutgoingChatMessage(userId, {
           jid: resolved.jid,
@@ -1505,7 +2351,10 @@ async function sendWhatsAppProductCard(userId, phoneOrJid, product) {
               image: fs.readFileSync(imgFile),
               caption
             });
-            if (sentInfo?.key?.id) rememberSentWaId(sentInfo.key.id);
+            if (sentInfo?.key?.id) {
+              rememberSentWaId(sentInfo.key.id);
+              rememberSentMessageProto(sentInfo);
+            }
             provider = 'qrcode_free_image';
           } catch (imgErr) {
             console.warn('[Product Image Send Fallback to Text]:', imgErr.message);
@@ -1515,7 +2364,10 @@ async function sendWhatsAppProductCard(userId, phoneOrJid, product) {
 
       if (!sentInfo) {
         sentInfo = await mem.sock.sendMessage(resolved.jid, { text: caption });
-        if (sentInfo?.key?.id) rememberSentWaId(sentInfo.key.id);
+        if (sentInfo?.key?.id) {
+          rememberSentWaId(sentInfo.key.id);
+          rememberSentMessageProto(sentInfo);
+        }
       }
     } catch (err) {
       const msg = String(err?.message || err);
@@ -1572,6 +2424,56 @@ async function markChatReadOnWhatsApp(userId, conv) {
   } catch (_) {}
 }
 
+function toUnixSecondsTimestamp(val) {
+  if (val === undefined || val === null || val === '' || typeof val === 'boolean') {
+    return Math.floor(Date.now() / 1000);
+  }
+  if (typeof val === 'object' && typeof val.toNumber === 'function') {
+    const n = val.toNumber();
+    return Number.isFinite(n) && n > 0 ? Math.floor(n > 1e12 ? n / 1000 : n) : Math.floor(Date.now() / 1000);
+  }
+  const num = Number(val);
+  if (Number.isFinite(num) && num > 0) {
+    return Math.floor(num > 1e12 ? num / 1000 : num);
+  }
+  const parsed = new Date(val).getTime();
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed / 1000) : Math.floor(Date.now() / 1000);
+}
+
+async function markChatUnreadOnWhatsApp(sockOrUserId, chatJid, lastMsgRef = null) {
+  let sock = sockOrUserId;
+  if (typeof sockOrUserId === 'string') {
+    const mem = activeSessions.get(sockOrUserId);
+    if (!mem || mem.status !== 'connected' || !mem.sock) return { ok: false, reason: 'not_connected' };
+    sock = mem.sock;
+  }
+  if (!sock || typeof sock.chatModify !== 'function' || !chatJid) {
+    return { ok: false, reason: 'unsupported' };
+  }
+  if (String(chatJid).endsWith('@g.us')) {
+    return { ok: false, reason: 'group_ignored' };
+  }
+  const key = lastMsgRef?.key;
+  if (!key?.id) {
+    return { ok: false, reason: 'missing_last_msg_key' };
+  }
+  const lastMsgEntry = {
+    key: {
+      remoteJid: key.remoteJid || chatJid,
+      id: key.id,
+      fromMe: Boolean(key.fromMe)
+    },
+    messageTimestamp: toUnixSecondsTimestamp(lastMsgRef.messageTimestamp)
+  };
+  try {
+    await sock.chatModify({ markRead: false, lastMessages: [lastMsgEntry] }, chatJid);
+    return { ok: true, jid: chatJid, msgId: key.id };
+  } catch (err) {
+    console.warn('[WhatsApp Mark Unread Warning]:', err.message);
+    return { ok: false, reason: err.message };
+  }
+}
+
 async function fetchContactAvatar(userId, jid) {
   const mem = activeSessions.get(userId);
   if (!mem || mem.status !== 'connected' || !mem.sock || !jid) return '';
@@ -1585,25 +2487,36 @@ async function fetchContactAvatar(userId, jid) {
 
 function restoreSavedSessionsOnBoot() {
   const db = loadDB();
-  Object.values(db.workspaces || {}).forEach(ws => {
+  const candidates = Object.values(db.workspaces || {}).filter(ws => {
     const folder = path.join(SESSIONS_DIR, String(ws.userId));
-    if (ws.whatsapp?.mode === 'qrcode' && fs.existsSync(path.join(folder, 'creds.json'))) {
+    return ws.whatsapp?.mode === 'qrcode' && fs.existsSync(path.join(folder, 'creds.json'));
+  });
+  candidates.forEach((ws, idx) => {
+    const delayMs = idx * 2500;
+    const bootTask = () => {
       console.log(`[EternityArcana Boot] Restaurando sessão WhatsApp de ${ws.userId}...`);
       startQrSession(ws.userId, false).catch(() => {});
-    }
+    };
+    if (delayMs === 0) bootTask();
+    else setTimeout(bootTask, delayMs);
   });
 }
 
-// Background automation scheduler (runs every 60s for scheduled Pix/Cart recoveries)
+// Background automation scheduler (runs every 60s for scheduled Pix/Cart recoveries & TTL cleanup)
 function startAutomationScheduler() {
-  setInterval(async () => {
+  if (schedulerTimer) return schedulerTimer;
+  schedulerTimer = setInterval(async () => {
+    if (isSchedulerRunning) return;
+    isSchedulerRunning = true;
     try {
       const db = loadDB();
-      let changed = false;
+      let pruneChanged = false;
       const now = Date.now();
+      const dueItems = [];
 
       for (const ws of Object.values(db.workspaces || {})) {
-        if (pruneEphemeralData(ws)) changed = true;
+        if (pruneExpiredPendingChecksForWorkspace(ws, now)) pruneChanged = true;
+        if (pruneEphemeralData(ws, now)) pruneChanged = true;
         const wsUser = (db.users || []).find(u => u.id === ws.userId) || null;
         if (computeAccessStatus(ws, wsUser).blocked) continue;
         if (ws.botPaused) continue;
@@ -1611,28 +2524,70 @@ function startAutomationScheduler() {
         for (const rec of (ws.recoveries || [])) {
           if (isPhoneIgnored(ws, rec.customerPhone)) continue;
           if (rec.status === 'agendado' && rec.scheduledFor && new Date(rec.scheduledFor).getTime() <= now) {
-            const msg = (ws.automations.salesRecovery.messageTemplate || 'Oi {{nome}}, seu pedido de {{produto}} está te esperando! {{link}}')
-              .replace(/\{\{nome\}\}/gi, rec.customerName || 'amigo(a)')
-              .replace(/\{\{produto\}\}/gi, rec.product || 'seu pedido')
-              .replace(/\{\{link\}\}/gi, rec.checkoutUrl || '');
-
-            const sendRes = await sendWhatsAppMessage(ws.userId, rec.customerPhone, msg.trim()).catch(() => ({ sent: false }));
-            rec.status = 'enviado';
-            rec.sentAt = new Date().toISOString();
-            rec.deliveryMode = sendRes.sent ? sendRes.provider : 'fila_simulada';
-            ws.stats.recoveriesSent = Number(ws.stats.recoveriesSent || 0) + 1;
-            addActivityLog(ws, 'banknote', `Recuperação de Pix/Carrinho enviada: ${rec.customerName}`, `Produto: ${rec.product} (${rec.value || 'valor a confirmar'})`);
-            await dispatchN8nEvent(ws, 'sale.recovery_sent', rec);
-            changed = true;
+            dueItems.push({
+              userId: ws.userId,
+              recoveryId: rec.id,
+              customerPhone: rec.customerPhone,
+              customerName: rec.customerName || 'amigo(a)',
+              product: rec.product || 'seu pedido',
+              checkoutUrl: rec.checkoutUrl || '',
+              value: rec.value || 'valor a confirmar',
+              template: ws.automations.salesRecovery.messageTemplate || 'Oi {{nome}}, seu pedido de {{produto}} está te esperando! {{link}}'
+            });
           }
         }
       }
 
-      if (changed) saveDB(db);
+      if (pruneChanged) saveDB(db);
+
+      for (const item of dueItems) {
+        // Re-check fresh DB state before sending
+        const preDb = loadDB();
+        const preWs = preDb.workspaces?.[item.userId];
+        if (!preWs || preWs.botPaused || !preWs.automations?.salesRecovery?.enabled) continue;
+        const preUser = (preDb.users || []).find(u => u.id === item.userId) || null;
+        if (computeAccessStatus(preWs, preUser).blocked) continue;
+        const preRec = (preWs.recoveries || []).find(r => r.id === item.recoveryId);
+        if (!preRec || preRec.status !== 'agendado' || isPhoneIgnored(preWs, preRec.customerPhone)) continue;
+
+        const msg = item.template
+          .replace(/\{\{nome\}\}/gi, item.customerName)
+          .replace(/\{\{produto\}\}/gi, item.product)
+          .replace(/\{\{link\}\}/gi, item.checkoutUrl);
+
+        const sendRes = await sendWhatsAppMessage(item.userId, item.customerPhone, msg.trim())
+          .catch(err => ({ sent: false, error: err.message }));
+
+        // Always reload fresh DB after await so concurrent messages/orders are NEVER overwritten!
+        if (sendRes?.sent === true) {
+          const freshDb = loadDB();
+          const freshWs = freshDb.workspaces?.[item.userId];
+          const freshRec = (freshWs?.recoveries || []).find(r => r.id === item.recoveryId);
+          if (freshWs && freshRec && freshRec.status === 'agendado') {
+            if (!freshWs.stats || typeof freshWs.stats !== 'object') freshWs.stats = {};
+            freshRec.status = 'enviado';
+            freshRec.sentAt = new Date().toISOString();
+            freshRec.deliveryMode = sendRes.provider || 'whatsapp';
+            freshWs.stats.recoveriesSent = Number(freshWs.stats.recoveriesSent || 0) + 1;
+            addActivityLog(
+              freshWs,
+              'banknote',
+              `Recuperação de Pix/Carrinho enviada: ${freshRec.customerName || item.customerName}`,
+              `Produto: ${freshRec.product || item.product} (${freshRec.value || item.value})`
+            );
+            saveDB(freshDb);
+            await dispatchN8nEvent(freshWs, 'sale.recovery_sent', freshRec);
+          }
+        }
+      }
     } catch (err) {
       console.warn('[Scheduler Notice]:', err.message);
+    } finally {
+      isSchedulerRunning = false;
     }
   }, 60000);
+  if (typeof schedulerTimer.unref === 'function') schedulerTimer.unref();
+  return schedulerTimer;
 }
 
 function parseOwnerStockReply(rawText = '') {
@@ -1641,28 +2596,67 @@ function parseOwnerStockReply(rawText = '') {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
   if (!norm) return { decision: 'unknown', price: '' };
 
+  // Deferral / uncertainty guard FIRST (prevents "não sei" / "vou ver" from becoming available/unavailable)
+  const isUncertainOrDeferred = /\b(nao\s+sei|nao\s+tenho\s+certeza|ainda\s+nao\s+(?:vi|sei|olhei|conferi)|vou\s+(?:ver|checar|conferir|olhar)|deixa\s+eu\s+ver|ja\s+(?:vejo|olho|confiro|te\s+falo|retorno)|depois\s+(?:vejo|olho|confiro|te\s+falo)|espera|aguarda|um\s+momento|talvez|acho\s+que)\b/.test(norm);
+  if (isUncertainOrDeferred) return { decision: 'unknown', price: '' };
+
+  // Mask out volumes, weights, dimensions, clock times, durations, and unit quantities before price parsing
+  const priceScanTxt = txt
+    .replace(/\b\d{1,2}:\d{2}\b/g, ' ')
+    .replace(/\b\d{1,2}h\d{0,2}\b/gi, ' ')
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:ml|lt|lts|litros?|l|gr|kgs?|kg|mg|g|cm|mm|mts?|m2|m3|m|oz|cl)\b/gi, ' ')
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:mins?|minutos?|hrs?|horas?|segs?|segundos?|dias?|semanas?|sem|mes(?:es)?|h)\b/gi, ' ')
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:un(?:d|id|idades?)?|cxs?|caixas?|fds?|fardos?|pct|pacotes?|packs?|garrafas?|latas?|latao|lat[oõ]es|gal[aã]o|gal[oõ]es|botij[aã]o|botij[oõ]es|pe[cç]as?|pares?|kits?|combos?|x)\b/gi, ' ')
+    .replace(/\bx\s*\d+\b/gi, ' ');
+
   let price = '';
-  const decMatch = txt.match(/(?:r\$\s*)?(\d{1,4}[.,]\d{1,2})/i);
-  if (decMatch) {
-    const num = parseFloat(decMatch[1].replace(',', '.'));
-    if (Number.isFinite(num) && num > 0) price = num.toFixed(2).replace('.', ',');
-  } else {
-    const intMatch = txt.match(/(?:r\$\s*|por\s+|a\s+|sai\s+|valor\s+|custa\s+)(\d{1,4})(?!\d)/i) || txt.match(/(\d{1,4})\s*rea(?:l|is)/i);
-    if (intMatch) {
-      const num = parseFloat(intMatch[1]);
-      if (Number.isFinite(num) && num > 0) price = num.toFixed(2).replace('.', ',');
+  let hasCurrencyPrice = false;
+  const assignPrice = (rawCandidate, isCurrency) => {
+    const val = parseMoneyVal(rawCandidate);
+    if (val > 0) {
+      price = val.toFixed(2).replace('.', ',');
+      if (isCurrency) hasCurrencyPrice = true;
+      return true;
     }
+    return false;
+  };
+
+  // 1. Explicit R$ currency (supports "R$ 1.250,00", "R$ 15", "R$12,50")
+  const rMatch = priceScanTxt.match(/r\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i);
+  if (rMatch) {
+    assignPrice(rMatch[1], true);
+  }
+  // 2. Explicit "reais" / "real"
+  if (!price) {
+    const reaisMatch = priceScanTxt.match(/(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*rea(?:l|is)\b/i);
+    if (reaisMatch) assignPrice(reaisMatch[1], true);
+  }
+  // 3. Formatted BRL decimals / thousands ("1.250,00", "15,50", "15.50") not attached to letters
+  if (!price) {
+    const brlDecMatch = priceScanTxt.match(/(?:^|[^\d.,a-zA-Z])(\d{1,3}(?:\.\d{3})+,\d{1,2}|\d{1,6},\d{1,2}|\d{1,6}\.\d{2})(?=$|[^\d.,a-zA-Z])/);
+    if (brlDecMatch) assignPrice(brlDecMatch[1], true);
+  }
+  // 4. Price keywords + number ("por 15", "sai a 20", "valor 1250")
+  if (!price) {
+    const kwMatch = priceScanTxt.match(/\b(?:por|sai|valor|custa|preco|pre[cç]o|fica)\s+(?:a\s+|de\s+|uns?\s+)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?=$|[^\d.,a-zA-Z])/i);
+    if (kwMatch) assignPrice(kwMatch[1], false);
+  }
+  // 5. Affirmative word directly followed by bare integer price ("SIM 15", "temos 20")
+  if (!price) {
+    const simNumMatch = priceScanTxt.match(/\b(?:sim|temos|tenho|dispon[ií]vel)\s+(\d{1,3}(?:\.\d{3})*|\d{1,5})(?=$|[^\d.,a-zA-Z])/i);
+    if (simNumMatch) assignPrice(simNumMatch[1], false);
   }
 
-  const isNegative = /\b(nao|n\s+tem|nao\s+tem|nao\s+temos|sem\s+estoque|acabou|esgotado|esgotou|em\s+falta|indisponivel|negativo|nao\s+trabalha|nao\s+trabalho|nao\s+vendo|infelizmente)\b/.test(norm);
-  const isPositive = /\b(sim|tem|temos|tenho|disponivel|chegou|pode\s+vender|pode\s+fechar|pode\s+mandar|ta\s+aqui|tem\s+sim|ok|beleza|blz|fechado)\b/.test(norm);
+  const isNegative = /\b(nao|n\s+tem|nao\s+tem|nao\s+temos|sem\s+estoque|acabou|esgotado|esgotou|em\s+falta|indisponivel|negativo|nao\s+trabalha|nao\s+trabalho|nao\s+vendo)\b/.test(norm);
+  const isPositive = /\b(sim|temos|tenho|disponivel|tem\s+sim|pode\s+vender|pode\s+fechar|pode\s+mandar)\b/.test(norm);
 
   if (isNegative) return { decision: 'unavailable', price: '' };
-  if (isPositive || (price && norm.length <= 28)) return { decision: 'available', price };
-  return { decision: 'unknown', price };
+  if (isPositive || (hasCurrencyPrice && norm.length <= 28)) return { decision: 'available', price };
+  return { decision: 'unknown', price: '' };
 }
 
 function summarizeActiveCatalogBrands(ws, maxBrands = 8) {
@@ -1688,17 +2682,14 @@ function summarizeActiveCatalogBrands(ws, maxBrands = 8) {
 }
 
 function formatBrPriceStr(raw = '') {
-  const cleaned = String(raw || '')
-    .replace(/[^\d,.-]/g, '')
-    .replace(/\.(?=\d{3}(?:[,.]|$))/g, '')
-    .replace(',', '.');
-  const num = parseFloat(cleaned);
-  return (Number.isFinite(num) && num > 0) ? num.toFixed(2).replace('.', ',') : '';
+  const num = parseMoneyVal(raw);
+  return num > 0 ? num.toFixed(2).replace('.', ',') : '';
 }
 
 async function resolvePendingStockCheck({
   userId,
   convId,
+  checkCode = null,
   decision = 'auto',
   ownerText = '',
   price = '',
@@ -1716,7 +2707,15 @@ async function resolvePendingStockCheck({
   if (!conv) throw new Error('Conversa não encontrada.');
   if (!conv.crm || typeof conv.crm !== 'object') conv.crm = {};
 
-  const pending = conv.crm.pendingStockCheck;
+  pruneExpiredPendingChecksForConv(conv);
+  const allChecks = getConvPendingChecks(conv);
+
+  let pending = null;
+  if (checkCode !== null && checkCode !== undefined && checkCode !== '') {
+    pending = allChecks.find(c => Number(c.code) === Number(checkCode)) || null;
+  } else {
+    pending = allChecks.find(c => c.status === 'awaiting_owner') || conv.crm.pendingStockCheck || null;
+  }
   if (!pending || !pending.itemName) {
     throw new Error('Nenhuma verificação de estoque pendente para esta conversa.');
   }
@@ -1765,45 +2764,63 @@ async function resolvePendingStockCheck({
       q: pending.question || pending.itemName,
       a: cleanAnswer
     });
-    // Clear pending object immediately once learned so chat stays lightweight
-    delete conv.crm.pendingStockCheck;
   } else if (isAvail) {
     const useQty = Math.max(1, Math.min(999, parseInt(qty || pending.qty || 1, 10) || 1));
     if (createOrder) {
       if (!Array.isArray(ws.orders)) ws.orders = [];
-      const unitVal = parseFloat((cleanPrice || '0').replace(',', '.')) || 0;
+      let unitVal = parseMoneyVal(cleanPrice);
+      let matchedProductId = '';
+      let effectivePriceStr = cleanPrice;
+      if (unitVal <= 0) {
+        const catMatch = findOrderItemCatalogMatch(ws.products || [], [], { rawName: pending.itemName });
+        if (catMatch) {
+          const catPriceVal = parseMoneyVal(catMatch.price);
+          if (catPriceVal > 0) {
+            unitVal = catPriceVal;
+            matchedProductId = catMatch.id || '';
+            effectivePriceStr = catPriceVal.toFixed(2).replace('.', ',');
+          }
+        }
+      }
+      const isPricePending = unitVal <= 0;
       const maxNum = ws.orders.reduce((m, o) => Math.max(m, Number(o.orderNumber || 0)), 0);
       const orderNum = maxNum + 1;
       const canonPay = canonicalizePaymentMethod(paymentMethod || 'A combinar');
+      const unitPriceFormatted = unitVal > 0 ? unitVal.toFixed(2).replace('.', ',') : '0,00';
+      const orderTotal = Number((unitVal * useQty).toFixed(2));
       createdOrder = {
         id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         orderNumber: orderNum,
         customerName: conv.customerName || 'Cliente',
         customerPhone: conv.customerPhone || '',
         items: [{
-          productId: '',
+          productId: matchedProductId,
           product: pending.itemName,
           qty: useQty,
-          unitPrice: unitVal > 0 ? unitVal.toFixed(2).replace('.', ',') : (cleanPrice || '0,00'),
-          subtotal: Number((unitVal * useQty).toFixed(2))
+          unitPrice: unitPriceFormatted,
+          subtotal: orderTotal,
+          ...(isPricePending ? { pricePending: true } : {})
         }],
-        total: Number((unitVal * useQty).toFixed(2)),
+        total: orderTotal,
+        ...(isPricePending ? { pricePending: true } : {}),
         paymentMethod: canonPay,
         deliveryAddress: '',
-        notes: noteClean || 'Confirmado pelo dono (item fora do catálogo)',
+        notes: noteClean || (isPricePending ? 'Confirmado pelo dono (valor a confirmar)' : 'Confirmado pelo dono (item fora do catálogo)'),
         status: 'novo',
         source: 'verificacao_dono',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
       ws.orders.unshift(createdOrder);
+      if (!ws.stats || typeof ws.stats !== 'object') ws.stats = {};
       ws.stats.ordersCreated = Number(ws.stats.ordersCreated || 0) + 1;
       syncOrderConvenioDebt(ws, createdOrder);
       updatedPending.status = 'ordered';
       updatedPending.orderNumber = orderNum;
+      if (!updatedPending.ownerPrice && effectivePriceStr) updatedPending.ownerPrice = effectivePriceStr;
       conv.leadStatus = 'pedido';
       conv.leadSummary = `🛍️ Pedido #${String(orderNum).padStart(3, '0')} (${pending.itemName})`.slice(0, 80);
-      customerReply = `${hi}Confirmei aqui e *temos ${pending.itemName} disponível* sim! 😊\nJá abri seu pedido *#${String(orderNum).padStart(3, '0')}* (${useQty}x ${pending.itemName}${cleanPrice ? ` — R$ ${cleanPrice} cada` : ''}).\n\nMe confirma o *endereço* (ou retirada) e se o pagamento será *Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*! 🙌`;
+      customerReply = `${hi}Confirmei aqui e *temos ${pending.itemName} disponível* sim! 😊\nJá abri seu pedido *#${String(orderNum).padStart(3, '0')}* (${useQty}x ${pending.itemName}${effectivePriceStr ? ` — R$ ${effectivePriceStr} cada` : ' — valor a confirmar'}).\n\nMe confirma o *endereço* (ou retirada) e se o pagamento será *Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*! 🙌`;
       await dispatchN8nEvent(ws, 'order.created', createdOrder);
     } else {
       conv.leadStatus = 'quente';
@@ -1845,9 +2862,28 @@ async function resolvePendingStockCheck({
     });
   }
 
-  if (!isFaqAnswer) {
-    conv.crm.pendingStockCheck = updatedPending;
+  // Update or remove ONLY the targeted check inside pendingChecks[] and keep pendingStockCheck mirrored
+  const targetIdentity = getPendingCheckIdentity(pending);
+  let nextChecks;
+  if (isFaqAnswer) {
+    nextChecks = allChecks.filter(c => getPendingCheckIdentity(c) !== targetIdentity);
+  } else {
+    let replaced = false;
+    nextChecks = allChecks.map(c => {
+      if (getPendingCheckIdentity(c) === targetIdentity) {
+        replaced = true;
+        return updatedPending;
+      }
+      return c;
+    });
+    if (!replaced) nextChecks.push(updatedPending);
   }
+  if (nextChecks.length > 0) conv.crm.pendingChecks = nextChecks;
+  else delete conv.crm.pendingChecks;
+  delete conv.crm.pendingStockCheck;
+  syncConvPendingStockCheckMirror(conv);
+
+  conv.unreadCount = hasAwaitingOwnerCheck(conv) ? Math.max(1, Number(conv.unreadCount || 0)) : 0;
   conv.lastMessageAt = new Date().toISOString();
   ws.updatedAt = new Date().toISOString();
   saveDB(db);
@@ -1941,35 +2977,101 @@ async function handleOwnerWhatsAppMessage({ userId, text = '', quotedMsgId = '' 
     return { handled: true, command: 'learn', ackText: `✅ Salvo na memória *#${saved?.index || 1}*!\n• *Pergunta:* ${q}\n• *Resposta:* ${a}` };
   }
 
-  // 2. Route reply to exact pending conversation: (a) explicit #N prefix, (b) quoted message ID, (c) newest pending
-  const pendingConvs = (ws.conversations || [])
-    .filter(c => c.crm?.pendingStockCheck?.status === 'awaiting_owner')
-    .sort((a, b) => new Date(b.crm.pendingStockCheck.askedAt || 0) - new Date(a.crm.pendingStockCheck.askedAt || 0));
+  // 2. Prune expired (>12h) checks first and gather ALL active awaiting_owner checks across pendingChecks[] + legacy mirror
+  if (pruneExpiredPendingChecksForWorkspace(ws)) {
+    saveDB(db);
+  }
+  const activeEntries = [];
+  for (const conv of (ws.conversations || [])) {
+    for (const check of getConvPendingChecks(conv)) {
+      if (check?.status === 'awaiting_owner') {
+        activeEntries.push({ conv, check });
+      }
+    }
+  }
+  activeEntries.sort((a, b) => new Date(b.check.askedAt || 0).getTime() - new Date(a.check.askedAt || 0).getTime());
 
-  if (pendingConvs.length === 0) {
+  let targetEntry = null;
+  let answerBody = raw;
+  let matchedExplicitly = false;
+
+  // (a) Explicit #N prefix — NEVER fall back to pendingConvs[0] on mismatch!
+  const codeMatch = raw.match(/^#(\d+)\b([\s\S]*)$/);
+  if (codeMatch) {
+    const wantCode = Number(codeMatch[1]);
+    const bodyAfter = String(codeMatch[2] || '').replace(/^[:\-\s]+/, '').trim();
+    targetEntry = activeEntries.find(e => Number(e.check.code) === wantCode) || null;
+    if (!targetEntry) {
+      return {
+        handled: true,
+        command: 'check_not_found',
+        ackText: `⚠️ A pendência *#${wantCode}* já foi respondida, não existe ou expirou (12h). Nada foi enviado ao cliente.`
+      };
+    }
+    if (!bodyAfter) {
+      return {
+        handled: true,
+        command: 'missing_reply_body',
+        ackText: `⚠️ Envie a resposta após *#${wantCode}* (ex: *#${wantCode} SIM 10,00* ou *#${wantCode} NÃO*).`
+      };
+    }
+    answerBody = bodyAfter;
+    matchedExplicitly = true;
+  }
+
+  // (b) Quoted reply to owner alert message
+  if (!targetEntry && quotedMsgId) {
+    const quotedMatch = activeEntries.find(e => e.check.ownerAlertWaMsgId && e.check.ownerAlertWaMsgId === quotedMsgId) || null;
+    if (quotedMatch) {
+      targetEntry = quotedMatch;
+      matchedExplicitly = true;
+    }
+  }
+
+  // (c) Explicit "resp" / "responder" prefix (with optional #N)
+  if (!targetEntry) {
+    const respMatch = raw.match(/^(?:resp|responder)\b\s*(?:#(\d+)\b)?\s*[:\-]?\s*([\s\S]+)$/i);
+    if (respMatch) {
+      const wantCode = respMatch[1] ? Number(respMatch[1]) : null;
+      const bodyAfter = String(respMatch[2] || '').trim();
+      if (wantCode !== null) {
+        targetEntry = activeEntries.find(e => Number(e.check.code) === wantCode) || null;
+        if (!targetEntry) {
+          return {
+            handled: true,
+            command: 'check_not_found',
+            ackText: `⚠️ A pendência *#${wantCode}* já foi respondida, não existe ou expirou (12h). Nada foi enviado ao cliente.`
+          };
+        }
+      } else if (activeEntries.length > 0) {
+        targetEntry = activeEntries[0];
+      }
+      if (targetEntry && bodyAfter) {
+        answerBody = bodyAfter;
+        matchedExplicitly = true;
+      }
+    }
+  }
+
+  if (activeEntries.length === 0) {
     return { handled: false };
   }
 
-  let targetConv = null;
-  let answerBody = raw;
-  const codeMatch = raw.match(/^#(\d+)\s+([\s\S]+)$/);
-  if (codeMatch) {
-    const wantCode = Number(codeMatch[1]);
-    targetConv = pendingConvs.find(c => Number(c.crm?.pendingStockCheck?.code) === wantCode) || null;
-    if (targetConv) answerBody = codeMatch[2].trim();
-  }
-  if (!targetConv && quotedMsgId) {
-    targetConv = pendingConvs.find(c => c.crm?.pendingStockCheck?.ownerAlertWaMsgId === quotedMsgId) || null;
-  }
-  if (!targetConv) {
-    targetConv = pendingConvs[0];
+  if (!targetEntry) {
+    targetEntry = activeEntries[0];
   }
 
-  const pending = targetConv.crm.pendingStockCheck;
+  const { conv: targetConv, check: pending } = targetEntry;
+
+  // FAQ replies MUST be explicit (quoted alert, #N code, or resp/responder prefix) so casual chats never poison learnedFaq!
   if (pending.kind === 'faq') {
+    if (!matchedExplicitly) {
+      return { handled: false };
+    }
     const resolved = await resolvePendingStockCheck({
       userId,
       convId: targetConv.id,
+      checkCode: pending.code,
       decision: 'faq_answer',
       ownerText: answerBody
     });
@@ -1987,6 +3089,7 @@ async function handleOwnerWhatsAppMessage({ userId, text = '', quotedMsgId = '' 
     const resolved = await resolvePendingStockCheck({
       userId,
       convId: targetConv.id,
+      checkCode: pending.code,
       decision: 'auto',
       ownerText: answerBody,
       price: parsedReply.price || ''
@@ -2003,11 +3106,18 @@ async function handleOwnerWhatsAppMessage({ userId, text = '', quotedMsgId = '' 
 module.exports = {
   normalizePhone,
   buildBrazilPhoneCandidates,
+  phonesMatchBR,
   isPhoneIgnored,
   rememberSentWaId,
   wasRecentlySentByBot,
   registerLidMapping,
   resolveLidToPn,
+  extractMessageDetails,
+  extractMessageText,
+  messageTimestampToIso,
+  isPendingCheckExpired,
+  pruneExpiredPendingChecksForWorkspace,
+  enqueueConversationTask,
   getSessionState,
   startQrSession,
   disconnectQrSession,
@@ -2021,6 +3131,8 @@ module.exports = {
   saveLearnedKnowledge,
   parseOwnerStockReply,
   markChatReadOnWhatsApp,
+  markChatUnreadOnWhatsApp,
+  toUnixSecondsTimestamp,
   verifyAndResolvePhoneForUser,
   fetchContactAvatar,
   findOrCreateConversation,

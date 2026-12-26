@@ -1,15 +1,21 @@
 const { createClient } = require('@supabase/supabase-js');
 
-let wsTransport = null;
-try {
-  wsTransport = typeof WebSocket !== 'undefined' ? WebSocket : require('ws');
-} catch (_) {}
+const MAX_ACTIVE_CONV_MESSAGES = 60;
+const CONV_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const CONV_CRM_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+const OPTIONAL_TABLE_COLUMNS = {
+  ea_orders: ['convenio_client_name', 'convenio_client_id'],
+  ea_clients: ['convenio_active']
+};
 
 let supabaseClient = null;
 let supabaseReady = false;
 let lastSupabaseError = '';
 // Diff-sync cache: Map<tableName, Map<rowId, serializedJson>> so unchanged 2,500+ row tables skip network I/O
 const lastSyncedRowMaps = new Map();
+// Tracks columns absent on unmigrated production DBs so fallback strips them cleanly without repeated errors
+const unsupportedColumnsByTable = new Map();
 
 function getSupabaseConfig() {
   const url = String(process.env.SUPABASE_URL || '').trim();
@@ -27,8 +33,7 @@ function getClient() {
   const { url, key, enabled } = getSupabaseConfig();
   if (!enabled) return null;
   supabaseClient = createClient(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    ...(wsTransport ? { realtime: { transport: wsTransport } } : {})
+    auth: { persistSession: false, autoRefreshToken: false }
   });
   return supabaseClient;
 }
@@ -44,7 +49,9 @@ function getSupabaseStatus() {
 }
 
 function safeIso(val, fallbackNow = true) {
-  if (!val) return fallbackNow ? new Date().toISOString() : null;
+  if (val === undefined || val === null || val === '' || val === 0) {
+    return fallbackNow ? new Date().toISOString() : null;
+  }
   const d = new Date(val);
   if (Number.isNaN(d.getTime())) return fallbackNow ? new Date().toISOString() : null;
   return d.toISOString();
@@ -85,18 +92,119 @@ async function fetchAllRows(client, table, selectCols = '*', orderBy = null) {
   return all;
 }
 
+function isConversationActivelyNeeded(cv, nowMs = Date.now()) {
+  if (!cv || !cv.id) return false;
+  const crm = (cv.crm && typeof cv.crm === 'object') ? cv.crm : {};
+  const scStatus = crm.pendingStockCheck?.status || '';
+  if (scStatus === 'awaiting_owner' || scStatus === 'owner_confirmed') return true;
+  if (cv.leadStatus === 'aguardando_resposta') return true;
+  if (Number(cv.unreadCount || 0) > 0) return true;
+  const hasCrmContext =
+    Boolean(crm.notes && String(crm.notes).trim()) ||
+    Boolean(crm.status && String(crm.status).trim()) ||
+    Boolean(scStatus) ||
+    Boolean(Array.isArray(crm.orders) && crm.orders.length > 0) ||
+    Boolean(crm.lastOrderId || crm.openOrder) ||
+    Boolean(Array.isArray(cv.orders) && cv.orders.length > 0) ||
+    cv.leadStatus === 'pedido' ||
+    Boolean(Array.isArray(cv.messages) && cv.messages.some(m => m?.orderSummary));
+  const retentionMs = hasCrmContext ? CONV_CRM_RETENTION_MS : CONV_RETENTION_MS;
+  const lastMs = new Date(cv.lastMessageAt || 0).getTime();
+  return Number.isFinite(lastMs) && (nowMs - lastMs) <= retentionMs;
+}
+
+function compactMessageForSync(m) {
+  if (!m || typeof m !== 'object') return m;
+  const out = {
+    sender: m.sender,
+    text: String(m.text || '').slice(0, 2000),
+    timestamp: safeIso(m.timestamp, true)
+  };
+  if (m.by) out.by = m.by;
+  if (m.isAudio) out.isAudio = true;
+  if (typeof m.audioTranscript === 'string' && m.audioTranscript.length > 0) {
+    out.audioTranscript = m.audioTranscript.slice(0, 2000);
+  }
+  if (m.kind) out.kind = String(m.kind).slice(0, 80);
+  if (typeof m.transcribed === 'boolean') out.transcribed = m.transcribed;
+  if (m.imageUrl) out.imageUrl = String(m.imageUrl);
+  if (m.mediaType) out.mediaType = String(m.mediaType).slice(0, 80);
+  if (typeof m.sent === 'boolean') out.sent = m.sent;
+  if (m.waMsgId) out.waMsgId = m.waMsgId;
+  if (Array.isArray(m.extraWaMsgIds) && m.extraWaMsgIds.length > 0) {
+    out.extraWaMsgIds = m.extraWaMsgIds.filter(Boolean).map(String).slice(0, 50);
+  }
+  if (m.orderSummary) out.orderSummary = m.orderSummary;
+  if (m.productCard?.id || m.productCard?.name) {
+    out.productCard = {
+      id: m.productCard.id || '',
+      name: m.productCard.name || '',
+      price: m.productCard.price || ''
+    };
+    if (m.productCard.imageUrl) out.productCard.imageUrl = String(m.productCard.imageUrl);
+  }
+  return out;
+}
+
+function stripColumns(rows, colsToStrip = []) {
+  if (!colsToStrip.length) return rows;
+  return rows.map(r => {
+    const copy = { ...r };
+    for (const c of colsToStrip) delete copy[c];
+    return copy;
+  });
+}
+
+function isMissingColumnError(errMsg = '', optionalCols = []) {
+  const msg = String(errMsg || '').toLowerCase();
+  if (!msg) return false;
+  const mentionsMissing =
+    msg.includes('could not find') ||
+    msg.includes('does not exist') ||
+    msg.includes('pgrst204') ||
+    msg.includes('schema cache');
+  if (!mentionsMissing) return false;
+  return optionalCols.some(col => msg.includes(col.toLowerCase()));
+}
+
+async function upsertWithColumnFallback(client, table, slice, idColumn) {
+  const optionalCols = OPTIONAL_TABLE_COLUMNS[table] || [];
+  const knownUnsupported = unsupportedColumnsByTable.get(table);
+  const effectiveSlice = knownUnsupported && knownUnsupported.length > 0
+    ? stripColumns(slice, knownUnsupported)
+    : slice;
+
+  const { error } = await client.from(table).upsert(effectiveSlice, { onConflict: idColumn });
+  if (!error) return;
+
+  if (
+    optionalCols.length > 0 &&
+    (!knownUnsupported || knownUnsupported.length === 0) &&
+    isMissingColumnError(error.message, optionalCols)
+  ) {
+    console.warn(`[Supabase Schema Fallback] ${table}: coluna opcional ausente (${error.message}). Reenviando sem [${optionalCols.join(', ')}] — execute supabase/schema.sql para habilitar.`);
+    unsupportedColumnsByTable.set(table, optionalCols);
+    const fallbackSlice = stripColumns(slice, optionalCols);
+    const { error: retryErr } = await client.from(table).upsert(fallbackSlice, { onConflict: idColumn });
+    if (retryErr) throw new Error(`${table} upsert (fallback): ${retryErr.message}`);
+    return;
+  }
+
+  throw new Error(`${table} upsert: ${error.message}`);
+}
+
 async function loadAllFromSupabase() {
   const client = getClient();
   if (!client) return null;
 
   try {
-    const [uData, wData, pData, clData, spData, ctData, cvData, apData, ordData, rcData] = await Promise.all([
+    // ea_wa_contacts intentionally omitted to avoid dead table load and cost
+    const [uData, wData, pData, clData, spData, cvData, apData, ordData, rcData] = await Promise.all([
       fetchAllRows(client, 'ea_users', '*'),
       fetchAllRows(client, 'ea_workspaces', '*'),
       fetchAllRows(client, 'ea_products', '*', { column: 'created_at', ascending: false }),
       fetchAllRows(client, 'ea_clients', '*', { column: 'created_at', ascending: false }),
       fetchAllRows(client, 'ea_suppliers', '*', { column: 'created_at', ascending: false }),
-      fetchAllRows(client, 'ea_wa_contacts', '*'),
       fetchAllRows(client, 'ea_conversations', '*', { column: 'last_message_at', ascending: false }),
       fetchAllRows(client, 'ea_appointments', '*', { column: 'created_at', ascending: false }),
       fetchAllRows(client, 'ea_orders', '*', { column: 'created_at', ascending: false }),
@@ -161,6 +269,10 @@ async function loadAllFromSupabase() {
 
     for (const cl of clData) {
       if (!workspaces[cl.user_id]) continue;
+      const bizInactiveIds = Array.isArray(workspaces[cl.user_id].business?.inactiveConvenioClientIds)
+        ? workspaces[cl.user_id].business.inactiveConvenioClientIds
+        : [];
+      const isInactiveByMeta = bizInactiveIds.includes(cl.id);
       workspaces[cl.user_id].clients.push({
         id: cl.id,
         code: cl.code || '',
@@ -177,6 +289,7 @@ async function loadAllFromSupabase() {
         debtBalance: Number(cl.debt_balance || 0),
         debtHistory: Array.isArray(cl.debt_history) ? cl.debt_history : [],
         coupons: Array.isArray(cl.coupons) ? cl.coupons : [],
+        convenioActive: cl.convenio_active !== false && !isInactiveByMeta,
         createdAt: cl.created_at,
         updatedAt: cl.updated_at
       });
@@ -197,18 +310,6 @@ async function loadAllFromSupabase() {
         documentImageUrl: sp.document_image_url || '',
         createdAt: sp.created_at,
         updatedAt: sp.updated_at
-      });
-    }
-
-    for (const ct of ctData) {
-      if (!workspaces[ct.user_id]) continue;
-      workspaces[ct.user_id].waContacts.push({
-        jid: ct.jid || '',
-        phone: ct.phone || '',
-        name: ct.name || '',
-        notify: ct.notify || '',
-        avatarUrl: ct.avatar_url || '',
-        updatedAt: ct.updated_at
       });
     }
 
@@ -247,7 +348,7 @@ async function loadAllFromSupabase() {
 
     for (const ord of ordData) {
       if (!workspaces[ord.user_id]) continue;
-      workspaces[ord.user_id].orders.push({
+      const mapped = {
         id: ord.id,
         orderNumber: Number(ord.order_number || 1),
         customerName: ord.customer_name || 'Cliente',
@@ -261,7 +362,10 @@ async function loadAllFromSupabase() {
         source: ord.source || 'whatsapp_ia',
         createdAt: ord.created_at,
         updatedAt: ord.updated_at
-      });
+      };
+      if (ord.convenio_client_name) mapped.convenioClientName = ord.convenio_client_name;
+      if (ord.convenio_client_id) mapped.convenioClientId = ord.convenio_client_id;
+      workspaces[ord.user_id].orders.push(mapped);
     }
 
     for (const rc of rcData) {
@@ -313,21 +417,31 @@ function buildTablePayloads(db) {
   const prodRows = [];
   const clientRows = [];
   const supplierRows = [];
-  const contactRows = [];
   const convRows = [];
   const orderRows = [];
   const apptRows = [];
   const recRows = [];
 
+  const nowMs = Date.now();
+
   for (const ws of Object.values(db.workspaces || {})) {
     if (!ws?.userId || !validUserIds.has(ws.userId)) continue;
+    const inactiveConvenioIds = (ws.clients || [])
+      .filter(c => c && c.id && c.convenioActive === false)
+      .map(c => c.id);
+    const businessPayload = { ...(ws.business || {}) };
+    if (inactiveConvenioIds.length > 0) {
+      businessPayload.inactiveConvenioClientIds = inactiveConvenioIds;
+    } else {
+      delete businessPayload.inactiveConvenioClientIds;
+    }
     wsRows.push({
       user_id: ws.userId,
       workspace_id: ws.id || `ws_${ws.userId}`,
       bot_paused: Boolean(ws.botPaused),
       ignored_phones: Array.isArray(ws.ignoredPhones) ? ws.ignoredPhones : [],
       subscription: ws.subscription || { plan: 'free_trial', status: 'inactive', priceBrl: 39.90 },
-      business: ws.business || {},
+      business: businessPayload,
       whatsapp: ws.whatsapp || {},
       automations: ws.automations || {},
       n8n: ws.n8n || {},
@@ -378,6 +492,7 @@ function buildTablePayloads(db) {
         debt_balance: Number(cl.debtBalance || 0),
         debt_history: Array.isArray(cl.debtHistory) ? cl.debtHistory : [],
         coupons: cl.coupons || [],
+        convenio_active: cl.convenioActive !== false,
         created_at: safeIso(cl.createdAt, true),
         updated_at: safeIso(cl.updatedAt, true)
       });
@@ -402,32 +517,10 @@ function buildTablePayloads(db) {
       });
     }
 
-    // Intentionally skip syncing bulk ws.waContacts to keep DB cost near zero.
-
-    const nowMs = Date.now();
-    const convRetentionMs = 24 * 60 * 60 * 1000;
     for (const cv of (ws.conversations || [])) {
-      if (!cv?.id) continue;
-      const scStatus = cv.crm?.pendingStockCheck?.status || '';
-      const lastMs = new Date(cv.lastMessageAt || 0).getTime();
-      const isNeeded =
-        scStatus === 'awaiting_owner' ||
-        scStatus === 'owner_confirmed' ||
-        cv.leadStatus === 'aguardando_resposta' ||
-        Number(cv.unreadCount || 0) > 0 ||
-        (Number.isFinite(lastMs) && (nowMs - lastMs) <= convRetentionMs);
-      if (!isNeeded) continue;
-      const compactMsgs = (Array.isArray(cv.messages) ? cv.messages.slice(-12) : []).map(m => {
-        const out = { sender: m?.sender, text: String(m?.text || '').slice(0, 2000), timestamp: m?.timestamp };
-        if (m?.by) out.by = m.by;
-        if (m?.isAudio) out.isAudio = true;
-        if (m?.waMsgId) out.waMsgId = m.waMsgId;
-        if (m?.orderSummary) out.orderSummary = m.orderSummary;
-        if (m?.productCard?.id || m?.productCard?.name) {
-          out.productCard = { id: m.productCard.id || '', name: m.productCard.name || '', price: m.productCard.price || '' };
-        }
-        return out;
-      });
+      if (!isConversationActivelyNeeded(cv, nowMs)) continue;
+      const compactMsgs = (Array.isArray(cv.messages) ? cv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES) : [])
+        .map(compactMessageForSync);
       convRows.push({
         id: cv.id,
         user_id: ws.userId,
@@ -469,6 +562,8 @@ function buildTablePayloads(db) {
         order_number: Number(ord.orderNumber || 1),
         customer_name: ord.customerName || 'Cliente',
         customer_phone: ord.customerPhone || '',
+        convenio_client_name: String(ord.convenioClientName || ''),
+        convenio_client_id: String(ord.convenioClientId || ''),
         items: Array.isArray(ord.items) ? ord.items : [],
         total: Number(ord.total || 0),
         payment_method: ord.paymentMethod || 'A combinar',
@@ -507,7 +602,6 @@ function buildTablePayloads(db) {
     { table: 'ea_products', rows: prodRows, idColumn: 'id' },
     { table: 'ea_clients', rows: clientRows, idColumn: 'id' },
     { table: 'ea_suppliers', rows: supplierRows, idColumn: 'id' },
-    { table: 'ea_wa_contacts', rows: contactRows, idColumn: 'id' },
     { table: 'ea_conversations', rows: convRows, idColumn: 'id' },
     { table: 'ea_orders', rows: orderRows, idColumn: 'id' },
     { table: 'ea_appointments', rows: apptRows, idColumn: 'id' },
@@ -560,8 +654,7 @@ async function syncTableRows(client, table, rawRows, idColumn = 'id') {
       const chunkSize = 250;
       for (let i = 0; i < toUpsert.length; i += chunkSize) {
         const slice = toUpsert.slice(i, i + chunkSize);
-        const { error } = await client.from(table).upsert(slice, { onConflict: idColumn });
-        if (error) throw new Error(`${table} upsert: ${error.message}`);
+        await upsertWithColumnFallback(client, table, slice, idColumn);
       }
     }
 
@@ -581,8 +674,7 @@ async function syncTableRows(client, table, rawRows, idColumn = 'id') {
     const chunkSize = 250;
     for (let i = 0; i < rows.length; i += chunkSize) {
       const slice = rows.slice(i, i + chunkSize);
-      const { error } = await client.from(table).upsert(slice, { onConflict: idColumn });
-      if (error) throw new Error(`${table} upsert: ${error.message}`);
+      await upsertWithColumnFallback(client, table, slice, idColumn);
     }
   }
 
@@ -615,7 +707,6 @@ async function syncAllToSupabase(db) {
       syncTableRows(client, 'ea_products', byName.ea_products.rows, 'id'),
       syncTableRows(client, 'ea_clients', byName.ea_clients.rows, 'id'),
       syncTableRows(client, 'ea_suppliers', byName.ea_suppliers.rows, 'id'),
-      // ea_wa_contacts intentionally disabled to keep operational DB cost near zero
       syncTableRows(client, 'ea_conversations', byName.ea_conversations.rows, 'id'),
       syncTableRows(client, 'ea_orders', byName.ea_orders.rows, 'id'),
       syncTableRows(client, 'ea_appointments', byName.ea_appointments.rows, 'id'),
@@ -626,6 +717,7 @@ async function syncAllToSupabase(db) {
     lastSupabaseError = '';
     return true;
   } catch (err) {
+    supabaseReady = false;
     lastSupabaseError = err.message;
     console.warn('[Supabase Sync Warning]:', err.message);
     return false;
@@ -636,5 +728,8 @@ module.exports = {
   getSupabaseConfig,
   getSupabaseStatus,
   loadAllFromSupabase,
-  syncAllToSupabase
+  syncAllToSupabase,
+  compactMessageForSync,
+  isConversationActivelyNeeded,
+  isMissingColumnError
 };

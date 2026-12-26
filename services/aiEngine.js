@@ -4,6 +4,14 @@ const { isConvenioPayment, canonicalizePaymentMethod } = require('./convenioHelp
 const {
   normalizeSearchText,
   canonicalizeQueryTokens,
+  getDistinctiveQueryTokens,
+  extractSizes,
+  hasZeroFlag,
+  hasRetornavelFlag,
+  hasComGasFlag,
+  hasSemGasFlag,
+  hasStrictCatalogCandidate,
+  analyzeRequestedItemsAgainstCatalog,
   classifyQueryIntent,
   retrieveCatalogForQuery,
   validateMatchedProductsForReply,
@@ -20,6 +28,7 @@ const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_WHISPER_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 const GROQ_VISION_MODELS = ['qwen/qwen3.8-27b'];
+const GROQ_TIMEOUT_MS = 20000;
 const VALID_INTENT_TYPES = ['lead', 'order', 'stock_check', 'ask_owner', 'store_info', 'greeting', 'payment_info'];
 
 const LEARNED_FAQ_STOP = new Set([
@@ -191,7 +200,7 @@ function extractSafeJsonObject(text = '') {
   throw new Error('Não foi possível extrair um JSON válido da resposta da IA.');
 }
 
-async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 1600, jsonMode = false }) {
+async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 2200, jsonMode = false }) {
   const activeKey = resolveGroqKey(apiKey);
   if (!activeKey) {
     throw new Error('Chave da API Groq não configurada no servidor.');
@@ -200,12 +209,14 @@ async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 
   let lastErr = null;
   for (const model of GROQ_MODELS) {
     // qwen/qwen3.8-27b on Groq on_demand has a 1000 OTPM limit — stay safely below it!
-    const effectiveMaxTokens = model.includes('qwen') ? Math.min(maxTokens, 900) : maxTokens;
+    const effectiveMaxTokens = model.includes('qwen') ? Math.min(maxTokens, 900) : Math.max(maxTokens, 2200);
     let useJsonFormat = Boolean(jsonMode);
     let retried429 = false;
     let retriedNoJsonFormat = false;
 
     while (true) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error(`Groq timeout após ${GROQ_TIMEOUT_MS}ms`)), GROQ_TIMEOUT_MS);
       try {
         const payload = {
           model,
@@ -214,7 +225,7 @@ async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 
           max_tokens: effectiveMaxTokens
         };
         if (model.includes('gpt-oss')) {
-          payload.reasoning_effort = 'low';
+          payload.reasoning_effort = 'medium';
         }
         if (useJsonFormat) {
           payload.response_format = { type: 'json_object' };
@@ -226,7 +237,8 @@ async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 
             'Authorization': `Bearer ${activeKey}`,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: controller.signal
         });
 
         if (res.ok) {
@@ -260,6 +272,8 @@ async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 
       } catch (err) {
         lastErr = err;
         break;
+      } finally {
+        clearTimeout(timer);
       }
     }
   }
@@ -272,6 +286,8 @@ async function transcribeAudioBuffer({ buffer, filename = 'audio.ogg', mimeType 
     return '';
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error(`Whisper timeout após ${GROQ_TIMEOUT_MS}ms`)), GROQ_TIMEOUT_MS);
   try {
     const formData = new FormData();
     const blob = new Blob([buffer], { type: mimeType || 'audio/ogg' });
@@ -285,7 +301,8 @@ async function transcribeAudioBuffer({ buffer, filename = 'audio.ogg', mimeType 
       headers: {
         'Authorization': `Bearer ${activeKey}`
       },
-      body: formData
+      body: formData,
+      signal: controller.signal
     });
 
     if (res.ok) {
@@ -296,6 +313,8 @@ async function transcribeAudioBuffer({ buffer, filename = 'audio.ogg', mimeType 
     console.warn('[Groq Whisper Notice]:', res.status, errText.slice(0, 160));
   } catch (err) {
     console.warn('[Groq Whisper Exception]:', err.message);
+  } finally {
+    clearTimeout(timer);
   }
   return '';
 }
@@ -368,8 +387,10 @@ function matchesOwnerConfirmedStockCheck(incomingText = '', pendingStockCheck = 
     'litros', 'lata', 'latao', 'garrafa', 'pet', 'pack', 'caixa', 'fardo',
     'tradicional', 'normal', 'comum', 'unidade', 'unidades'
   ]);
-  const itemToks = canonicalizeQueryTokens(pendingStockCheck.itemName)
-    .filter(t => t.length >= 3 && !ignoreTokens.has(t) && !/^\d+(?:\.\d+)?(ml|l|kg|g)$/.test(t));
+  const itemToks = Array.from(new Set(
+    canonicalizeQueryTokens(pendingStockCheck.itemName)
+      .filter(t => t.length >= 3 && !ignoreTokens.has(t) && !/^\d+(?:\.\d+)?(ml|l|kg|g)$/.test(t))
+  ));
   if (itemToks.length === 0) return false;
 
   const inTokSet = new Set(canonicalizeQueryTokens(incomingText));
@@ -379,6 +400,196 @@ function matchesOwnerConfirmedStockCheck(incomingText = '', pendingStockCheck = 
     if (inTokSet.has(tok)) hits += 1;
   }
   return hits >= required;
+}
+
+function isUntranscribedAudioPlaceholder(msg) {
+  if (!msg) return false;
+  if (msg.isAudio && !String(msg.audioTranscript || '').trim() && msg.transcribed === false) {
+    return true;
+  }
+  const text = String(msg.text || '');
+  return /[ÁA]udio recebido\s*\((?:Bot pausado|Telefone ignorado|n[aã]o transcrito)/i.test(text);
+}
+
+function formatHistoryTimestampTag(ts, nowMs = Date.now()) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (!Number.isFinite(d.getTime())) return '';
+  const tz = 'America/Sao_Paulo';
+  const dayKeyFmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  });
+  const timeFmt = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  });
+  const dmFmt = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: tz,
+    day: '2-digit',
+    month: '2-digit'
+  });
+  const msgDay = dayKeyFmt.format(d);
+  const todayDay = dayKeyFmt.format(new Date(nowMs));
+  const [ty, tm, td] = todayDay.split('-').map(Number);
+  const yesterdayDay = new Date(Date.UTC(ty, tm - 1, td - 1)).toISOString().slice(0, 10);
+  const hhmm = timeFmt.format(d).replace(/^24:/, '00:');
+  if (msgDay === todayDay) return `[Hoje ${hhmm}] `;
+  if (msgDay === yesterdayDay) return `[Ontem ${hhmm}] `;
+  return `[${dmFmt.format(d)} ${hhmm}] `;
+}
+
+function findOrderItemCatalogMatch(products = [], candidates = [], { productId = '', rawName = '' } = {}) {
+  const activeProducts = Array.isArray(products) ? products.filter(p => p && p.active !== false) : [];
+  const candList = Array.isArray(candidates) ? candidates.filter(p => p && p.active !== false) : [];
+  const cleanId = String(productId || '').trim();
+  const cleanName = String(rawName || '').trim();
+  const normRaw = normalizeSearchText(cleanName);
+
+  // 1. Exact productId match first
+  if (cleanId) {
+    const byId = activeProducts.find(p => p.id === cleanId);
+    if (byId) return byId;
+  }
+
+  if (!normRaw) return null;
+
+  // 2. Exact normalized name match
+  const exact = activeProducts.find(p => normalizeSearchText(p.name) === normRaw);
+  if (exact) return exact;
+
+  const rawSizes = extractSizes(cleanName);
+  const rawIsZero = hasZeroFlag(cleanName);
+  const rawIsRet = hasRetornavelFlag(cleanName);
+  const rawComGas = hasComGasFlag(cleanName);
+  const rawSemGas = hasSemGasFlag(cleanName);
+  const rawToks = canonicalizeQueryTokens(cleanName);
+  const rawTokSet = new Set(rawToks);
+  const rawDistinct = Array.from(new Set(getDistinctiveQueryTokens(rawToks)));
+
+  const hasVariantConflict = (pName = '') => {
+    if (hasZeroFlag(pName) !== rawIsZero) return true;
+    if (hasRetornavelFlag(pName) !== rawIsRet) return true;
+    if (rawComGas && !hasComGasFlag(pName)) return true;
+    if (rawSemGas && !hasSemGasFlag(pName)) return true;
+    const pSizes = extractSizes(pName);
+    if (rawSizes.length > 0 && pSizes.length > 0 && !rawSizes.some(sz => pSizes.includes(sz))) {
+      return true;
+    }
+    return false;
+  };
+
+  // 3. Bidirectional containment (pn.includes(normRaw) || normRaw.includes(pn))
+  const pickBestContainment = (pool) => {
+    if (normRaw.length < 3) return null;
+    const matches = pool.filter(p => {
+      const pn = normalizeSearchText(p.name);
+      if (!pn || pn.length < 3) return false;
+      if (!(pn.includes(normRaw) || normRaw.includes(pn))) return false;
+      return !hasVariantConflict(p.name);
+    });
+    if (matches.length === 0) return null;
+    matches.sort((a, b) => {
+      const aSizes = extractSizes(a.name);
+      const bSizes = extractSizes(b.name);
+      const aSizeHit = rawSizes.length > 0 && rawSizes.some(sz => aSizes.includes(sz)) ? 1 : 0;
+      const bSizeHit = rawSizes.length > 0 && rawSizes.some(sz => bSizes.includes(sz)) ? 1 : 0;
+      if (aSizeHit !== bSizeHit) return bSizeHit - aSizeHit;
+      return normalizeSearchText(b.name).length - normalizeSearchText(a.name).length;
+    });
+    return matches[0];
+  };
+
+  const containedCand = pickBestContainment(candList);
+  if (containedCand) return containedCand;
+  const containedProd = pickBestContainment(activeProducts);
+  if (containedProd) return containedProd;
+
+  // 4. Canonicalized distinctive-token + size match (e.g. "Acqua Vita 2 L (galão)" -> "ACQUA VITA 2L")
+  const coreName = cleanName.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  const coreDistinct = coreName && coreName !== cleanName
+    ? Array.from(new Set(getDistinctiveQueryTokens(canonicalizeQueryTokens(coreName))))
+    : rawDistinct;
+  if (rawDistinct.length > 0 || coreDistinct.length > 0) {
+    let best = null;
+    let bestScore = 0;
+    const searchPool = candList.length > 0
+      ? [...candList, ...activeProducts.filter(p => !candList.some(c => c.id === p.id))]
+      : activeProducts;
+
+    for (const p of searchPool) {
+      const pName = String(p.name || '');
+      if (hasVariantConflict(pName)) continue;
+
+      const pToks = canonicalizeQueryTokens(pName);
+      const pTokSet = new Set(pToks);
+      const pDistinct = Array.from(new Set(getDistinctiveQueryTokens(pToks)));
+      if (pDistinct.length === 0) continue;
+
+      const rawMatchedInP = rawDistinct.filter(dt => pTokSet.has(dt)).length;
+      const coreMatchedInP = coreDistinct.filter(dt => pTokSet.has(dt)).length;
+      const pMatchedInRaw = pDistinct.filter(dt => rawTokSet.has(dt)).length;
+
+      const allRawHit = rawDistinct.length > 0 && rawMatchedInP === rawDistinct.length;
+      const allCoreHit = coreDistinct.length > 0 && coreMatchedInP === coreDistinct.length;
+      if (!allRawHit && !allCoreHit) continue;
+      // Avoid matching a multi-word product when customer only named part of a different SKU (unless all product tokens match too)
+      const allPHit = pMatchedInRaw === pDistinct.length;
+      if (!allPHit && pDistinct.length > Math.max(rawDistinct.length, coreDistinct.length) + 1) continue;
+
+      const pSizes = extractSizes(pName);
+      let sizeBonus = 0;
+      if (rawSizes.length > 0) {
+        if (pSizes.length === 0) {
+          sizeBonus = -15;
+        } else if (rawSizes.some(sz => pSizes.includes(sz))) {
+          sizeBonus = 40;
+        } else {
+          continue;
+        }
+      } else if (pSizes.length > 0) {
+        sizeBonus = -10;
+      }
+
+      const rawBonus = rawToks.filter(t => t.length >= 2 && pTokSet.has(t)).length * 4;
+      const score = (rawMatchedInP * 20) + (pMatchedInRaw * 15) + sizeBonus + rawBonus +
+        (allRawHit ? 10 : 0) +
+        (allPHit ? 20 : 0) +
+        (parseMoneyVal(p.price || '') > 0 ? 5 : 0);
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    }
+    if (best) return best;
+  }
+
+  return null;
+}
+
+function extractAddressHintFromText(text = '') {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  if (/\b(vou\s+retirar|retirar?\s+(?:na|no)\s+loja|retirada\s+no\s+local|retirada)\b/i.test(s) && s.length <= 60) {
+    return 'Retirada na loja';
+  }
+  const m = s.match(/\b((?:rua|r\.|avenida|av\.?|alameda|travessa|estrada|rodovia|lote|quadra|condom[ií]nio|pr[eé]dio|residencial)\s+[^;\n]+?)(?:[,.\s]+(?:pago|pagando|pagamento|no\s+pix|em\s+dinheiro|no\s+cart[aã]o|sem\s+troco\b|troco\b|conv[eê]nio\b|marcar\b|obs(?:erva[cç][aã]o)?\b|ref(?:er[eê]ncia)?\b)|$)/i);
+  if (m && m[1]) {
+    return m[1].replace(/[.,;:\s]+$/, '').trim().slice(0, 180);
+  }
+  return '';
+}
+
+function extractNotesHintFromText(text = '') {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  const m = s.match(/\b((?:sem\s+troco|troco\s+(?:para|pra)\s*(?:r\$\s*)?[\d.,]+)|(?:obs(?:erva[cç][aã]o)?|ref(?:er[eê]ncia)?|interfone|port[aã]o|bloco|apto|apartamento)[^;\n]{0,80})/i);
+  return m ? m[1].trim().slice(0, 160) : '';
 }
 
 function stripStrayStoreHours(replyText = '', biz = {}, finalIntentType = 'lead') {
@@ -432,14 +643,9 @@ function isKnownActiveCatalogItem(products = [], itemLabel = '', recentOpenOrder
     });
     if (inOpenOrder) return true;
   }
-  const ret = retrieveCatalogForQuery(products, { incomingText: itemLabel, maxCount: 5 });
+  const ret = retrieveCatalogForQuery(products, { incomingText: itemLabel, maxCount: 10 });
   if (!ret.isOutOfMenu && ret.candidates.length > 0) {
-    const labelToks = canonicalizeQueryTokens(itemLabel).filter(t => t.length >= 2);
-    const matchesTop = ret.candidates.some(c => {
-      const cTokSet = new Set(canonicalizeQueryTokens(c.name));
-      return labelToks.length > 0 && labelToks.every(t => cTokSet.has(t));
-    });
-    if (matchesTop) return true;
+    return hasStrictCatalogCandidate(ret.candidates, ret.classification, itemLabel);
   }
   return false;
 }
@@ -514,6 +720,46 @@ function isFreshValidPendingStockCheck(pendingStockCheck) {
   return true;
 }
 
+function buildStructuredMultiItemReply(itemAnalysis, customerName = 'Cliente') {
+  const hi = getCustomerFirstGreeting(customerName);
+  const availItems = (itemAnalysis?.items || []).filter(it => it.status === 'available' || it.status === 'low_stock');
+  const soldItems = (itemAnalysis?.items || []).filter(it => it.status === 'sold_out');
+  const missingItems = itemAnalysis?.missingItems || [];
+  const lines = [hi];
+
+  if (availItems.length > 0) {
+    lines.push('', '✅ *Já temos disponível no menu:*');
+    for (const it of availItems) {
+      for (const p of it.matches.slice(0, 2)) {
+        const priceStr = p.price ? `R$ ${p.price}` : 'Sob consulta';
+        const pixStr = p.pixPrice ? ` (Pix: R$ ${p.pixPrice})` : '';
+        const lowTag = p.availability === 'ultimas_unidades' ? ' _[Últimas unid.]_' : '';
+        lines.push(`• *${p.name}* — ${priceStr}${pixStr}${lowTag}`);
+      }
+    }
+  }
+
+  if (soldItems.length > 0) {
+    lines.push('', '⚠️ *No momento esgotado no menu:*');
+    for (const it of soldItems) {
+      for (const p of it.matches.slice(0, 2)) {
+        lines.push(`• *${p.name}* — _Esgotado_`);
+      }
+    }
+  }
+
+  if (missingItems.length > 0) {
+    const missingNames = missingItems.map(m => `*${m.requested}*`).join(', ');
+    lines.push('', `⏳ Sobre ${missingNames}, vou verificar rapidinho a disponibilidade e o valor com o responsável e já te retorno! 😊`);
+  } else if (availItems.length > 0) {
+    lines.push('', 'Quer que eu separe algum desses itens? Me confirma a quantidade, o endereço (ou retirada) e a forma de pagamento: *Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*! 😊');
+  } else {
+    lines.push('', 'Me diz qual opção você prefere que eu te ajudo! 😊');
+  }
+
+  return lines.join('\n').replace(/^(Oi[^!\n]*!)\n\n/, '$1 ');
+}
+
 async function generateAssistantReply({
   workspace,
   customerName = 'Cliente',
@@ -564,10 +810,30 @@ async function generateAssistantReply({
   const isExplicitPhotoRequest = Boolean(classification.isExplicitPhotoRequest);
   const isOwnerConfirmedItem = matchesOwnerConfirmedStockCheck(incomingText, effectivePendingStockCheck);
   const openOrderFollowUp = isOpenOrderFollowUp(incomingText, recentOpenOrder);
+
+  // Per-item pre-analysis across current message (and trailing unanswered customer turn on short continuations like "Pra mim")
+  const shouldRunItemAnalysis = (
+    !openOrderFollowUp &&
+    !isMetaComplaint &&
+    !isCourtesyAck &&
+    !['greeting', 'store_info', 'payment_info', 'catalog_overview', 'meta_complaint'].includes(queryIntent)
+  );
+  const itemAnalysis = shouldRunItemAnalysis
+    ? analyzeRequestedItemsAgainstCatalog(products, { incomingText, history })
+    : null;
+  const isMultiOrContinued = Boolean(itemAnalysis && (itemAnalysis.isMultiItem || itemAnalysis.usedHistoryContext));
+  const strictCatalogMatch = (
+    (!retrieval.isOutOfMenu && hasStrictCatalogCandidate(retrieval.candidates, classification, incomingText)) ||
+    Boolean(itemAnalysis && itemAnalysis.availableMatches.length > 0 && itemAnalysis.missingItems.length === 0)
+  );
+
   const learnedFaq = Array.isArray(biz.learnedFaq) ? biz.learnedFaq : [];
-  const learnedMatch = (!openOrderFollowUp && queryIntent !== 'order_candidate' && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview')
+  const rawLearnedMatch = (!openOrderFollowUp && queryIntent !== 'order_candidate' && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && !isMultiOrContinued)
     ? findMatchingLearnedFaq(learnedFaq, incomingText)
     : null;
+  const learnedMatch = (rawLearnedMatch && rawLearnedMatch.entry?.kind === 'stock' && strictCatalogMatch)
+    ? null
+    : rawLearnedMatch;
 
   // 0-token fast-path: if the owner ALREADY answered this exact question/item before, answer immediately without bothering the owner or burning Groq tokens!
   if (
@@ -677,9 +943,10 @@ async function generateAssistantReply({
     };
   }
 
-  // Short-circuit deterministically on broad category/brand lists (0 Groq tokens, NEVER shuffled by LLM, ALWAYS grouped by brand & sorted by size with matching photo+caption cards!)
+  // Short-circuit deterministically on broad category/brand lists (ONLY single-item requests — never truncate multi-item queries!)
   if (
     ['category_list', 'brand_list'].includes(queryIntent) &&
+    !isMultiOrContinued &&
     !retrieval.isOutOfMenu &&
     retrieval.candidates.length > 0 &&
     !openOrderFollowUp &&
@@ -711,9 +978,12 @@ async function generateAssistantReply({
     };
   }
 
-  // Short-circuit deterministically on out-of-menu items (never let LLM substitute, deny, or dump hours!)
+  // Short-circuit deterministically ONLY on single out-of-menu items (multi-item mixed queries MUST analyze and confirm available items first!)
+  const hasAnyCatalogHitInMulti = Boolean(itemAnalysis && (itemAnalysis.availableMatches.length > 0 || itemAnalysis.soldOutMatches.length > 0));
   if (
     retrieval.isOutOfMenu &&
+    !hasAnyCatalogHitInMulti &&
+    !(itemAnalysis && itemAnalysis.isMultiItem) &&
     !isOwnerConfirmedItem &&
     !learnedMatch &&
     !isMetaComplaint &&
@@ -755,12 +1025,13 @@ async function generateAssistantReply({
   const clientHistoryBlock = matchedClient
     ? `\nFICHA DO CLIENTE CADASTRADO (CL) RECONHECIDO POR ESTE TELEFONE:
 - Nomes cadastrados: ${(matchedClient.names || []).join(' / ')}${matchedClient.address ? `\n- Endereço cadastrado: ${matchedClient.address}` : ''}${matchedClient.notes ? `\n- Observações: ${matchedClient.notes}` : ''}
+- Status do Convênio (Marcar): ${matchedClient.convenioActive === false ? 'INATIVO (PROIBIDO marcar na conta/convênio! Informe com educação que o convênio está inativo no momento e peça Pix, Dinheiro ou Cartão!)' : 'ATIVO'}
 - Débito atual em Convênio (Marcar): R$ ${Number(matchedClient.debtBalance || 0).toFixed(2).replace('.', ',')}
 - Histórico de Produtos Comprados:
 ${(matchedClient.items || []).length > 0
   ? matchedClient.items.slice(0, 12).map(it => `  • ${it.product} | R$ ${it.price || '0,00'} | Data: ${it.date || 'sem data'}`).join('\n')
   : '  (Nenhuma compra lançada ainda)'}
-(Use este histórico, endereço e saldo de Convênio com naturalidade para reconhecer o cliente e confirmar entregas/débitos rapidamente!)`
+(Use este histórico, endereço, status e saldo de Convênio com naturalidade para reconhecer o cliente e confirmar entregas/débitos rapidamente!)`
     : '';
 
   const pendingStockBlock = (() => {
@@ -798,6 +1069,14 @@ ${(matchedClient.items || []).length > 0
     : (() => {
         const merged = [...retrieval.candidates];
         const seenIds = new Set(merged.map(p => p.id));
+        if (itemAnalysis && Array.isArray(itemAnalysis.allCandidates)) {
+          for (const ap of itemAnalysis.allCandidates) {
+            if (ap && ap.id && !seenIds.has(ap.id)) {
+              seenIds.add(ap.id);
+              merged.push(ap);
+            }
+          }
+        }
         for (const op of openOrderCatalogItems) {
           if (op && op.id && !seenIds.has(op.id)) {
             seenIds.add(op.id);
@@ -806,6 +1085,10 @@ ${(matchedClient.items || []).length > 0
         }
         return merged;
       })();
+
+  const itemAnalysisBlock = (!isNonCatalogIntent && itemAnalysis?.summaryPromptBlock)
+    ? `\nANÁLISE PRÉVIA OBRIGATÓRIA DO CATÁLOGO${itemAnalysis.usedHistoryContext ? ' (incluindo o pedido recente do cliente na mensagem anterior!)' : ''}:\n${itemAnalysis.summaryPromptBlock}\n(ATENÇÃO: antes de escrever "reply", confira CADA item acima! Tudo que estiver em "✅ JÁ CADASTRADOS E DISPONÍVEIS" DEVE ser confirmado imediatamente com preço e status — PROIBIDO jogar esses itens em "vou verificar"!)`
+    : '';
 
   const catalogBlock = isNonCatalogIntent
     ? '(Não liste produtos do catálogo nesta resposta — responda apenas à saudação, dados da loja ou formas de pagamento solicitadas.)'
@@ -873,7 +1156,7 @@ DADOS OFICIAIS DO NEGÓCIO (USE APENAS ESTAS INFORMAÇÕES — NUNCA INVENTE PRE
 - Horário de funcionamento: ${biz.hours || 'Segunda a Sexta, 09h às 18h'}
 - Endereço / Atendimento: ${biz.address || 'Conforme informado'}${companyPhonesBlock}
 - CATÁLOGO OFICIAL PARA ESTA PERGUNTA:
-${catalogBlock}
+${catalogBlock}${itemAnalysisBlock}
 - Formas de pagamento aceitas: *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*.
 - Perguntas Frequentes / Regras:
 ${biz.faq || 'Atendimento rápido e personalizado.'}${learnedKnowledgeBlock}${ownerRulesBlock}
@@ -894,27 +1177,29 @@ REGRAS OBRIGATÓRIAS DO CATÁLOGO E FOTOS:
    - NUNCA liste produtos de outra marca ou categoria que o cliente não pediu!
    - Máximo 3 IDs exatos (somente em consultas de produto específico ou quando o cliente pedir foto explicitamente).
    - Se o produto tiver [TEM FOTO], NUNCA diga "não consigo enviar foto" e NUNCA escreva "(imagem será enviada automaticamente)".
-4. REGRA DE OURO — ITEM FORA DO MENU OU DÚVIDA QUE VOCÊ NÃO SABE (NUNCA INVENTE, NUNCA CHUTE!):
+4. REGRA DE OURO — RACIOCINE ITEM POR ITEM ANTES DE RESPONDER (NUNCA INVENTE, NUNCA CHUTE!):
+   - Primeiro preencha o campo "analysis" avaliando CADA item citado pelo cliente (incluindo mensagens anteriores imediatas se a atual for continuação como "Pra mim" ou "Esses"): marque "available", "low_stock", "sold_out" ou "not_found".
+   - Se o cliente pedir VÁRIOS itens misturados (alguns no catálogo e outros não): CONFIRME imediatamente todos os itens que JÁ estão cadastrados e disponíveis (com nome e preço real!), avise os esgotados se houver, e coloque SOMENTE os itens "not_found" em "pendingStockCheck"! PROIBIDO jogar itens disponíveis dentro de "vou verificar"!
    - Se o cliente perguntar, pedir ou encomendar QUALQUER produto/marca/sabor que NÃO esteja no catálogo nem no CONHECIMENTO APRENDIDO acima (exceto se já confirmado pelo dono na CONFIRMAÇÃO DO DONO!):
      • NUNCA diga "não temos", "não vendemos", "não está no menu/catálogo", "não trabalhamos com", "acabou", "esgotado" ou "indisponível"!
      • Responda que vai VERIFICAR com o dono/responsável se temos disponível e já retorna! (Ex: "Vou verificar aqui rapidinho se temos *[item pedido]* disponível e já te retorno! 😊")
-     • Retorne "intentType": "stock_check", "leadStatus": "aguardando_resposta", "detectedOrder": null, "matchedProductIds": [] e preencha "pendingStockCheck": { "kind": "stock", "itemName": "nome exato pedido", "qty": 1, "notes": "" }.
+     • Retorne "intentType": "stock_check", "leadStatus": "aguardando_resposta", "detectedOrder": null, "matchedProductIds": [] e preencha "pendingStockCheck": { "kind": "stock", "itemName": "somente o(s) item(ns) não encontrado(s)", "qty": 1, "notes": "" }.
      • NUNCA substitua o item pedido por outra marca do catálogo sem o cliente pedir!
    - Se o cliente fizer QUALQUER pergunta ou dúvida que NÃO esteja claramente respondida nos DADOS OFICIAIS, nas FORMAS DE PAGAMENTO, no FAQ ou no CONHECIMENTO APRENDIDO (ex.: taxa/valor de entrega, frete por bairro, se entrega em tal lugar/cidade, desconto de atacado/fardo, se abre feriado, prazo de entrega, troca, fiado especial, encomenda de evento):
      • NÃO invente e NÃO chute resposta!
-     • Retorne "intentType": "ask_owner", "leadStatus": "aguardando_resposta", "detectedOrder": null, "matchedProductIds": [], "pendingStockCheck": { "kind": "faq", "itemName": "resumo curto da dúvida (até 8 palavras)", "qty": 1, "notes": "" }, e na "reply" diga apenas que vai confirmar essa informação rapidinho e já retorna!
+     • Retorne "intentType": "ask_owner", "leadStatus": "aguardando_resposta", "detectedOrder": null, "matchedProductIds": [], "pendingStockCheck": { "kind": "faq", "itemName": "resumo curto da dúvida (até 8 palavras)", "qty": 1, "notes": "" }, e na "reply" diga apenas que vai confirmar essa informação rapidinho e já retorna (sem inventar detalhes como "para o seu endereço" se o cliente não informou endereço)!
 
 CLASSIFICAÇÃO OBRIGATÓRIA DE "intentType":
 - "greeting" -> Apenas cumprimento inicial ("oi", "bom dia"). Responda curto e simpático, SEM listar produtos, SEM citar horário/endereço e com "matchedProductIds": [].
 - "store_info" -> Cliente perguntou explicitamente horário, endereço, localização ou telefone. Responda com os dados oficiais e "matchedProductIds": [].
 - "payment_info" -> Cliente perguntou formas de pagamento / Pix / Cartão / Convênio. Cite OBRIGATORIAMENTE *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*, com "matchedProductIds": [].
-- "stock_check" -> Item fora do catálogo (não confirmado pelo dono/memória). "detectedOrder": null, "matchedProductIds": [].
+- "stock_check" -> Há item fora do catálogo (não confirmado pelo dono/memória). Se também houver itens disponíveis no catálogo, CONFIRME os disponíveis na "reply" e coloque SOMENTE os ausentes em "pendingStockCheck"!
 - "ask_owner" -> Qualquer dúvida/pergunta cuja resposta você NÃO tem certeza absoluta pelos dados acima. "detectedOrder": null, "matchedProductIds": [].
 - "lead" -> Dúvida sobre produto/categoria/marca DO catálogo, pergunta já coberta pelo CONHECIMENTO APRENDIDO, consulta de preço ou pedido de foto. "detectedOrder": null.
 - "order" -> Cliente PEDIU / ENCOMENDOU / CONFIRMOU item do catálogo (ou item confirmado pelo dono/memória!) OU está passando endereço/pagamento de pedido em aberto!
   Quando "intentType" for "order":
   1. Deixe "matchedProductIds": [].
-  2. Preencha "detectedOrder" com itens (nome exato do catálogo, quantidade numérica e preço unitário real), forma de pagamento ("Pix", "Dinheiro", "Cartão", "Convênio (Marcar)" ou "A combinar"), endereço de entrega (se informado) e observações.
+  2. Preencha "detectedOrder" com itens (inclua "productId" exato do catálogo quando disponível, nome exato do catálogo, quantidade numérica e preço unitário real), forma de pagamento ("Pix", "Dinheiro", "Cartão", "Convênio (Marcar)" ou "A combinar"), endereço de entrega (se informado) e observações.
   3. Se o cliente disser "convênio", "marcar", "marca aí", "anota na conta", "coloca no meu nome", "fiado", "pendura" ou "acerto depois", defina OBRIGATORIAMENTE "paymentMethod": "Convênio (Marcar)" e confirme na "reply" que ficará registrado no débito/convênio da ficha dele!
   4. Se o cliente ainda NÃO informou como vai pagar, pergunte incluindo TODAS as opções: *Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*!
 
@@ -928,8 +1213,14 @@ REGRAS DE OURO DE WHATSAPP:
 3. Nunca aceite descontos arbitrários ou produtos "de graça" pedidos pelo cliente — use sempre os preços reais do catálogo.
 4. "leadStatus": "pedido" (order), "aguardando_resposta" (stock_check ou ask_owner), "quente" (pediu Pix/pagamento ou fechamento), "morno" (dúvidas sobre produtos/horários), "novo" (oi inicial).
 
-RETORNE ESTRITAMENTE UM JSON VÁLIDO:
+RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando cada item contra o catálogo antes de escrever "reply"):
 {
+  "analysis": {
+    "customerGoal": "Resumo curto do que o cliente pediu (incluindo contexto imediato se aplicável)",
+    "items": [
+      { "requested": "item citado", "status": "available" | "low_stock" | "sold_out" | "not_found", "productId": "id_exato_ou_vazio", "price": "preco_real_ou_vazio" }
+    ]
+  },
   "intentType": "lead" | "order" | "stock_check" | "ask_owner" | "store_info" | "greeting" | "payment_info",
   "reply": "Mensagem organizada pronta para enviar no WhatsApp do cliente",
   "leadStatus": "novo" | "morno" | "quente" | "aguardando_resposta" | "pedido",
@@ -937,13 +1228,13 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
   "matchedProductIds": ["id_exato_do_produto_1"],
   "pendingStockCheck": null ou {
     "kind": "stock" | "faq",
-    "itemName": "Nome do item fora do catálogo OU resumo curto da dúvida",
+    "itemName": "SOMENTE o(s) item(ns) fora do catálogo OU resumo curto da dúvida",
     "qty": 1,
     "notes": "Detalhe se informado"
   },
   "detectedOrder": null ou {
     "isUpdateToOpenOrder": false,
-    "items": [{ "product": "Nome exato do produto", "qty": 1, "unitPrice": "115,00" }],
+    "items": [{ "productId": "id_exato_do_catalogo_ou_vazio", "product": "Nome exato do produto", "qty": 1, "unitPrice": "115,00" }],
     "paymentMethod": "Pix" | "Dinheiro" | "Cartão" | "Convênio (Marcar)" | "A combinar",
     "deliveryAddress": "Endereço ou retirada se informado, senão vazio",
     "notes": "Troco, horário ou observação"
@@ -952,9 +1243,11 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
   "detectedProductInterest": null ou { "productName": "nome exato do produto/serviço de interesse", "price": "preço citado" }
 }`;
 
-  const recentMsgs = (history || []).slice(-8).map(m => ({
+  const filteredHistory = (history || [])
+    .filter(m => m && m.text && !isUntranscribedAudioPlaceholder(m));
+  const recentMsgs = filteredHistory.slice(-8).map(m => ({
     role: m.sender === 'customer' ? 'user' : 'assistant',
-    content: m.text
+    content: `${formatHistoryTimestampTag(m.timestamp)}${m.text}`
   }));
 
   const messages = [
@@ -967,78 +1260,73 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     const res = await callGroqChat({
       apiKey: workspace.apiKeys?.groqKey,
       messages,
-      temperature: 0.4,
-      maxTokens: 1600,
+      temperature: 0.3,
+      maxTokens: 2200,
       jsonMode: true
     });
 
     const parsed = extractSafeJsonObject(res.text);
     let replyText = String(parsed.reply || biz.greeting || 'Olá! Como posso te ajudar hoje?').trim();
 
-    // Normalize detectedOrder cleanly against real catalog prices (exact-match-first) & owner_confirmed price
+    // Normalize detectedOrder cleanly against real catalog prices (productId -> exact -> bidirectional -> token+size) & owner_confirmed price
     let detectedOrder = null;
     const rawOrder = parsed.detectedOrder;
     const isOrderIntent = parsed.intentType === 'order' || Boolean(rawOrder && ((Array.isArray(rawOrder.items) && rawOrder.items.length > 0) || rawOrder.isUpdateToOpenOrder));
     if (isOrderIntent && rawOrder && typeof rawOrder === 'object') {
+      const rawPay = String(rawOrder.paymentMethod || '').trim();
+      const combinedPayHint = isConvenioPayment(incomingText) && (!rawPay || canonicalizePaymentMethod(rawPay) === 'A combinar')
+        ? 'Convênio (Marcar)'
+        : canonicalizePaymentMethod(rawPay);
+      const isPix = String(combinedPayHint || '').toLowerCase().includes('pix');
+
       const normalizedItems = (Array.isArray(rawOrder.items) ? rawOrder.items : [])
         .map(it => {
+          const rawProductId = String(it?.productId || '').trim();
           const rawName = String(it?.product || it?.name || '').trim();
           const qty = Math.max(1, Math.min(999, parseInt(it?.qty || it?.quantity || 1, 10) || 1));
-          const normRaw = normalizeSearchText(rawName);
           const isThisItemOwnerConfirmed = effectivePendingStockCheck?.status === 'owner_confirmed' &&
             matchesOwnerConfirmedStockCheck(rawName, effectivePendingStockCheck);
 
           let catMatch = null;
           if (!isThisItemOwnerConfirmed) {
-            catMatch =
-              products.find(p => normalizeSearchText(p.name) === normRaw) ||
-              (normRaw.length >= 3
-                ? (
-                    retrieval.candidates.find(p => normalizeSearchText(p.name).includes(normRaw)) ||
-                    products.find(p => {
-                      const pn = normalizeSearchText(p.name);
-                      return pn.includes(normRaw) &&
-                        (!/\bzero\b/.test(pn) || /\bzero\b/.test(normRaw)) &&
-                        (!/\bretornavel\b/.test(pn) || /\bretornavel\b/.test(normRaw));
-                    }) ||
-                    products.find(p => normalizeSearchText(p.name).includes(normRaw))
-                  )
-                : null);
+            catMatch = findOrderItemCatalogMatch(products, retrieval.candidates, {
+              productId: rawProductId,
+              rawName
+            });
           }
 
           const resolvedName = isThisItemOwnerConfirmed
             ? (effectivePendingStockCheck.itemName || rawName)
             : (catMatch ? catMatch.name : rawName);
-          const isPix = String(rawOrder.paymentMethod || '').toLowerCase().includes('pix');
           const ownerPriceStr = isThisItemOwnerConfirmed
             ? String(effectivePendingStockCheck.ownerPrice || '').replace(/^R\$\s*/i, '').trim()
             : '';
           const resolvedUnitStr = isThisItemOwnerConfirmed
             ? (ownerPriceStr || String(it?.unitPrice || it?.price || '').replace(/^R\$\s*/i, '').trim())
-            : ((isPix && catMatch?.pixPrice)
+            : ((isPix && catMatch?.pixPrice && parseMoneyVal(catMatch.pixPrice) > 0)
               ? catMatch.pixPrice
               : (catMatch?.price || String(it?.unitPrice || it?.price || '').replace(/^R\$\s*/i, '').trim()));
           const unitVal = parseMoneyVal(resolvedUnitStr);
+          const pricePending = !(unitVal > 0);
           return {
             productId: catMatch?.id || '',
             product: resolvedName,
             qty,
-            unitPrice: unitVal > 0 ? unitVal.toFixed(2).replace('.', ',') : (resolvedUnitStr || '0,00'),
-            subtotal: Number((unitVal * qty).toFixed(2))
+            unitPrice: unitVal > 0 ? unitVal.toFixed(2).replace('.', ',') : '0,00',
+            subtotal: Number((unitVal * qty).toFixed(2)),
+            ...(pricePending ? { pricePending: true } : {})
           };
         })
         .filter(it => it.product);
 
       if (normalizedItems.length > 0 || rawOrder.isUpdateToOpenOrder) {
         const calcTotal = Number(normalizedItems.reduce((s, it) => s + Number(it.subtotal || 0), 0).toFixed(2));
-        const rawPay = String(rawOrder.paymentMethod || '').trim();
-        const combinedPayHint = isConvenioPayment(incomingText) && (!rawPay || canonicalizePaymentMethod(rawPay) === 'A combinar')
-          ? 'Convênio (Marcar)'
-          : canonicalizePaymentMethod(rawPay);
+        const hasPricePending = normalizedItems.some(it => it.pricePending === true);
         detectedOrder = {
           isUpdateToOpenOrder: Boolean(rawOrder.isUpdateToOpenOrder),
           items: normalizedItems,
           total: calcTotal,
+          ...(hasPricePending ? { pricePending: true } : {}),
           paymentMethod: combinedPayHint,
           deliveryAddress: String(rawOrder.deliveryAddress || '').trim(),
           notes: String(rawOrder.notes || '').trim()
@@ -1062,15 +1350,42 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     const stockItemIsActiveInCatalog = isKnownActiveCatalogItem(products, candidateStockItemLabel, recentOpenOrder);
     const stockLabelIsSuspicious = isSuspiciousStockItemLabel(candidateStockItemLabel);
 
+    const hasMultiCatalogHits = Boolean(isMultiOrContinued && itemAnalysis && (itemAnalysis.availableMatches.length > 0 || itemAnalysis.soldOutMatches.length > 0));
     const isAskOwnerDoubt = parsed.intentType === 'ask_owner' || rawStockCheck?.kind === 'faq';
-    const shouldTriggerAskOwner = !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !learnedMatch && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && isAskOwnerDoubt;
-    const shouldTriggerStockCheck = !shouldTriggerAskOwner && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && !stockItemIsActiveInCatalog && !stockLabelIsSuspicious && (
+    const shouldTriggerAskOwner = !hasMultiCatalogHits && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !learnedMatch && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && isAskOwnerDoubt;
+    const shouldTriggerStockCheck = !hasMultiCatalogHits && !shouldTriggerAskOwner && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && !strictCatalogMatch && !stockItemIsActiveInCatalog && !stockLabelIsSuspicious && (
       parsed.intentType === 'stock_check' ||
       Boolean(rawStockCheck && rawStockCheck.itemName) ||
       (!detectedOrder && aiMatchedRaw.length === 0 && retrieval.candidates.length === 0 && deniedStockPhrase)
     );
 
-    if (shouldTriggerAskOwner) {
+    if (hasMultiCatalogHits && !isOwnerConfirmedItem && !openOrderFollowUp) {
+      const validMissing = (itemAnalysis.missingItems || []).filter(m => !isSuspiciousStockItemLabel(m.requested));
+      const availSegments = (itemAnalysis.items || []).filter(it => it.status === 'available' || it.status === 'low_stock');
+      const missingAnyAvailPrice = availSegments.some(it => !it.matches.some(p => p.price && replyText.includes(p.price)));
+
+      if (validMissing.length > 0) {
+        const missingLabel = validMissing.map(m => m.requested).join(', ').slice(0, 120);
+        pendingStockCheckOut = {
+          kind: 'stock',
+          isMultiItem: validMissing.length > 1,
+          itemName: missingLabel,
+          question: itemAnalysis.effectiveText.slice(0, 240),
+          qty: 1,
+          notes: ''
+        };
+        detectedOrder = null;
+        if (deniedStockPhrase || missingAnyAvailPrice || !/\b(verific|confer|checar|confirmar|retorno)/.test(normReplyCheck)) {
+          replyText = buildStructuredMultiItemReply(itemAnalysis, customerName);
+        }
+      } else {
+        // ALL requested items exist in the catalog! NEVER open stock_check!
+        pendingStockCheckOut = null;
+        if (!detectedOrder && (deniedStockPhrase || missingAnyAvailPrice || /\b(vou verificar|verificando aqui|vou checar|vou conferir)\b/.test(normReplyCheck))) {
+          replyText = buildStructuredMultiItemReply(itemAnalysis, customerName);
+        }
+      }
+    } else if (shouldTriggerAskOwner) {
       const topicLabel = String(rawStockCheck?.itemName || incomingText.trim().slice(0, 60)).trim();
       pendingStockCheckOut = {
         kind: 'faq',
@@ -1103,33 +1418,65 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
 
     // Recovery: if this is clearly a follow-up (payment/Convênio/address) on an open order and the LLM forgot detectedOrder or tried stock_check
     if (openOrderFollowUp && !pendingStockCheckOut && !detectedOrder) {
-      const existingItems = (Array.isArray(recentOpenOrder.items) ? recentOpenOrder.items : []).map(it => {
-        const qty = Math.max(1, Math.min(999, parseInt(it?.qty || 1, 10) || 1));
-        const unitVal = parseMoneyVal(it?.unitPrice || '0');
-        return {
-          productId: it?.productId || '',
-          product: String(it?.product || '').trim(),
-          qty,
-          unitPrice: unitVal > 0 ? unitVal.toFixed(2).replace('.', ',') : String(it?.unitPrice || '0,00'),
-          subtotal: Number((Number.isFinite(Number(it?.subtotal)) ? Number(it.subtotal) : unitVal * qty).toFixed(2))
-        };
-      }).filter(it => it.product);
-      const calcTotal = Number.isFinite(Number(recentOpenOrder.total)) && Number(recentOpenOrder.total) > 0
-        ? Number(Number(recentOpenOrder.total).toFixed(2))
-        : Number(existingItems.reduce((s, it) => s + Number(it.subtotal || 0), 0).toFixed(2));
-      const canonPay = canonicalizePaymentMethod(incomingText);
+      const rawPay = String(rawOrder?.paymentMethod || '').trim();
+      const canonInPay = canonicalizePaymentMethod(incomingText);
+      const canonRawPay = canonicalizePaymentMethod(rawPay);
       const updatedPay = isConvenioPayment(incomingText)
         ? 'Convênio (Marcar)'
-        : (['Pix', 'Dinheiro', 'Cartão'].includes(canonPay)
-          ? canonPay
-          : (recentOpenOrder.paymentMethod || 'A combinar'));
+        : (['Pix', 'Dinheiro', 'Cartão'].includes(canonInPay)
+          ? canonInPay
+          : (['Pix', 'Dinheiro', 'Cartão', 'Convênio (Marcar)'].includes(canonRawPay)
+            ? canonRawPay
+            : (recentOpenOrder.paymentMethod || 'A combinar')));
+      const isPixNow = String(updatedPay || '').toLowerCase().includes('pix');
+
+      const existingItems = (Array.isArray(recentOpenOrder.items) ? recentOpenOrder.items : []).map(it => {
+        const qty = Math.max(1, Math.min(999, parseInt(it?.qty || 1, 10) || 1));
+        const prevUnitVal = parseMoneyVal(it?.unitPrice || '0');
+        const catMatch = findOrderItemCatalogMatch(products, [], {
+          productId: it?.productId || '',
+          rawName: it?.product || ''
+        });
+        let unitVal = prevUnitVal;
+        if (catMatch) {
+          const pixVal = parseMoneyVal(catMatch.pixPrice || '');
+          const regVal = parseMoneyVal(catMatch.price || '');
+          if (isPixNow && pixVal > 0) {
+            unitVal = pixVal;
+          } else if (regVal > 0) {
+            unitVal = regVal;
+          }
+        }
+        const pricePending = !(unitVal > 0);
+        return {
+          productId: catMatch?.id || it?.productId || '',
+          product: String(it?.product || catMatch?.name || '').trim(),
+          qty,
+          unitPrice: unitVal > 0 ? unitVal.toFixed(2).replace('.', ',') : '0,00',
+          subtotal: Number((unitVal * qty).toFixed(2)),
+          ...(pricePending ? { pricePending: true } : {})
+        };
+      }).filter(it => it.product);
+
+      const calcTotal = Number(existingItems.reduce((s, it) => s + Number(it.subtotal || 0), 0).toFixed(2));
+      const hasPricePending = existingItems.some(it => it.pricePending === true);
+      const newAddress = String(rawOrder?.deliveryAddress || '').trim() || extractAddressHintFromText(incomingText);
+      const newNotes = String(rawOrder?.notes || '').trim() || extractNotesHintFromText(incomingText);
+      const existingNotes = String(recentOpenOrder.notes || '').trim();
+      const mergedNotes = newNotes
+        ? (existingNotes && !existingNotes.toLowerCase().includes(newNotes.toLowerCase())
+          ? `${existingNotes} | ${newNotes}`
+          : newNotes)
+        : existingNotes;
+
       detectedOrder = {
         isUpdateToOpenOrder: true,
         items: existingItems,
         total: calcTotal,
+        ...(hasPricePending ? { pricePending: true } : {}),
         paymentMethod: updatedPay,
-        deliveryAddress: String(recentOpenOrder.deliveryAddress || '').trim(),
-        notes: ''
+        deliveryAddress: newAddress || String(recentOpenOrder.deliveryAddress || '').trim(),
+        notes: mergedNotes
       };
       if (/\b(verific|confer|checar)/.test(normalizeSearchText(replyText))) {
         const hi = getCustomerFirstGreeting(customerName);
@@ -1153,7 +1500,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
       finalIntentType = parsed.intentType;
     }
 
-    // Deterministic guardrail: Convênio (marcar) payment reminders & confirmations
+    // Deterministic guardrail: Convênio (marcar) payment reminders & confirmations & pricePending warning
     if (detectedOrder) {
       const effectivePayment = detectedOrder.paymentMethod !== 'A combinar'
         ? detectedOrder.paymentMethod
@@ -1161,6 +1508,9 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
       const normReply = normalizeSearchText(replyText);
       const mentionsConvenio = /\b(convenio|marcar|marca|fiado|na conta|no debito|debito)\b/.test(normReply);
 
+      if (detectedOrder.pricePending && !/\b(confirmar\s+(?:o\s+)?(?:valor|preco)|sob\s+consulta|(?:valor|preco)\s+pendente|a\s+confirmar)\b/.test(normReply)) {
+        replyText += `\n\n⚠️ *Valor a confirmar:* um ou mais itens ainda estão sem preço confirmado — vamos confirmar o valor certinho antes de finalizar!`;
+      }
       if (effectivePayment === 'A combinar' && !mentionsConvenio) {
         replyText += `\n\n💳 *Qual será a forma de pagamento?* Aceitamos *Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*? 😊`;
       } else if (isConvenioPayment(effectivePayment) && !mentionsConvenio) {
@@ -1194,7 +1544,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
 
     // Strict post-LLM matchedProducts validation (drops wrong brands, Zero on normal queries, broad list spam, non-lead intents, and unsolicited order_candidate cards)
     const suppressOrderCandidateCards = queryIntent === 'order_candidate' && !isExplicitPhotoRequest;
-    const matchedProducts = suppressOrderCandidateCards
+    let matchedProducts = suppressOrderCandidateCards
       ? []
       : validateMatchedProductsForReply({
           products,
@@ -1208,8 +1558,42 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
           maxImages: 3
         });
 
-    // Guarantee organized card details ONLY for specific lead product queries (do NOT overwrite broad Option-A lists!)
-    if (!detectedOrder && finalIntentType === 'lead' && matchedProducts.length > 0 && !isBroadListQuery) {
+    // Recovery: if the product strictly exists in the active catalog, NEVER let a hallucinated stock denial / "vou verificar" / empty response hide it!
+    const llmHallucinatedMissingProduct = (
+      !detectedOrder &&
+      !pendingStockCheckOut &&
+      !isOwnerConfirmedItem &&
+      !isNonCatalogIntent &&
+      !openOrderFollowUp &&
+      !isMetaComplaint &&
+      !isCourtesyAck &&
+      !suppressOrderCandidateCards &&
+      finalIntentType === 'lead' &&
+      strictCatalogMatch &&
+      (queryIntent === 'product_exact' || isExplicitPhotoRequest) &&
+      (
+        deniedStockPhrase ||
+        /\b(vou verificar|verificando aqui|vou checar|vou conferir|ja te retorno)\b/.test(normalizeSearchText(replyText)) ||
+        (matchedProducts.length === 0 && !replyText.includes('R$'))
+      )
+    );
+    if (llmHallucinatedMissingProduct) {
+      const safeDet = buildDeterministicCatalogReply({
+        products,
+        retrieval,
+        customerName,
+        business: biz,
+        whatsapp: workspace.whatsapp || {},
+        incomingText
+      });
+      if (safeDet.intentType === 'lead' && safeDet.matchedProducts.length > 0) {
+        replyText = safeDet.reply;
+        matchedProducts = safeDet.matchedProducts;
+      }
+    }
+
+    // Guarantee organized card details ONLY for specific single-product lead queries (do NOT overwrite broad Option-A or structured multi-item replies!)
+    if (!detectedOrder && finalIntentType === 'lead' && matchedProducts.length > 0 && !isBroadListQuery && !hasMultiCatalogHits) {
       const missingDetails = matchedProducts.some(p => {
         const hasDesc = Boolean(p.description && p.description.trim().length > 3 && !isInternalCodeOnlyDesc(p.description));
         const normReply = normalizeSearchText(replyText);
@@ -1269,6 +1653,38 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     };
   } catch (err) {
     console.error('[AI Reply Error]:', err.message);
+    if (isMultiOrContinued && itemAnalysis && (itemAnalysis.availableMatches.length > 0 || itemAnalysis.soldOutMatches.length > 0)) {
+      const validMissing = (itemAnalysis.missingItems || []).filter(m => !isSuspiciousStockItemLabel(m.requested));
+      const hasMissing = validMissing.length > 0;
+      const missingLabel = validMissing.map(m => m.requested).join(', ').slice(0, 120);
+      return {
+        intentType: hasMissing ? 'stock_check' : 'lead',
+        queryIntent,
+        isExplicitPhotoRequest,
+        reply: buildStructuredMultiItemReply(itemAnalysis, customerName),
+        leadStatus: hasMissing ? 'aguardando_resposta' : 'quente',
+        leadSummary: hasMissing
+          ? `⏳ Verificar com o dono: ${missingLabel}`.slice(0, 80)
+          : `Consultou ${itemAnalysis.availableMatches.length} item(ns) do catálogo`,
+        matchedProducts: [],
+        pendingStockCheck: hasMissing
+          ? {
+              kind: 'stock',
+              isMultiItem: validMissing.length > 1,
+              itemName: missingLabel,
+              question: itemAnalysis.effectiveText.slice(0, 240),
+              qty: 1,
+              notes: ''
+            }
+          : null,
+        detectedOrder: null,
+        detectedAppointment: null,
+        detectedProductInterest: itemAnalysis.availableMatches[0]
+          ? { productName: itemAnalysis.availableMatches[0].name, price: itemAnalysis.availableMatches[0].price }
+          : null,
+        model: 'fallback_multi'
+      };
+    }
     const det = buildDeterministicCatalogReply({
       products,
       retrieval,
@@ -1317,7 +1733,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
   }
 }
 
-async function callGroqVision({ apiKey, messages, temperature = 0.2, maxTokens = 850, jsonMode = true }) {
+async function callGroqVision({ apiKey, messages, temperature = 0.2, maxTokens = 1600, jsonMode = true }) {
   const activeKey = resolveGroqKey(apiKey);
   if (!activeKey) {
     throw new Error('Chave da API Groq não configurada no servidor.');
@@ -1325,12 +1741,13 @@ async function callGroqVision({ apiKey, messages, temperature = 0.2, maxTokens =
 
   let lastErr = null;
   for (const model of GROQ_VISION_MODELS) {
-    // qwen/qwen3.8-27b on Groq on_demand has a 1000 OTPM limit — stay safely below it!
-    const tokenAttempts = model.includes('qwen')
-      ? [Math.min(maxTokens, 850), 600]
+    const tokenAttempts = maxTokens > 1200
+      ? [maxTokens, 1200]
       : [maxTokens];
 
     for (const attemptMaxTokens of tokenAttempts) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error(`Groq Vision timeout após ${GROQ_TIMEOUT_MS}ms`)), GROQ_TIMEOUT_MS);
       try {
         const payload = {
           model,
@@ -1348,7 +1765,8 @@ async function callGroqVision({ apiKey, messages, temperature = 0.2, maxTokens =
             'Authorization': `Bearer ${activeKey}`,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: controller.signal
         });
 
         if (res.ok) {
@@ -1360,11 +1778,13 @@ async function callGroqVision({ apiKey, messages, temperature = 0.2, maxTokens =
         } else {
           const errBody = await res.text().catch(() => '');
           lastErr = new Error(`Groq Vision HTTP ${res.status}: ${errBody.slice(0, 220)}`);
-          if (res.status !== 429) break;
+          if (res.status !== 429 && !/tokens|otpm|rate_limit/i.test(errBody)) break;
         }
       } catch (err) {
         lastErr = err;
         break;
+      } finally {
+        clearTimeout(timer);
       }
     }
   }
@@ -1483,7 +1903,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO NESTE FORMATO EXATO:
         }
       ],
       temperature: 0.15,
-      maxTokens: 850,
+      maxTokens: 1600,
       jsonMode: true
     });
   } else {
@@ -1499,8 +1919,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO NESTE FORMATO EXATO:
     });
   }
 
-  const jsonMatch = rawRes.text.match(/\{[\s\S]*\}/);
-  const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawRes.text);
+  const parsed = extractSafeJsonObject(rawRes.text);
 
   const products = (Array.isArray(parsed.products) ? parsed.products : [])
     .map(p => ({
@@ -1565,44 +1984,6 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO NESTE FORMATO EXATO:
   };
 }
 
-async function askClaraGuide({ question, currentTab = 'home', workspace = null }) {
-  const bizName = workspace?.business?.name || 'seu negócio';
-  const waConnected = workspace?.whatsapp?.status === 'connected';
-  const productsCount = (workspace?.products || []).length;
-
-  const systemPrompt = `Você é a Clara, a assistente-guia super simpática, paciente e acolhedora da plataforma Eternity Arcana IA (app.eternityarcana.com).
-Seu público são pessoas TOTALMENTE LEIGAS em tecnologia (donos de barbearia, clínica, loja, autônomos, iniciantes).
-
-REGRAS DA CLARA:
-- Fale sempre com carinho, simplicidade extrema e passo a passo curto (nunca use jargões técnicos complicados sem traduzir para português simples).
-- O sistema tem abas fáceis no topo:
-  1. "Início & Robôs": painel geral com cartões clicáveis (Respondidas, Áudios Lidos, Agendamentos, Leads Quentes, Pedidos e Pix Recuperados — cada cartão abre um modal interativo!) e botões liga/desliga gigantes para ativar cada robô.
-  2. "Cadastro IA": ferramenta mágica onde o usuário só digita um texto, tira/envia uma foto (produto, tabela de preço, nota, cupom, cartão) ou grava um áudio — e a IA cadastra sozinha Produtos, Clientes e Fornecedores na hora!
-  3. "WhatsApp Web": mostra apenas as conversas em aberto (não lidas) e todos os contatos puxados do celular, com resposta manual, botão "Ignorar Telefones" (para o robô não responder família/amigos) e envio de produto em 1 clique.
-  4. "Pedidos": central ao vivo com comandas separadas dos Leads! Tudo que o cliente pedir no WhatsApp cai automaticamente aqui com itens, valor, pagamento, endereço e botões de 1 clique para avisar no WhatsApp (Preparo → Entrega → Entregue).
-  5. "Conectar Whats": conecta 100% grátis escaneando o QR Code igual ao WhatsApp Web (e tem botão Pausar Bot sem desconectar o celular!).
-  6. "Produtos", "Clientes" e "Fornecedores": catálogo com envio automático de foto + descrição + preço no WhatsApp, ficha CL e agenda de fornecedores.
-  7. "Minha IA & Teste": modelos prontos por segmento e simulador grátis de texto e áudio.
-  8. "Agenda & Leads" e "Pix & n8n": agendamentos automáticos, Central de Leads (quem ainda não fechou pedido) e recuperação de Pix/n8n.
-- Contexto atual do usuário: Negócio "${bizName}" | Aba atual: "${currentTab}" | WhatsApp conectado: ${waConnected ? 'SIM' : 'AINDA NÃO'} | Produtos cadastrados: ${productsCount} | Pedidos: ${(workspace?.orders || []).length}.
-- Responda em 2 a 4 frases curtas, super didáticas e encorajadoras.`;
-
-  try {
-    const res = await callGroqChat({
-      apiKey: workspace?.apiKeys?.groqKey,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: question }
-      ],
-      temperature: 0.6,
-      maxTokens: 400
-    });
-    return res.text;
-  } catch (err) {
-    return 'Oi! Eu sou a Clara 😊 É super fácil começar: primeiro clique em "Minha IA & Teste" para preencher os dados do seu negócio (tem modelos prontos em 1 clique!), depois vá em "Conectar WhatsApp" e escaneie o QR Code com seu celular igual ao WhatsApp Web!';
-  }
-}
-
 module.exports = {
   resolveGroqKey,
   callGroqChat,
@@ -1610,11 +1991,13 @@ module.exports = {
   transcribeAudioBuffer,
   extractSafeJsonObject,
   findMatchingLearnedFaq,
+  findOrderItemCatalogMatch,
+  isUntranscribedAudioPlaceholder,
+  formatHistoryTimestampTag,
   normalizeSearchText,
   selectRelevantProductsForPrompt,
   resolveMatchedCatalogProducts,
   extractEntitiesFromMultimodal,
   formatProductCardCaption,
-  generateAssistantReply,
-  askClaraGuide
+  generateAssistantReply
 };

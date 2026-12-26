@@ -64,6 +64,7 @@ create table if not exists public.ea_clients (
   debt_balance numeric(12,2) not null default 0,
   debt_history jsonb not null default '[]'::jsonb,
   coupons jsonb not null default '[]'::jsonb,
+  convenio_active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -137,6 +138,8 @@ create table if not exists public.ea_orders (
   order_number integer not null default 1,
   customer_name text not null default 'Cliente',
   customer_phone text not null default '',
+  convenio_client_name text not null default '',
+  convenio_client_id text not null default '',
   items jsonb not null default '[]'::jsonb,
   total numeric(12,2) not null default 0,
   payment_method text not null default 'A combinar',
@@ -149,6 +152,11 @@ create table if not exists public.ea_orders (
 );
 create index if not exists idx_ea_orders_user on public.ea_orders(user_id);
 create index if not exists idx_ea_orders_user_status on public.ea_orders(user_id, status);
+
+-- Migrações idempotentes para bancos já existentes em produção
+alter table public.ea_clients add column if not exists convenio_active boolean not null default true;
+alter table public.ea_orders add column if not exists convenio_client_name text not null default '';
+alter table public.ea_orders add column if not exists convenio_client_id text not null default '';
 
 create table if not exists public.ea_recoveries (
   id text primary key,

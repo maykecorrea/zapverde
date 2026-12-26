@@ -78,9 +78,76 @@ function parseBoolFlag(val) {
   return null;
 }
 
+function parseMoneyVal(val = '') {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  let cleaned = String(val || '').replace(/[^\d,.-]/g, '').trim();
+  if (!cleaned) return 0;
+  const lastComma = cleaned.lastIndexOf(',');
+  const lastDot = cleaned.lastIndexOf('.');
+  if (lastComma !== -1 && lastDot !== -1) {
+    if (lastComma > lastDot) {
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  } else if (lastComma !== -1) {
+    cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+  } else if (lastDot !== -1) {
+    cleaned = cleaned.replace(/\.(?=\d{3}(?:\.|$))/g, '');
+  }
+  const num = parseFloat(cleaned);
+  return Number.isFinite(num) ? num : 0;
+}
+
 function phoneTail8(raw = '') {
   const d = String(raw || '').replace(/\D/g, '');
   return d.length >= 8 ? d.slice(-8) : d;
+}
+
+function normalizeBrLocalDigits(raw = '') {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (!d) return '';
+  // Strip country code 55 for standard BR numbers (12 = 55+DDD+8, 13 = 55+DDD+9)
+  if ((d.length === 12 || d.length === 13) && d.startsWith('55')) {
+    d = d.slice(2);
+  }
+  // Strip single trunk prefix 0 before DDD (11 = 0+DDD+8, 12 = 0+DDD+9)
+  if ((d.length === 11 || d.length === 12) && d.startsWith('0')) {
+    d = d.slice(1);
+  }
+  return d;
+}
+
+function phonesMatchBR(a = '', b = '') {
+  const da = normalizeBrLocalDigits(a);
+  const db = normalizeBrLocalDigits(b);
+  if (da.length < 8 || db.length < 8) return false;
+  if (da === db) return true;
+
+  // Both have DDD + subscriber (10 or 11 digits): DDD MUST match strictly, tolerate BR 9th digit
+  const aHasDdd = da.length === 10 || da.length === 11;
+  const bHasDdd = db.length === 10 || db.length === 11;
+  if (aHasDdd && bHasDdd) {
+    const dddA = da.slice(0, 2);
+    const dddB = db.slice(0, 2);
+    if (dddA !== dddB) return false;
+    const subA = da.slice(2);
+    const subB = db.slice(2);
+    if (subA === subB) return true;
+    if (subA.length === 9 && subA[0] === '9' && subB.length === 8) return subA.slice(1) === subB;
+    if (subB.length === 9 && subB[0] === '9' && subA.length === 8) return subB.slice(1) === subA;
+    return false;
+  }
+
+  // Both are bare local subscriber numbers (no DDD): allow 9th-digit tolerance
+  if ((da.length === 8 || da.length === 9) && (db.length === 8 || db.length === 9)) {
+    if (da.length === 9 && da[0] === '9' && db.length === 8) return da.slice(1) === db;
+    if (db.length === 9 && db[0] === '9' && da.length === 8) return db.slice(1) === da;
+    return false;
+  }
+
+  // Never match a DDD-qualified number against a DDD-less or different-length international number
+  return false;
 }
 
 function formatBrPhoneClean(raw = '') {
@@ -131,11 +198,19 @@ function sanitizeApiKeyEntry(entry) {
 function findUserByApiKey(db, rawKey) {
   const clean = String(rawKey || '').trim();
   if (!clean.startsWith('ea_live_') || clean.length < 24) return null;
-  const targetHash = hashApiKey(clean);
+  const targetBuf = Buffer.from(hashApiKey(clean), 'hex');
   for (const ws of Object.values(db?.workspaces || {})) {
     const keys = ws?.apiKeys?.personalApiKeys;
     if (!Array.isArray(keys)) continue;
-    const match = keys.find(k => k && !k.revokedAt && k.hash === targetHash);
+    const match = keys.find(k => {
+      if (!k || k.revokedAt || typeof k.hash !== 'string' || k.hash.length !== targetBuf.length * 2) return false;
+      try {
+        const storedBuf = Buffer.from(k.hash, 'hex');
+        return storedBuf.length === targetBuf.length && crypto.timingSafeEqual(storedBuf, targetBuf);
+      } catch (_) {
+        return false;
+      }
+    });
     if (match) {
       const user = (db.users || []).find(u => u.id === ws.userId);
       if (user) return { user, workspace: ws, keyEntry: match };
@@ -201,7 +276,8 @@ function summarizeConversationForApi(conv, matchedClient = null, { includeMessag
         cpfCnpj: matchedClient.cpfCnpj || '',
         email: matchedClient.email || '',
         notes: matchedClient.notes || '',
-        debtBalance: Number(matchedClient.debtBalance || 0)
+        debtBalance: Number(matchedClient.debtBalance || 0),
+        convenioActive: matchedClient.convenioActive !== false
       }
     : null;
 
@@ -333,16 +409,57 @@ const CSV_HEADER_MAP = {
   code: 'code'
 };
 
+function splitCsvRecords(rawText = '') {
+  const records = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < rawText.length; i++) {
+    const ch = rawText[i];
+    if (ch === '"') {
+      if (inQuotes && rawText[i + 1] === '"') {
+        cur += '""';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+        cur += ch;
+      }
+    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+      if (ch === '\r' && rawText[i + 1] === '\n') i++;
+      if (cur.trim().length > 0) records.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim().length > 0) records.push(cur);
+  return records;
+}
+
+function countUnquotedDelimiter(line = '', delimiter = ';') {
+  let count = 0;
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') i++;
+      else inQuotes = !inQuotes;
+    } else if (ch === delimiter && !inQuotes) {
+      count++;
+    }
+  }
+  return count;
+}
+
 function parseClientsCsvText(rawText = '') {
   const cleanText = String(rawText || '').replace(/^\uFEFF/, '');
-  const lines = cleanText.split(/\r?\n/).filter(l => l.trim().length > 0);
+  const lines = splitCsvRecords(cleanText);
   if (lines.length === 0) return [];
 
   const first = lines[0];
   const counts = {
-    ';': (first.match(/;/g) || []).length,
-    '\t': (first.match(/\t/g) || []).length,
-    ',': (first.match(/,/g) || []).length
+    ';': countUnquotedDelimiter(first, ';'),
+    '\t': countUnquotedDelimiter(first, '\t'),
+    ',': countUnquotedDelimiter(first, ',')
   };
   const delimiter = counts[';'] >= counts[','] && counts[';'] >= counts['\t']
     ? ';'
@@ -404,7 +521,7 @@ function normalizeBatchClientRow(raw = {}) {
     for (const part of String(entry).split(/[/;,]+/)) {
       const clean = formatBrPhoneClean(part);
       const digits = clean.replace(/\D/g, '');
-      if (digits.length >= 8 && !phones.some(p => phoneTail8(p) === phoneTail8(clean))) {
+      if (digits.length >= 8 && !phones.some(p => phonesMatchBR(p, clean))) {
         phones.push(clean);
       }
     }
@@ -429,7 +546,10 @@ module.exports = {
   normalizeLeadStatus,
   clampTemperature,
   parseBoolFlag,
+  parseMoneyVal,
   phoneTail8,
+  normalizeBrLocalDigits,
+  phonesMatchBR,
   formatBrPhoneClean,
   hashApiKey,
   generatePersonalApiKey,
@@ -438,6 +558,7 @@ module.exports = {
   detectSuspectedBot,
   summarizeConversationForApi,
   appendBotTagToNotes,
+  splitCsvLine,
   parseClientsCsvText,
   normalizeBatchClientRow
 };
