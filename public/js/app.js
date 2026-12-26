@@ -5801,7 +5801,7 @@ function renderBetaAccessUI() {
   if (btn) {
     if (access?.state === 'paid') {
       btn.className = 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 transition cursor-pointer whitespace-nowrap shrink-0';
-      btn.innerHTML = `<i data-lucide="badge-check" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i><span class="hidden sm:inline">Pro Ativo</span><span class="sm:hidden">Pro</span>`;
+      btn.innerHTML = `<i data-lucide="badge-check" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i><span class="hidden lg:inline">Pro Ativo</span><span class="lg:hidden">Pro</span>`;
     } else if (access?.state === 'beta_active') {
       const days = Number(access.daysRemaining || 0);
       const urgent = days <= 2;
@@ -5810,13 +5810,13 @@ function renderBetaAccessUI() {
       btn.className = urgent
         ? 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold bg-amber-500 text-white hover:bg-amber-600 transition cursor-pointer shadow-sm whitespace-nowrap shrink-0 animate-pulse'
         : 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer shadow-sm whitespace-nowrap shrink-0';
-      btn.innerHTML = `<i data-lucide="${urgent ? 'clock' : 'gift'}" class="w-3.5 h-3.5 shrink-0"></i><span class="hidden sm:inline">${fullLabel}</span><span class="sm:hidden">${shortLabel}</span>`;
+      btn.innerHTML = `<i data-lucide="${urgent ? 'clock' : 'gift'}" class="w-3.5 h-3.5 shrink-0"></i><span class="hidden lg:inline">${fullLabel}</span><span class="lg:hidden">${shortLabel}</span>`;
     } else if (isBlocked) {
       btn.className = 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold bg-rose-600 text-white hover:bg-rose-700 transition cursor-pointer shadow-sm whitespace-nowrap shrink-0';
-      btn.innerHTML = `<i data-lucide="lock" class="w-3.5 h-3.5 shrink-0"></i><span class="hidden sm:inline">Beta Expirado</span><span class="sm:hidden">Ativar</span>`;
+      btn.innerHTML = `<i data-lucide="lock" class="w-3.5 h-3.5 shrink-0"></i><span class="hidden lg:inline">Beta Expirado</span><span class="lg:hidden">Ativar</span>`;
     } else {
       btn.className = 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer shadow-sm whitespace-nowrap shrink-0';
-      btn.innerHTML = `<i data-lucide="credit-card" class="w-3.5 h-3.5 shrink-0"></i><span class="hidden sm:inline">Assinar R$ 39,90</span><span class="sm:hidden">Plano</span>`;
+      btn.innerHTML = `<i data-lucide="credit-card" class="w-3.5 h-3.5 shrink-0"></i><span class="hidden lg:inline">Assinar R$ 39,90</span><span class="lg:hidden">Plano</span>`;
     }
   }
 

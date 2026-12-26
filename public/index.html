@@ -11,7 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/css/style.css?v=5">
+  <link rel="stylesheet" href="/css/style.css?v=7">
 </head>
 <body class="antialiased selection:bg-emerald-200 selection:text-emerald-950">
 
@@ -158,8 +158,8 @@
           <!-- Pill Assinatura Stripe (acessível também no mobile <lg) -->
           <button type="button" id="header-billing-btn" title="Assinar Plano Completo (R$ 39,90/mês) ou gerenciar assinatura na Stripe" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer shadow-sm whitespace-nowrap shrink-0">
             <i data-lucide="credit-card" class="w-3.5 h-3.5 shrink-0"></i>
-            <span class="hidden sm:inline">Assinar R$ 39,90</span>
-            <span class="sm:hidden">Plano</span>
+            <span class="hidden lg:inline">Assinar R$ 39,90</span>
+            <span class="lg:hidden">Plano</span>
           </button>
 
           <!-- Botão Único Pausar / Retomar Bot (sem desconectar o WhatsApp) -->
@@ -171,20 +171,20 @@
           <!-- Atalho Clara no cabeçalho (sempre acessível em todas as abas) -->
           <button type="button" id="header-clara-btn" onclick="toggleClaraChat()" title="Falar com a Clara (Assistente & Operadora)" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-extrabold bg-white text-emerald-700 border border-emerald-200 hover:bg-emerald-50 transition cursor-pointer whitespace-nowrap shrink-0">
             <img src="/assets/clara-avatar.jpg" alt="Clara" class="w-4 h-4 rounded-full object-cover shrink-0">
-            <span class="hidden sm:inline">Clara</span>
+            <span class="hidden lg:inline">Clara</span>
           </button>
 
           <!-- Pill Status WhatsApp (abre chat ao vivo quando conectado!) -->
           <button type="button" onclick="handleHeaderWaPillClick()" id="header-wa-pill" title="Abrir conversas ao vivo quando conectado ou conectar QR Code" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition cursor-pointer whitespace-nowrap max-w-[155px] sm:max-w-[205px] min-w-0 shrink-0">
             <span id="header-wa-dot" class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>
-            <span id="header-wa-label" class="hidden sm:inline truncate">WhatsApp Desconectado</span>
-            <span class="sm:hidden">Whats</span>
+            <span id="header-wa-label" class="hidden lg:inline truncate">WhatsApp Desconectado</span>
+            <span class="lg:hidden">Whats</span>
           </button>
 
           <!-- Botão Sair -->
           <button type="button" id="logout-btn" title="Sair da conta" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0">
             <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
-            <span class="hidden sm:inline">Sair</span>
+            <span class="hidden lg:inline">Sair</span>
           </button>
         </div>
       </div>
@@ -192,7 +192,7 @@
       <!-- Barra de Navegação Simplificada (7 abas limpas em 1 única linha no desktop!) -->
       <div class="max-w-6xl mx-auto px-3 sm:px-6 pb-2.5">
         <div class="nav-scroll-wrap">
-          <nav class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pr-7 md:overflow-visible md:pr-0 pt-1">
+          <nav class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pr-7 lg:overflow-visible lg:pr-0 pt-1">
             <button type="button" data-tab="home" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
               <i data-lucide="home" class="w-3.5 h-3.5"></i>
               <span>Início</span>
@@ -290,11 +290,11 @@
 
       <!-- AVISO GLOBAL QUANDO O BOT ESTIVER PAUSADO -->
       <div id="global-bot-paused-banner" class="hidden rounded-2xl bg-amber-50 border-2 border-amber-300 px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
-        <div class="flex items-center gap-3">
+        <div class="flex items-center gap-3 min-w-0 flex-1">
           <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
             <i data-lucide="pause-circle" class="w-5 h-5"></i>
           </div>
-          <div>
+          <div class="min-w-0 flex-1">
             <p class="text-xs sm:text-sm font-extrabold text-amber-900">Bot em Pausa — Seu WhatsApp continua conectado!</p>
             <p class="text-[11px] sm:text-xs text-amber-800">As mensagens continuam chegando normalmente na aba <strong>WhatsApp Web</strong>, mas o robô não responde sozinho enquanto estiver pausado.</p>
           </div>
@@ -715,13 +715,13 @@
           <div id="wa-web-chat-pane" class="hidden lg:flex lg:col-span-8 flex-col bg-white min-h-0 overflow-hidden relative">
 
             <!-- Estado Vazio (Nenhuma conversa selecionada) -->
-            <div id="wa-chat-empty-state" class="wa-chat-bg flex-1 min-h-0 flex flex-col items-center justify-center p-8 text-center space-y-3 overflow-y-auto">
-              <img src="/assets/app-icon.jpg?v=2" alt="Eternity Arcana" class="w-16 h-16 rounded-2xl shadow-md">
-              <h3 class="text-lg font-extrabold text-slate-800">Eternity Arcana • WhatsApp Web</h3>
+            <div id="wa-chat-empty-state" class="wa-chat-bg flex-1 min-h-0 flex flex-col items-center justify-center p-5 sm:p-8 text-center space-y-2.5 sm:space-y-3 overflow-y-auto">
+              <img src="/assets/app-icon.jpg?v=2" alt="Eternity Arcana" class="w-12 h-12 sm:w-16 sm:h-16 rounded-2xl shadow-md shrink-0">
+              <h3 class="text-base sm:text-lg font-extrabold text-slate-800">Eternity Arcana • WhatsApp Web</h3>
               <p class="text-xs sm:text-sm text-slate-600 max-w-md leading-relaxed">
                 Selecione uma conversa ou contato ao lado para conversar ao vivo, acompanhar o que a IA respondeu ou enviar um produto do seu catálogo com foto e link do Pix!
               </p>
-              <button type="button" id="btn-wa-resync-qr" class="zv-btn-soft px-4 py-2.5 text-xs flex items-center gap-2 mt-2">
+              <button type="button" id="btn-wa-resync-qr" class="zv-btn-soft px-4 py-2 sm:py-2.5 text-xs flex items-center gap-2 mt-1">
                 <i data-lucide="qr-code" class="w-4 h-4"></i>
                 <span>Reconectar QR Code para Puxar Todos os Contatos</span>
               </button>
@@ -730,38 +730,38 @@
             <!-- Conversa Ativa -->
             <div id="wa-chat-active-container" class="hidden flex-1 flex flex-col min-h-0 h-full overflow-hidden scroll-mt-24 relative">
               <!-- Header do Contato Ativo -->
-              <div class="px-3 sm:px-4 py-2.5 sm:py-3 bg-emerald-600 text-white flex items-center justify-between gap-2 sm:gap-3 shrink-0">
-                <div class="flex items-center gap-2 sm:gap-3 min-w-0">
-                  <button type="button" id="btn-wa-mobile-back" title="Voltar para a lista de conversas" class="lg:hidden px-2 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-extrabold flex items-center gap-1 shrink-0 cursor-pointer transition whitespace-nowrap">
+              <div class="px-2.5 sm:px-4 py-2 sm:py-3 bg-emerald-600 text-white flex items-center justify-between gap-1.5 sm:gap-3 shrink-0">
+                <div class="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
+                  <button type="button" id="btn-wa-mobile-back" aria-label="Voltar para conversas" title="Voltar para a lista de conversas" class="lg:hidden px-2 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-extrabold flex items-center gap-1 shrink-0 cursor-pointer transition whitespace-nowrap">
                     <i data-lucide="arrow-left" class="w-4 h-4"></i>
-                    <span>Voltar</span>
+                    <span class="hidden sm:inline">Voltar</span>
                   </button>
-                  <div id="wa-active-avatar" class="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/20 border-2 border-white/80 flex items-center justify-center font-extrabold text-sm shrink-0 overflow-hidden">
+                  <div id="wa-active-avatar" class="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/20 border-2 border-white/80 flex items-center justify-center font-extrabold text-xs sm:text-sm shrink-0 overflow-hidden">
                     C
                   </div>
-                  <div class="min-w-0">
-                    <h3 id="wa-active-name" class="font-extrabold text-sm truncate">Contato</h3>
-                    <div class="flex items-center gap-1.5 sm:gap-2 text-[11px] text-emerald-100 flex-wrap">
+                  <div class="min-w-0 flex-1">
+                    <h3 id="wa-active-name" class="font-extrabold text-xs sm:text-sm truncate">Contato</h3>
+                    <div class="flex items-center gap-1 sm:gap-2 text-[10px] sm:text-[11px] text-emerald-100 flex-nowrap overflow-hidden">
                       <span id="wa-active-phone" class="truncate">+55</span>
-                      <span id="wa-active-lead-badge" class="px-2 py-0.5 rounded-full bg-white/20 font-bold text-[10px] whitespace-nowrap">Novo</span>
+                      <span id="wa-active-lead-badge" class="hidden sm:inline-block px-2 py-0.5 rounded-full bg-white/20 font-bold text-[10px] whitespace-nowrap shrink-0">Novo</span>
                     </div>
                   </div>
                 </div>
 
                 <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
-                  <button type="button" id="btn-wa-mark-read-close" title="Marcar como lida e tirar de Não Lidas" class="px-2 sm:px-2.5 py-1.5 rounded-xl bg-white text-emerald-700 hover:bg-emerald-50 text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-sm whitespace-nowrap">
+                  <button type="button" id="btn-wa-mark-read-close" aria-label="Marcar como lida" title="Marcar como lida e tirar de Não Lidas" class="px-1.5 sm:px-2.5 py-1.5 rounded-xl bg-white text-emerald-700 hover:bg-emerald-50 text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-sm whitespace-nowrap">
                     <i data-lucide="check-check" class="w-4 h-4"></i>
                     <span class="hidden sm:inline">Marcar Lida</span>
                   </button>
-                  <button type="button" id="btn-wa-toggle-chat-ai" title="Alternar IA nesta conversa" class="px-2 sm:px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap">
+                  <button type="button" id="btn-wa-toggle-chat-ai" aria-label="Alternar IA nesta conversa" title="Alternar IA nesta conversa" class="px-1.5 sm:px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap">
                     <i data-lucide="bot" class="w-4 h-4"></i>
                     <span id="wa-chat-ai-label" class="hidden sm:inline">IA Ativa</span>
                   </button>
-                  <button type="button" id="btn-wa-ignore-active-phone" title="Adicionar este telefone à lista Ignorar Telefones (bot nunca mais responde)" class="px-2 sm:px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-amber-500/90 border border-white/30 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer transition whitespace-nowrap">
+                  <button type="button" id="btn-wa-ignore-active-phone" aria-label="Ignorar telefone" title="Adicionar este telefone à lista Ignorar Telefones (bot nunca mais responde)" class="px-1.5 sm:px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-amber-500/90 border border-white/30 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer transition whitespace-nowrap">
                     <i data-lucide="phone-off" class="w-4 h-4"></i>
                     <span class="hidden lg:inline">Ignorar Tel</span>
                   </button>
-                  <button type="button" id="btn-wa-delete-chat" title="Apagar esta conversa do painel" class="px-2 sm:px-2.5 py-1.5 rounded-xl bg-rose-500/90 hover:bg-rose-600 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-sm whitespace-nowrap">
+                  <button type="button" id="btn-wa-delete-chat" aria-label="Apagar conversa" title="Apagar esta conversa do painel" class="px-1.5 sm:px-2.5 py-1.5 rounded-xl bg-rose-500/90 hover:bg-rose-600 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-sm whitespace-nowrap">
                     <i data-lucide="trash-2" class="w-4 h-4"></i>
                     <span class="hidden md:inline">Apagar</span>
                   </button>
@@ -805,7 +805,7 @@
                   <i data-lucide="package" class="w-4 h-4"></i>
                   <span class="hidden sm:inline">Produto</span>
                 </button>
-                <textarea id="wa-chat-input" rows="1" placeholder="Digite uma mensagem... (Shift+Enter quebra linha)" class="zv-input py-2.5 flex-1 resize-none leading-snug max-h-32 overflow-y-auto min-h-[44px]"></textarea>
+                <textarea id="wa-chat-input" rows="1" placeholder="Digite uma mensagem..." title="Enter envia • Shift+Enter quebra linha" class="zv-input py-2.5 flex-1 resize-none leading-snug max-h-32 overflow-y-auto min-h-[44px]"></textarea>
                 <button type="submit" id="btn-wa-chat-send" aria-label="Enviar mensagem" title="Enviar mensagem" class="zv-btn-primary w-11 h-11 flex items-center justify-center shrink-0">
                   <i data-lucide="send" class="w-4 h-4"></i>
                 </button>
@@ -1063,17 +1063,17 @@
            ABA 2.5: PRODUTOS & SERVIÇOS (INTEGRADO À IA, WHATSAPP, PIX E n8n)
            =================================================================== -->
       <section id="tab-products" class="hidden tab-panel space-y-6 animate-fadeIn">
-        <div class="zv-card p-5 bg-gradient-to-r from-emerald-50 via-white to-emerald-50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div class="flex items-center gap-3.5">
+        <div class="zv-card p-5 bg-gradient-to-r from-emerald-50 via-white to-emerald-50 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5 min-w-0">
             <div class="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md">
               <i data-lucide="package-check" class="w-6 h-6"></i>
             </div>
-            <div>
+            <div class="min-w-0">
               <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">Catálogo de Produtos & Serviços (Conectado à IA)</h2>
               <p class="text-xs sm:text-sm text-slate-600">Tudo que você cadastrar aqui a <strong>IA aprende na hora</strong> para informar preços, mandar link do Pix, avisar estoque e enviar foto no WhatsApp!</p>
             </div>
           </div>
-          <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <div class="flex flex-wrap items-center gap-2">
             <button type="button" onclick="openAiRegister('products')" class="zv-btn-primary px-4 py-2.5 text-xs flex items-center justify-center gap-1.5">
               <i data-lucide="wand-sparkles" class="w-4 h-4"></i>
               <span>Cadastrar por IA (Texto/Foto/Áudio)</span>
@@ -2752,6 +2752,6 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=41"></script>
+  <script src="/js/app.js?v=42"></script>
 </body>
 </html>
