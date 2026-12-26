@@ -108,18 +108,395 @@ function phoneMatchesQueryDigits(storedPhoneRaw = '', queryDigits = '') {
   return storedDigits.endsWith(qDigits) || storedDigits.includes(qDigits);
 }
 
-function nameMatchesQuery(nameRaw = '', qNorm = '', qToks = []) {
-  if (!qNorm || qNorm.length < 2) return false;
-  const nameNorm = normalizeSearchText(nameRaw);
-  if (!nameNorm) return false;
-  if (nameNorm === qNorm) return true;
-  if (new RegExp(`(?:^|\\s)${escapeRegex(qNorm)}(?:\\s|$)`).test(nameNorm)) return true;
-  if (qNorm.length >= 4 && nameNorm.includes(qNorm)) return true;
-  if (qToks.length > 0) {
-    const words = nameNorm.split(/\s+/).filter(Boolean);
-    return qToks.every(t => words.some(w => w === t || (t.length >= 3 && w.startsWith(t))));
+const TARGET_FILLER_STOPWORDS = new Set([
+  'o', 'a', 'os', 'as', 'um', 'uma', 'uns', 'umas',
+  'de', 'da', 'do', 'das', 'dos', 'pro', 'pra', 'para', 'por', 'com', 'sem', 'sobre',
+  'no', 'na', 'nos', 'nas', 'ao', 'aos', 'em', 'pelo', 'pela', 'que', 'qual', 'quem',
+  'cara', 'cliente', 'contato', 'pessoa', 'moca', 'moco', 'rapaz', 'homem', 'mulher',
+  'senhor', 'senhora', 'sr', 'sra', 'dona', 'seu', 'alguem', 'fulano', 'ciclano',
+  'pediu', 'quer', 'queria', 'mandou', 'falou', 'perguntou', 'comprou', 'precisa',
+  'aguarda', 'aguardando', 'espera', 'esperando', 'chamou', 'chama', 'disse',
+  'msg', 'mensagem', 'zap', 'whatsapp', 'wpp', 'resposta', 'responder', 'responde',
+  'manda', 'mandar', 'envia', 'enviar', 'avisa', 'avisar', 'fala', 'falar', 'numero', 'tel',
+  'esse', 'essa', 'este', 'esta', 'aquele', 'aquela', 'aquilo', 'isso', 'isto',
+  'ele', 'ela', 'eles', 'elas', 'tudo', 'coisa', 'negocio', 'la', 'aqui', 'ai'
+]);
+
+const PRODUCT_NOISE_WORDS = new Set([
+  'o', 'a', 'os', 'as', 'um', 'uma', 'de', 'da', 'do', 'das', 'dos',
+  'pro', 'pra', 'para', 'por', 'no', 'na', 'preco', 'valor', 'custo',
+  'troca', 'trocar', 'muda', 'mudar', 'altera', 'alterar', 'atualiza', 'atualizar',
+  'coloca', 'bota', 'poe', 'card', 'foto', 'imagem', 'produto', 'item', 'unidade', 'un'
+]);
+
+const TOPIC_SYNONYM_GROUPS = {
+  agua: ['agua', 'aquavita', 'acqua', 'acua', 'aquatuba', 'acuatuba', 'galao', 'mineral', 'crystal', 'bonafont', 'levissima'],
+  cerveja: ['cerveja', 'heineken', 'skol', 'brahma', 'amstel', 'kaiser', 'antarctica', 'ecobier', 'bavaria', 'budweiser', 'corona', 'spaten', 'sub', 'stella', 'bohemia', 'itaipava', 'lata', 'long'],
+  refrigerante: ['refrigerante', 'refri', 'coca', 'guarana', 'fanta', 'pepsi', 'sprite', 'soda', 'kuat'],
+  gas: ['gas', 'botijao', 'p13', 'p20', 'p45', 'liquigas', 'ultragaz', 'copagas', 'consigaz']
+};
+
+const MATCH_TYPE_BY_TIER = {
+  0: 'exact',
+  1: 'word',
+  2: 'prefix',
+  3: 'fuzzy',
+  4: 'topic'
+};
+
+function phoneticKey(raw = '') {
+  let s = normalizeSearchText(raw).replace(/\s+/g, '');
+  if (!s) return '';
+  s = s
+    .replace(/ph/g, 'f')
+    .replace(/th/g, 't')
+    .replace(/ck/g, 'k')
+    .replace(/k(?=[aou]|$)/g, 'c')
+    .replace(/qu(?=[ei])/g, 'k')
+    .replace(/w/g, 'v')
+    .replace(/y/g, 'i')
+    .replace(/([a-z])\1+/g, '$1');
+  if (s.length >= 4 && s.startsWith('h')) s = s.slice(1);
+  return s;
+}
+
+function damerauLevenshtein(a = '', b = '') {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost
+      );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+    }
   }
+  return dp[m][n];
+}
+
+function isTokenFuzzyMatch(rawA = '', rawB = '') {
+  const a = String(rawA || '');
+  const b = String(rawB || '');
+  if (!a || !b) return false;
+  if (a === b) return true;
+  // Never fuzzy-match numbers/sizes (prevents 269 vs 260, 10 vs 20, 001 vs 002)
+  if (/\d/.test(a) || /\d/.test(b)) return false;
+  if (a.length < 4 || b.length < 4) return false;
+  const sameStart = a[0] === b[0]
+    || (a[0] === b[1] && a[1] === b[0])
+    || (a[0] === 'h' && a[1] === b[0])
+    || (b[0] === 'h' && b[1] === a[0]);
+  if (!sameStart) return false;
+  const minLen = Math.min(a.length, b.length);
+  const maxLen = Math.max(a.length, b.length);
+  const maxDist = minLen >= 7 ? 2 : 1;
+  if (maxLen - minLen > maxDist) return false;
+  return damerauLevenshtein(a, b) <= maxDist;
+}
+
+function cleanEntityQuery(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return { qNorm: '', qToks: [] };
+  const allToks = canonicalizeQueryTokens(raw).filter(t => t.length >= 2);
+  const stripped = allToks.filter(t => !TARGET_FILLER_STOPWORDS.has(t));
+  const qToks = stripped.length > 0 ? stripped : allToks;
+  const qNorm = stripped.length > 0 ? stripped.join(' ') : norm;
+  return { qNorm, qToks };
+}
+
+function scoreNameMatch(nameRaw = '', qNorm = '', qToks = []) {
+  if (!qNorm || qNorm.length < 2) return { tier: -1, matchType: '' };
+  const nameNorm = normalizeSearchText(nameRaw);
+  if (!nameNorm) return { tier: -1, matchType: '' };
+  if (nameNorm === qNorm) return { tier: 0, matchType: 'exact' };
+
+  const words = nameNorm.split(/\s+/).filter(Boolean);
+  const tokens = qToks.length > 0 ? qToks : qNorm.split(/\s+/).filter(t => t.length >= 2);
+  const cleanedTokens = tokens.filter(t => !TARGET_FILLER_STOPWORDS.has(t));
+  const effTokens = cleanedTokens.length > 0 ? cleanedTokens : tokens;
+  if (effTokens.length === 0) return { tier: -1, matchType: '' };
+
+  if (new RegExp(`(?:^|\\s)${escapeRegex(qNorm)}(?:\\s|$)`).test(nameNorm)) {
+    return { tier: 1, matchType: 'word' };
+  }
+
+  let worstTier = 1;
+  let usedPhonetic = false;
+  for (const t of effTokens) {
+    let bestTokTier = -1;
+    let tokPhonetic = false;
+    for (const w of words) {
+      if (w === t) {
+        bestTokTier = 1;
+        tokPhonetic = false;
+        break;
+      }
+      if (t.length >= 4 && phoneticKey(w) === phoneticKey(t)) {
+        if (bestTokTier === -1 || bestTokTier > 1) {
+          bestTokTier = 1;
+          tokPhonetic = true;
+        }
+        continue;
+      }
+      if (t.length >= 3 && w.startsWith(t)) {
+        if (bestTokTier === -1 || bestTokTier > 2) bestTokTier = 2;
+        continue;
+      }
+      if (isTokenFuzzyMatch(t, w)) {
+        if (bestTokTier === -1 || bestTokTier > 3) bestTokTier = 3;
+      }
+    }
+    if (bestTokTier === -1) return { tier: -1, matchType: '' };
+    if (bestTokTier > worstTier) worstTier = bestTokTier;
+    if (tokPhonetic) usedPhonetic = true;
+  }
+
+  if (worstTier === 1 && usedPhonetic) return { tier: 1, matchType: 'phonetic' };
+  return { tier: worstTier, matchType: MATCH_TYPE_BY_TIER[worstTier] || 'fuzzy' };
+}
+
+function nameMatchesQuery(nameRaw = '', qNorm = '', qToks = []) {
+  return scoreNameMatch(nameRaw, qNorm, qToks).tier >= 0;
+}
+
+function extractTopicTokens(raw = '') {
+  const toks = canonicalizeQueryTokens(raw);
+  const out = [];
+  for (const t of toks) {
+    if (!t || TARGET_FILLER_STOPWORDS.has(t)) continue;
+    if (t.length >= 3 || /^\d+(?:l|ml|lt|kg)?$/.test(t)) out.push(t);
+  }
+  return Array.from(new Set(out));
+}
+
+function getTopicExpandedTerms(tok = '') {
+  const group = TOPIC_SYNONYM_GROUPS[tok];
+  return group ? group : [tok];
+}
+
+function findTopicMatchInConv(conv, ordersForConv = [], topicTokens = []) {
+  if (!conv || !Array.isArray(topicTokens) || topicTokens.length === 0) return null;
+  const snippets = [];
+  const pending = isFreshAwaitingOwnerCheck(conv.crm?.pendingStockCheck) ? conv.crm.pendingStockCheck : null;
+  if (pending) {
+    snippets.push(`Pendência: ${pending.itemName || pending.question || ''}`.trim());
+  }
+  const recentMsgs = (conv.messages || []).slice(-10);
+  for (let i = recentMsgs.length - 1; i >= 0; i--) {
+    const txt = String(recentMsgs[i]?.text || '').trim();
+    if (txt) snippets.push(txt);
+  }
+  for (const ord of (ordersForConv || []).slice(0, 3)) {
+    const itemsTxt = (ord.items || []).map(it => it?.product || '').filter(Boolean).join(', ');
+    if (itemsTxt) snippets.push(`Pedido #${String(ord.orderNumber || 1).padStart(3, '0')}: ${itemsTxt}`);
+  }
+  if (snippets.length === 0) return null;
+
+  const matchedSnippets = [];
+  const allToksNorm = snippets.map(s => ({ raw: s, toks: canonicalizeQueryTokens(s) }));
+  const allMatched = topicTokens.every(qt => {
+    const expanded = getTopicExpandedTerms(qt);
+    return allToksNorm.some(entry => {
+      const hit = entry.toks.some(mt => expanded.some(et => (
+        mt === et || (et.length >= 4 && phoneticKey(mt) === phoneticKey(et)) || isTokenFuzzyMatch(et, mt)
+      )));
+      if (hit && matchedSnippets.length < 2) matchedSnippets.push(entry.raw.slice(0, 90));
+      return hit;
+    });
+  });
+  if (!allMatched) return null;
+  return matchedSnippets[0] || '';
+}
+
+function isCancelDraftCue(text = '') {
+  const n = normalizeSearchText(text);
+  if (!n) return false;
+  if (/\bpedido\b|\b#\s*\d/.test(n) || /\b\d{1,5}\b/.test(n)) return false;
+  return /^(?:pode\s+)?(?:cancel[ae]r?(?:\s+(?:isso|aquilo|tudo|esse|essa|o\s+envio|a\s+mensagem|por\s+agora))?|esquece(?:\s+(?:isso|aquilo))?|deixa\s+(?:quieto|pra\s+la|para\s+la)|deixa|aborta|abortar|mudei\s+de\s+ideia|nao\s+(?:manda|envia|faz|precisa)(?:\s+mais)?|para\s+com\s+isso)\b/.test(n);
+}
+
+function isVaguePauseAllCommand(text = '') {
+  const n = normalizeSearchText(text);
+  if (!n) return false;
+  if (/\b(bot|ia|robo|automatico|automatica|conversa|chat)\b/.test(n)) return false;
+  return /\b(pausa|pausar|para|parar|desliga|desligar|trava|travar)\s+(tudo|geral|todo\s+o\s+sistema|todas?\s+as?\s+coisas)\b/.test(n);
+}
+
+function extractOwnerProductTokens(raw = '') {
+  const withoutMoney = String(raw || '')
+    .replace(/\br\$\s*\d+(?:[.,]\d{1,2})?/gi, ' ')
+    .replace(/\b(?:pra|pro|para|por)\s+\d+[.,]\d{1,2}\b/gi, ' ');
+  const toks = canonicalizeQueryTokens(withoutMoney);
+  const filtered = toks.filter(t => t && !PRODUCT_NOISE_WORDS.has(t));
+  return filtered.length > 0 ? filtered : toks.filter(Boolean);
+}
+
+function parseNumericSizeFromToken(tok = '') {
+  const m = String(tok || '').match(/^(\d+(?:\.\d+)?)(ml|l|lt|litro|litros|kg|g)?$/i);
+  if (!m) return null;
+  return { num: m[1], unit: (m[2] || '').toLowerCase() };
+}
+
+function normalizeUnit(u = '') {
+  if (!u) return '';
+  if (u === 'lt' || u === 'litro' || u === 'litros' || u === 'l') return 'l';
+  return u;
+}
+
+function productTokenMatches(qTok, prodTokSet, prodTokList, prodName, allSizeTokens) {
+  if (qTok === '0' || qTok === '00' || qTok === 'zero') {
+    if (/(?:^|\s)(?:0|00|zero)(?:\s|$)/i.test(normalizeSearchText(prodName)) || prodTokSet.has('zero') || prodTokSet.has('0') || prodTokSet.has('00')) {
+      return true;
+    }
+    return false;
+  }
+  const qSize = parseNumericSizeFromToken(qTok);
+  if (qSize) {
+    const qUnit = normalizeUnit(qSize.unit);
+    for (const pt of allSizeTokens) {
+      const pSize = parseNumericSizeFromToken(pt);
+      if (pSize && pSize.num === qSize.num) {
+        const pUnit = normalizeUnit(pSize.unit);
+        if (!qUnit || !pUnit || qUnit === pUnit) return true;
+      }
+    }
+    if (prodTokSet.has(qTok)) return true;
+    // Allow p13 / 13 for gas cylinders
+    if (!qUnit && prodTokList.some(pt => pt === `p${qSize.num}`)) return true;
+    return false;
+  }
+  if (prodTokSet.has(qTok)) return true;
+  if (qTok.length >= 4 && prodTokList.some(pt => phoneticKey(pt) === phoneticKey(qTok))) return true;
+  if (qTok.length >= 3 && prodTokList.some(pt => !/\d/.test(pt) && pt.startsWith(qTok))) return true;
   return false;
+}
+
+function expandTypoTokensAgainstPool(qToks = [], poolVocab = []) {
+  return qToks.map(t => {
+    if (/\d/.test(t) || t.length < 4 || poolVocab.includes(t)) return t;
+    const tPhon = phoneticKey(t);
+    const phonHit = poolVocab.find(v => !/\d/.test(v) && v.length >= 4 && phoneticKey(v) === tPhon);
+    if (phonHit) return phonHit;
+    let best = '';
+    let bestDist = Infinity;
+    for (const v of poolVocab) {
+      if (isTokenFuzzyMatch(t, v)) {
+        const d = damerauLevenshtein(t, v);
+        if (d < bestDist) {
+          bestDist = d;
+          best = v;
+        }
+      }
+    }
+    return best || t;
+  });
+}
+
+function ownerExplicitlyExcludesZero(text = '') {
+  const n = normalizeSearchText(text);
+  if (/\b(zero|00|sem alcool|sem acucar)\b/.test(n) || /(?:^|\s)0(?:\s|$)/.test(n)) return false;
+  return /\b(normal|tradicional|com alcool|com acucar|original|regular)\b/.test(n);
+}
+
+function ownerExplicitlyWantsZero(text = '') {
+  const n = normalizeSearchText(text);
+  return /\b(zero|00|sem alcool|sem acucar)\b/.test(n) || /(?:^|\s)0(?:\s|$)/.test(n);
+}
+
+function isTargetIdGrounded(candidates, { explicitConvId = '', explicitQuery = '', ownerMessage = '', inheritsPendingTarget = false } = {}) {
+  if (!explicitConvId) return false;
+  const chosen = (candidates || []).find(c => c.convId === explicitConvId);
+  if (!chosen) return false;
+  if (candidates.length === 1 && chosen.matchType !== 'topic' && chosen.matchType !== 'fuzzy') return true;
+  if (inheritsPendingTarget) return true;
+  const rawQ = String(explicitQuery || '').trim();
+  if (!rawQ) return true;
+  const qNorm = normalizeSearchText(rawQ);
+  if (qNorm && normalizeSearchText(chosen.name || '') === qNorm) return true;
+  const qDigits = rawQ.replace(/\D/g, '');
+  if (qDigits.length >= 10 && phonesMatchBR(chosen.phone || chosen.jid || '', qDigits)) return true;
+
+  // Check if ownerMessage contains a unique distinguishing word or phone suffix for chosen
+  const others = candidates.filter(c => c.convId !== explicitConvId);
+  const ownerNorm = normalizeSearchText(ownerMessage);
+  const ownerDigits = String(ownerMessage || '').replace(/\D/g, '');
+  if (ownerDigits.length >= 4 && phoneMatchesQueryDigits(chosen.phone || '', ownerDigits)) {
+    if (!others.some(o => phoneMatchesQueryDigits(o.phone || '', ownerDigits))) return true;
+  }
+  const ownerWords = new Set(ownerNorm.split(/\s+/).filter(Boolean));
+  const chosenWords = normalizeSearchText(chosen.name || '').split(/\s+/).filter(w => w.length >= 3 && !TARGET_FILLER_STOPWORDS.has(w));
+  return chosenWords.some(cw => ownerWords.has(cw) && !others.some(o => {
+    const oWords = normalizeSearchText(o.name || '').split(/\s+/).filter(Boolean);
+    return oWords.some(ow => ow === cw || phoneticKey(ow) === phoneticKey(cw));
+  }));
+}
+
+function isProductIdGrounded(candidates, { explicitProductId = '', explicitQuery = '', ownerMessage = '' } = {}) {
+  if (!explicitProductId) return false;
+  const chosen = (candidates || []).find(p => p.id === explicitProductId);
+  if (!chosen) return false;
+  if (candidates.length === 1) return true;
+  const rawQ = String(explicitQuery || '').trim();
+  if (!rawQ) return true;
+  if (normalizeSearchText(chosen.name || '') === normalizeSearchText(rawQ)) return true;
+
+  const others = candidates.filter(p => p.id !== explicitProductId);
+  const msgNorm = normalizeSearchText(ownerMessage || '');
+  const msgToks = new Set(extractOwnerProductTokens(ownerMessage || ''));
+  const chosenIsZero = /\b(?:0|00|zero|sem\s+alcool|sem\s+acucar)\b/i.test(normalizeSearchText(chosen.name || ''));
+
+  if (ownerExplicitlyExcludesZero(msgNorm) && !chosenIsZero && others.every(o => /\b(?:0|00|zero|sem\s+alcool|sem\s+acucar)\b/i.test(normalizeSearchText(o.name || '')))) {
+    return true;
+  }
+  if (ownerExplicitlyWantsZero(msgNorm) && chosenIsZero && others.every(o => !/\b(?:0|00|zero|sem\s+alcool|sem\s+acucar)\b/i.test(normalizeSearchText(o.name || '')))) {
+    return true;
+  }
+
+  const chosenToks = canonicalizeQueryTokens(chosen.name || '');
+  const otherTokSets = others.map(o => new Set(canonicalizeQueryTokens(o.name || '')));
+  return chosenToks.some(ct => {
+    if (msgToks.has(ct) && !otherTokSets.some(s => s.has(ct))) return true;
+    const sz = parseNumericSizeFromToken(ct);
+    if (sz && msgToks.has(sz.num)) {
+      const shared = others.some(o => canonicalizeQueryTokens(o.name || '').some(ot => {
+        const osz = parseNumericSizeFromToken(ot);
+        return osz && osz.num === sz.num;
+      }));
+      if (!shared) return true;
+    }
+    return false;
+  });
+}
+
+function isEntityIdGrounded(candidates, { idKey = 'id', explicitId = '', explicitQuery = '', ownerMessage = '', getName = (x) => x?.name || '', getPhones = () => [] } = {}) {
+  if (!explicitId) return false;
+  const chosen = (candidates || []).find(x => x && x[idKey] === explicitId);
+  if (!chosen) return false;
+  if (candidates.length === 1) return true;
+  const rawQ = String(explicitQuery || '').trim();
+  if (!rawQ) return true;
+  const qNorm = normalizeSearchText(rawQ);
+  if (qNorm && normalizeSearchText(getName(chosen)) === qNorm) return true;
+  const others = candidates.filter(x => x && x[idKey] !== explicitId);
+  const ownerDigits = String(ownerMessage || '').replace(/\D/g, '');
+  if (ownerDigits.length >= 4 && getPhones(chosen).some(p => phoneMatchesQueryDigits(p, ownerDigits))) {
+    if (!others.some(o => getPhones(o).some(p => phoneMatchesQueryDigits(p, ownerDigits)))) return true;
+  }
+  const ownerWords = new Set(normalizeSearchText(ownerMessage || '').split(/\s+/).filter(Boolean));
+  const chosenWords = normalizeSearchText(getName(chosen)).split(/\s+/).filter(w => w.length >= 3 && !TARGET_FILLER_STOPWORDS.has(w));
+  return chosenWords.some(cw => ownerWords.has(cw) && !others.some(o => normalizeSearchText(getName(o)).split(/\s+/).includes(cw)));
 }
 
 function isFreshAwaitingOwnerCheck(pendingStockCheck) {
@@ -246,7 +623,7 @@ function buildPendingChecksList(ws) {
     }));
 }
 
-function formatConvCandidate(conv, source = 'conversation') {
+function formatConvCandidate(conv, source = 'conversation', extra = {}) {
   return {
     source,
     convId: conv.id,
@@ -255,48 +632,163 @@ function formatConvCandidate(conv, source = 'conversation') {
     name: conv.customerName || `+${conv.customerPhone}`,
     aiPaused: Boolean(conv.aiPaused),
     pendingStockCheck: isFreshAwaitingOwnerCheck(conv.crm?.pendingStockCheck) ? conv.crm.pendingStockCheck : null,
-    lastMessages: (conv.messages || []).slice(-4).map(m => `${m.sender === 'customer' ? 'Cliente' : 'Loja'}: ${String(m.text || '').slice(0, 140)}`)
+    lastMessages: (conv.messages || []).slice(-4).map(m => `${m.sender === 'customer' ? 'Cliente' : 'Loja'}: ${String(m.text || '').slice(0, 140)}`),
+    ...(extra.matchType ? { matchType: extra.matchType } : {}),
+    ...(extra.topicSnippet ? { topicSnippet: extra.topicSnippet } : {})
   };
+}
+
+function getConvNameScore(conv, rawQ = '') {
+  const digits = String(rawQ || '').replace(/\D/g, '');
+  if (digits.length >= 4 && phoneMatchesQueryDigits(conv?.customerPhone || conv?.jid || '', digits)) {
+    return { tier: digits.length >= 10 ? 0 : 1, matchType: 'phone' };
+  }
+  const { qNorm, qToks } = cleanEntityQuery(rawQ);
+  return scoreNameMatch(conv?.customerName || '', qNorm, qToks);
 }
 
 function doesTargetQueryMatchConv(conv, targetQuery = '') {
   const rawQ = String(targetQuery || '').trim();
   if (!rawQ) return true;
   if (!conv) return false;
-  const digits = rawQ.replace(/\D/g, '');
-  const qNorm = normalizeSearchText(rawQ);
-  const qToks = canonicalizeQueryTokens(rawQ).filter(t => t.length >= 2);
-  const phoneMatch = digits.length >= 4 && phoneMatchesQueryDigits(conv.customerPhone || conv.jid || '', digits);
-  const nameMatch = nameMatchesQuery(conv.customerName || '', qNorm, qToks);
-  return phoneMatch || nameMatch;
+  return getConvNameScore(conv, rawQ).tier >= 0;
 }
 
 function findTargetCandidates(ws, { targetConvId = '', targetQuery = '', useActiveChat = false, activeChatId = '' } = {}) {
   const convs = Array.isArray(ws?.conversations) ? ws.conversations : [];
   const clients = Array.isArray(ws?.clients) ? ws.clients : [];
   const contacts = Array.isArray(ws?.waContacts) ? ws.waContacts : [];
+  const orders = Array.isArray(ws?.orders) ? ws.orders : [];
   const rawQ = String(targetQuery || '').trim();
+
+  const isExactConvMatch = (conv) => {
+    if (!rawQ) return true;
+    const digits = rawQ.replace(/\D/g, '');
+    if (digits.length >= 10 && phonesMatchBR(conv.customerPhone || conv.jid || '', digits)) return true;
+    const { qNorm } = cleanEntityQuery(rawQ);
+    return Boolean(qNorm && normalizeSearchText(conv.customerName || '') === qNorm);
+  };
+
+  let pinnedConv = null;
+  let pinnedSource = 'conversation';
 
   // 1. Exact convId match — ONLY when targetQuery is empty OR actually matches this conversation!
   if (targetConvId) {
     const exact = convs.find(c => c.id === targetConvId);
     if (exact && (!rawQ || doesTargetQueryMatchConv(exact, rawQ))) {
-      return [formatConvCandidate(exact, 'conversation')];
+      if (isExactConvMatch(exact)) return [formatConvCandidate(exact, 'conversation', { matchType: 'exact' })];
+      pinnedConv = exact;
+      pinnedSource = 'conversation';
     }
   }
 
   // 2. Active open chat pronoun reference — do NOT override a non-empty mismatched targetQuery
-  if (useActiveChat && activeChatId) {
+  if (!pinnedConv && useActiveChat && activeChatId) {
     const active = convs.find(c => c.id === activeChatId);
     if (active && (!rawQ || doesTargetQueryMatchConv(active, rawQ))) {
-      return [formatConvCandidate(active, 'active_conversation')];
+      if (isExactConvMatch(active)) return [formatConvCandidate(active, 'active_conversation', { matchType: 'exact' })];
+      pinnedConv = active;
+      pinnedSource = 'active_conversation';
     }
   }
 
-  const digits = rawQ.replace(/\D/g, '');
-  const qNorm = normalizeSearchText(rawQ);
-  const qToks = canonicalizeQueryTokens(rawQ).filter(t => t.length >= 2);
   if (!rawQ) return [];
+
+  const digits = rawQ.replace(/\D/g, '');
+  const { qNorm, qToks } = cleanEntityQuery(rawQ);
+  const scored = [];
+  const addScored = (entry, tier) => {
+    scored.push({ entry, tier });
+  };
+
+  // Match conversations first (highest signal!)
+  for (const c of convs) {
+    const phoneHit = digits.length >= 4 && phoneMatchesQueryDigits(c.customerPhone || c.jid || '', digits);
+    const nameScore = scoreNameMatch(c.customerName || '', qNorm, qToks);
+    if (phoneHit || nameScore.tier >= 0) {
+      const tier = phoneHit ? (digits.length >= 10 ? 0 : 1) : nameScore.tier;
+      const matchType = phoneHit ? 'phone' : nameScore.matchType;
+      const src = (pinnedConv && c.id === pinnedConv.id) ? pinnedSource : 'conversation';
+      addScored(formatConvCandidate(c, src, { matchType }), tier);
+    }
+  }
+
+  // Match registered clients (CL)
+  for (const cl of clients) {
+    const names = Array.isArray(cl.names) ? cl.names : [];
+    const phones = Array.isArray(cl.phones) ? cl.phones : [];
+    let bestName = { tier: -1, matchType: '' };
+    for (const n of names) {
+      const s = scoreNameMatch(n, qNorm, qToks);
+      if (s.tier >= 0 && (bestName.tier === -1 || s.tier < bestName.tier)) bestName = s;
+    }
+    const phoneHit = digits.length >= 4 && phones.some(ph => phoneMatchesQueryDigits(ph, digits));
+    if (phoneHit || bestName.tier >= 0) {
+      const ph = phones[0] || '';
+      const linkedConv = ph ? convs.find(c => phonesMatchBR(c.customerPhone || c.jid || '', ph)) : null;
+      const tier = phoneHit ? (digits.length >= 10 ? 0 : 1) : bestName.tier;
+      const matchType = phoneHit ? 'phone' : bestName.matchType;
+      addScored({
+        source: 'client',
+        clientId: cl.id || '',
+        convId: linkedConv?.id || '',
+        jid: linkedConv?.jid || '',
+        phone: linkedConv?.customerPhone || ph,
+        name: names[0] || linkedConv?.customerName || ph,
+        aiPaused: Boolean(linkedConv?.aiPaused),
+        pendingStockCheck: isFreshAwaitingOwnerCheck(linkedConv?.crm?.pendingStockCheck) ? linkedConv.crm.pendingStockCheck : null,
+        lastMessages: linkedConv ? (linkedConv.messages || []).slice(-4).map(m => `${m.sender === 'customer' ? 'Cliente' : 'Loja'}: ${String(m.text || '').slice(0, 140)}`) : [],
+        matchType
+      }, tier);
+    }
+  }
+
+  // Match synced WA contacts (if present)
+  for (const ct of contacts) {
+    const nm = `${ct.name || ''} ${ct.notify || ''}`.trim();
+    const ph = ct.phone || '';
+    const phoneHit = digits.length >= 4 && phoneMatchesQueryDigits(ph, digits);
+    const nameScore = scoreNameMatch(nm, qNorm, qToks);
+    if (phoneHit || nameScore.tier >= 0) {
+      const linkedConv = ph ? convs.find(c => phonesMatchBR(c.customerPhone || c.jid || '', ph)) : null;
+      const tier = phoneHit ? (digits.length >= 10 ? 0 : 1) : nameScore.tier;
+      const matchType = phoneHit ? 'phone' : nameScore.matchType;
+      addScored({
+        source: 'contact',
+        convId: linkedConv?.id || '',
+        jid: linkedConv?.jid || ct.jid || '',
+        phone: linkedConv?.customerPhone || ph,
+        name: ct.name || ct.notify || `+${normalizePhone(ph)}`,
+        aiPaused: Boolean(linkedConv?.aiPaused),
+        pendingStockCheck: isFreshAwaitingOwnerCheck(linkedConv?.crm?.pendingStockCheck) ? linkedConv.crm.pendingStockCheck : null,
+        lastMessages: linkedConv ? (linkedConv.messages || []).slice(-4).map(m => `${m.sender === 'customer' ? 'Cliente' : 'Loja'}: ${String(m.text || '').slice(0, 140)}`) : [],
+        matchType
+      }, tier);
+    }
+  }
+
+  let kept = [];
+  if (scored.length > 0) {
+    const bestTier = Math.min(...scored.map(s => s.tier));
+    // Keep exact + word/phonetic together so "Giovana" vs "Giovanna" and "Maria" vs "Maria Souza" disambiguate;
+    // exclude weaker prefix/fuzzy matches when stronger matches exist.
+    const maxKeptTier = bestTier <= 1 ? 1 : bestTier;
+    kept = scored
+      .filter(s => s.tier <= maxKeptTier)
+      .sort((a, b) => {
+        if (pinnedConv) {
+          const ap = a.entry.convId === pinnedConv.id ? 0 : 1;
+          const bp = b.entry.convId === pinnedConv.id ? 0 : 1;
+          if (ap !== bp) return ap - bp;
+        }
+        const srcRank = { active_conversation: 0, conversation: 1, client: 2, contact: 3 };
+        const sa = srcRank[a.entry.source] ?? 4;
+        const sb = srcRank[b.entry.source] ?? 4;
+        if (sa !== sb) return sa - sb;
+        return a.tier - b.tier;
+      })
+      .map(s => s.entry);
+  }
 
   const seenKeys = new Set();
   const out = [];
@@ -311,57 +803,19 @@ function findTargetCandidates(ws, { targetConvId = '', targetQuery = '', useActi
     seenKeys.add(key);
     out.push(entry);
   };
+  for (const entry of kept) pushUnique(entry);
 
-  // Match conversations first (highest signal!)
-  for (const c of convs) {
-    const phoneMatch = digits.length >= 4 && phoneMatchesQueryDigits(c.customerPhone || c.jid || '', digits);
-    const nameMatch = nameMatchesQuery(c.customerName || '', qNorm, qToks);
-    if (phoneMatch || nameMatch) {
-      pushUnique(formatConvCandidate(c, 'conversation'));
-    }
-  }
-
-  // Match registered clients (CL)
-  for (const cl of clients) {
-    const names = Array.isArray(cl.names) ? cl.names : [];
-    const phones = Array.isArray(cl.phones) ? cl.phones : [];
-    const nameMatch = names.some(n => nameMatchesQuery(n, qNorm, qToks));
-    const phoneMatch = digits.length >= 4 && phones.some(ph => phoneMatchesQueryDigits(ph, digits));
-    if (nameMatch || phoneMatch) {
-      const ph = phones[0] || '';
-      const linkedConv = ph ? convs.find(c => phonesMatchBR(c.customerPhone || c.jid || '', ph)) : null;
-      pushUnique({
-        source: 'client',
-        clientId: cl.id || '',
-        convId: linkedConv?.id || '',
-        jid: linkedConv?.jid || '',
-        phone: linkedConv?.customerPhone || ph,
-        name: names[0] || linkedConv?.customerName || ph,
-        aiPaused: Boolean(linkedConv?.aiPaused),
-        pendingStockCheck: isFreshAwaitingOwnerCheck(linkedConv?.crm?.pendingStockCheck) ? linkedConv.crm.pendingStockCheck : null,
-        lastMessages: linkedConv ? (linkedConv.messages || []).slice(-4).map(m => `${m.sender === 'customer' ? 'Cliente' : 'Loja'}: ${String(m.text || '').slice(0, 140)}`) : []
-      });
-    }
-  }
-
-  // Match synced WA contacts (if present)
-  for (const ct of contacts) {
-    const nm = `${ct.name || ''} ${ct.notify || ''}`.trim();
-    const ph = ct.phone || '';
-    const phoneMatch = digits.length >= 4 && phoneMatchesQueryDigits(ph, digits);
-    const nameMatch = nameMatchesQuery(nm, qNorm, qToks);
-    if (phoneMatch || nameMatch) {
-      const linkedConv = ph ? convs.find(c => phonesMatchBR(c.customerPhone || c.jid || '', ph)) : null;
-      pushUnique({
-        source: 'contact',
-        convId: linkedConv?.id || '',
-        jid: linkedConv?.jid || ct.jid || '',
-        phone: linkedConv?.customerPhone || ph,
-        name: ct.name || ct.notify || `+${normalizePhone(ph)}`,
-        aiPaused: Boolean(linkedConv?.aiPaused),
-        pendingStockCheck: isFreshAwaitingOwnerCheck(linkedConv?.crm?.pendingStockCheck) ? linkedConv.crm.pendingStockCheck : null,
-        lastMessages: linkedConv ? (linkedConv.messages || []).slice(-4).map(m => `${m.sender === 'customer' ? 'Cliente' : 'Loja'}: ${String(m.text || '').slice(0, 140)}`) : []
-      });
+  // If no name/phone match exists, try conversation-topic fallback (e.g. "cara da agua", "quem pediu cerveja")
+  if (out.length === 0 && !/[0-9]{10,}/.test(digits)) {
+    const topicTokens = extractTopicTokens(rawQ);
+    if (topicTokens.length > 0) {
+      for (const c of convs) {
+        const ordersForConv = orders.filter(o => o && c.customerPhone && o.customerPhone && phonesMatchBR(o.customerPhone, c.customerPhone));
+        const snippet = findTopicMatchInConv(c, ordersForConv, topicTokens);
+        if (snippet !== null) {
+          pushUnique(formatConvCandidate(c, 'conversation_topic', { matchType: 'topic', topicSnippet: snippet }));
+        }
+      }
     }
   }
 
@@ -377,7 +831,8 @@ function findTargetCandidates(ws, { targetConvId = '', targetQuery = '', useActi
         name: `+${clean}`,
         aiPaused: false,
         pendingStockCheck: null,
-        lastMessages: []
+        lastMessages: [],
+        matchType: 'exact'
       });
     }
   }
@@ -394,12 +849,74 @@ function findProductCandidates(ws, productQuery = '', { includeInactive = false 
   if (exactId && (includeInactive || exactId.active !== false)) return [exactId];
   const qNorm = normalizeSearchText(q);
   const exactName = pool.filter(p => normalizeSearchText(p.name || '') === qNorm);
-  if (exactName.length === 1) return exactName;
+  if (exactName.length > 0) return exactName;
+
+  // Owner-safe inclusive token+size match: preserves ALL variants (e.g. Heineken lata 269ml, 350ml, 00 350ml)
+  // so price edits or card sends never silently drop a sibling SKU.
+  const rawToks = extractOwnerProductTokens(q);
+  if (rawToks.length > 0 && pool.length > 0) {
+    const poolMeta = pool.map(p => {
+      const nameToks = canonicalizeQueryTokens(p.name || '');
+      const catToks = canonicalizeQueryTokens(p.category || '');
+      const descToks = (p.description && !isInternalCodeOnlyDesc(p.description)) ? canonicalizeQueryTokens(p.description) : [];
+      const searchToks = Array.from(new Set([...nameToks, ...catToks, ...descToks]));
+      const sizeToks = searchToks.filter(t => /^\d+(?:\.\d+)?(?:ml|l|lt|litro|litros|kg|g)?$/i.test(t));
+      const isZero = /\b(?:0|00|zero|sem\s+alcool|sem\s+acucar)\b/i.test(normalizeSearchText(p.name || ''));
+      return {
+        p,
+        nameTokSet: new Set(nameToks),
+        prodTokSet: new Set(searchToks),
+        searchToks,
+        sizeToks,
+        isZero
+      };
+    });
+    const poolVocab = Array.from(new Set(poolMeta.flatMap(m => m.searchToks)));
+    const excludesZero = ownerExplicitlyExcludesZero(q);
+    let effToks = rawToks.filter(t => !(excludesZero && ['normal', 'tradicional', 'regular', 'com', 'alcool', 'acucar'].includes(t)));
+    if (excludesZero && effToks.includes('original') && !poolVocab.includes('original')) {
+      effToks = effToks.filter(t => t !== 'original');
+    }
+    effToks = expandTypoTokensAgainstPool(effToks, poolVocab);
+    if (effToks.length > 0) {
+      let strictHits = poolMeta.filter(m => effToks.every(qt => {
+        if (productTokenMatches(qt, m.prodTokSet, m.searchToks, m.p.name, m.sizeToks)) return true;
+        if (qt === 'agua' && ['aquavita', 'acqua', 'aquatuba', 'acuatuba', 'galao', 'mineral'].some(w => m.prodTokSet.has(w))) return true;
+        return false;
+      }));
+      if (excludesZero) {
+        const nonZeroHits = strictHits.filter(m => !m.isZero);
+        if (nonZeroHits.length > 0) strictHits = nonZeroHits;
+      }
+      if (strictHits.length > 0) {
+        strictHits.sort((a, b) => {
+          const aNameHits = effToks.filter(t => a.nameTokSet.has(t)).length;
+          const bNameHits = effToks.filter(t => b.nameTokSet.has(t)).length;
+          if (aNameHits !== bNameHits) return bNameHits - aNameHits;
+          return (a.p.name || '').length - (b.p.name || '').length;
+        });
+        return strictHits.slice(0, 8).map(m => m.p);
+      }
+    }
+  }
+
+  const explicitSizes = rawToks.map(t => parseNumericSizeFromToken(t)).filter(Boolean);
+  const filterByExplicitSize = (list) => {
+    if (explicitSizes.length === 0 || list.length <= 1) return list;
+    const sizeMatches = list.filter(p => {
+      const pToks = canonicalizeQueryTokens(p.name || '');
+      return explicitSizes.every(qs => pToks.some(pt => {
+        const ps = parseNumericSizeFromToken(pt);
+        return ps && ps.num === qs.num && (!qs.unit || !ps.unit || normalizeUnit(qs.unit) === normalizeUnit(ps.unit));
+      }));
+    });
+    return sizeMatches.length > 0 ? sizeMatches : list;
+  };
 
   const ret = retrieveCatalogForQuery(pool, { incomingText: q, maxCount: 8 });
-  if (!ret.isOutOfMenu && ret.candidates.length > 0) return ret.candidates;
+  if (!ret.isOutOfMenu && ret.candidates.length > 0) return filterByExplicitSize(ret.candidates).slice(0, 8);
   const multi = analyzeRequestedItemsAgainstCatalog(pool, { incomingText: q, history: [] });
-  if (multi.allCandidates.length > 0) return multi.allCandidates.slice(0, 8);
+  if (multi.allCandidates.length > 0) return filterByExplicitSize(multi.allCandidates).slice(0, 8);
   return pool
     .filter(p => normalizeSearchText(`${p.name || ''} ${p.category || ''}`).includes(qNorm))
     .slice(0, 8);
@@ -409,29 +926,43 @@ function findClientCandidates(ws, { clientId = '', targetQuery = '' } = {}) {
   const clients = Array.isArray(ws?.clients) ? ws.clients : [];
   if (clientId) {
     const exact = clients.find(c => c && c.id === clientId);
-    if (exact) return [exact];
+    if (exact && !String(targetQuery || '').trim()) return [exact];
   }
   const rawQ = String(targetQuery || '').trim();
   if (!rawQ) return [];
   const digits = rawQ.replace(/\D/g, '');
-  const qNorm = normalizeSearchText(rawQ);
-  const qToks = canonicalizeQueryTokens(rawQ).filter(t => t.length >= 2);
-  return clients.filter(cl => {
-    if (!cl) return false;
+  const { qNorm, qToks } = cleanEntityQuery(rawQ);
+  const scored = [];
+  for (const cl of clients) {
+    if (!cl) continue;
     const names = Array.isArray(cl.names) ? cl.names : [];
     const phones = Array.isArray(cl.phones) ? cl.phones : [];
-    const nameMatch = names.some(n => nameMatchesQuery(n, qNorm, qToks));
-    const phoneMatch = digits.length >= 4 && phones.some(ph => phoneMatchesQueryDigits(ph, digits));
-    return nameMatch || phoneMatch;
-  }).slice(0, 8);
+    let bestTier = -1;
+    for (const n of names) {
+      const s = scoreNameMatch(n, qNorm, qToks);
+      if (s.tier >= 0 && (bestTier === -1 || s.tier < bestTier)) bestTier = s.tier;
+    }
+    const phoneHit = digits.length >= 4 && phones.some(ph => phoneMatchesQueryDigits(ph, digits));
+    if (phoneHit) bestTier = digits.length >= 10 ? 0 : (bestTier === -1 ? 1 : Math.min(bestTier, 1));
+    if (bestTier >= 0) scored.push({ cl, tier: bestTier });
+  }
+  if (scored.length === 0) return [];
+  const best = Math.min(...scored.map(s => s.tier));
+  const maxTier = best <= 1 ? 1 : best;
+  return scored
+    .filter(s => s.tier <= maxTier)
+    .sort((a, b) => a.tier - b.tier)
+    .slice(0, 8)
+    .map(s => s.cl);
 }
 
 function findOrderCandidates(ws, { orderId = '', orderNumber = null, targetQuery = '' } = {}) {
   const orders = [...(ws?.orders || [])].filter(Boolean)
     .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  const rawQ = String(targetQuery || '').trim();
   if (orderId) {
     const exact = orders.find(o => o.id === orderId);
-    if (exact) return [exact];
+    if (exact && !rawQ) return [exact];
   }
   const rawNum = orderNumber !== null && orderNumber !== undefined ? String(orderNumber).replace(/[^\d]/g, '') : '';
   if (rawNum) {
@@ -441,22 +972,29 @@ function findOrderCandidates(ws, { orderId = '', orderNumber = null, targetQuery
       if (byNum.length > 0) return byNum;
     }
   }
-  const rawQ = String(targetQuery || '').trim();
   if (!rawQ) return [];
-  const numInQuery = rawQ.match(/^#?(\d{1,5})$/);
+  const numInQuery = rawQ.match(/^(?:pedido|ord|n[º°o.]?)?\s*#?\s*(\d{1,5})$/i);
   if (numInQuery) {
     const num = parseInt(numInQuery[1], 10);
     const byNum = orders.filter(o => Number(o.orderNumber) === num);
     if (byNum.length > 0) return byNum;
   }
   const digits = rawQ.replace(/\D/g, '');
-  const qNorm = normalizeSearchText(rawQ);
-  const qToks = canonicalizeQueryTokens(rawQ).filter(t => t.length >= 2);
-  return orders.filter(o => {
-    const phoneMatch = digits.length >= 4 && phoneMatchesQueryDigits(o.customerPhone || '', digits);
-    const nameMatch = nameMatchesQuery(o.customerName || '', qNorm, qToks);
-    return phoneMatch || nameMatch;
-  }).slice(0, 8);
+  const { qNorm, qToks } = cleanEntityQuery(rawQ);
+  const scored = [];
+  for (const o of orders) {
+    const phoneHit = digits.length >= 4 && phoneMatchesQueryDigits(o.customerPhone || '', digits);
+    const nameScore = scoreNameMatch(o.customerName || '', qNorm, qToks);
+    const tier = phoneHit ? (digits.length >= 10 ? 0 : 1) : nameScore.tier;
+    if (tier >= 0) scored.push({ o, tier });
+  }
+  if (scored.length === 0) return [];
+  const best = Math.min(...scored.map(s => s.tier));
+  const maxTier = best <= 1 ? 1 : best;
+  return scored
+    .filter(s => s.tier <= maxTier)
+    .slice(0, 8)
+    .map(s => s.o);
 }
 
 function findMemoryCandidates(ws, { memoryIndex = null, memoryId = '', memoryQuery = '' } = {}) {
@@ -477,23 +1015,29 @@ function findMemoryCandidates(ws, { memoryIndex = null, memoryId = '', memoryQue
   }
   const rawQ = String(memoryQuery || '').trim();
   if (!rawQ) return [];
-  const qNorm = normalizeSearchText(rawQ);
-  const qToks = canonicalizeQueryTokens(rawQ).filter(t => t.length >= 2);
+  const { qNorm, qToks } = cleanEntityQuery(rawQ);
   const matches = [];
   list.forEach((it, idx) => {
     if (!it) return;
     const hay = `${it.itemName || ''} ${it.q || ''} ${it.a || ''}`.trim();
-    if (nameMatchesQuery(hay, qNorm, qToks) || normalizeSearchText(hay).includes(qNorm)) {
+    if (nameMatchesQuery(hay, qNorm, qToks) || (qNorm && normalizeSearchText(hay).includes(qNorm))) {
       matches.push({ index: idx + 1, entry: it });
     }
   });
   return matches.slice(0, 8);
 }
 
-function resolveUnambiguousTarget(candidates, { explicitConvId = '', explicitQuery = '' } = {}) {
+function resolveUnambiguousTarget(candidates, { explicitConvId = '', explicitQuery = '', ownerMessage = '', inheritsPendingTarget = false } = {}) {
   if (!Array.isArray(candidates) || candidates.length === 0) return null;
-  if (candidates.length === 1) return candidates[0];
-  if (explicitConvId) {
+  if (candidates.length === 1) {
+    const only = candidates[0];
+    // Never auto-execute on conversation-topic guesses or non-phonetic fuzzy typos without confirmation!
+    if (!inheritsPendingTarget && (only.matchType === 'topic' || only.matchType === 'fuzzy')) {
+      return null;
+    }
+    return only;
+  }
+  if (explicitConvId && isTargetIdGrounded(candidates, { explicitConvId, explicitQuery, ownerMessage, inheritsPendingTarget })) {
     const byId = candidates.filter(c => c.convId === explicitConvId);
     if (byId.length === 1) return byId[0];
   }
@@ -504,7 +1048,7 @@ function resolveUnambiguousTarget(candidates, { explicitConvId = '', explicitQue
       const byPhone = candidates.filter(c => phonesMatchBR(c.phone || c.jid || '', qDigits));
       if (byPhone.length === 1) return byPhone[0];
     }
-    const qNorm = normalizeSearchText(rawQ);
+    const { qNorm } = cleanEntityQuery(rawQ);
     if (qNorm.length >= 2) {
       const exactName = candidates.filter(c => normalizeSearchText(c.name || '') === qNorm);
       if (exactName.length === 1) return exactName[0];
@@ -513,10 +1057,10 @@ function resolveUnambiguousTarget(candidates, { explicitConvId = '', explicitQue
   return null;
 }
 
-function resolveUnambiguousProduct(candidates, { explicitProductId = '', explicitQuery = '' } = {}) {
+function resolveUnambiguousProduct(candidates, { explicitProductId = '', explicitQuery = '', ownerMessage = '' } = {}) {
   if (!Array.isArray(candidates) || candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0];
-  if (explicitProductId) {
+  if (explicitProductId && isProductIdGrounded(candidates, { explicitProductId, explicitQuery, ownerMessage })) {
     const byId = candidates.filter(p => p.id === explicitProductId);
     if (byId.length === 1) return byId[0];
   }
@@ -687,23 +1231,75 @@ async function runBotReviewAndExecute({
   const explicitTargetConvId = String(directive?.targetConvId || '').trim();
   const useActiveChat = Boolean(directive?.useActiveChat && activeChatId);
   const inheritsPendingTarget = !explicitTargetQuery && !explicitTargetConvId && !useActiveChat;
+  const confirmedTargetFallback = (
+    inheritsPendingTarget &&
+    !pendingState?.targetConvId &&
+    pendingState?.awaitingTargetConfirm &&
+    pendingState?.confirmedTargetQuery &&
+    isAffirmativeConfirmation(ownerMessage)
+  ) ? String(pendingState.confirmedTargetQuery).trim() : '';
+  const effectiveTargetQuery = explicitTargetQuery || confirmedTargetFallback;
   const effectiveTargetConvId = explicitTargetQuery
     ? explicitTargetConvId
     : (explicitTargetConvId || (inheritsPendingTarget ? (pendingState?.targetConvId || '') : ''));
 
   const targetCandidates = findTargetCandidates(ws, {
     targetConvId: effectiveTargetConvId,
-    targetQuery: explicitTargetQuery,
+    targetQuery: effectiveTargetQuery,
     useActiveChat,
     activeChatId
   });
   const productQuery = String(directive?.productQuery || '').trim();
-  const productCandidates = action === 'update_product_price'
-    ? (directive?.productId || productQuery
-      ? findProductCandidates(ws, directive?.productId || productQuery, { includeInactive: true })
-      : [])
-    : (productQuery ? findProductCandidates(ws, productQuery) : []);
+  const explicitProdId = String(directive?.productId || '').trim();
+  // Search productQuery FIRST so an LLM-guessed productId never hides sibling SKUs (e.g. Heineken lata 269/350/00)
+  let productCandidates = [];
+  if (action === 'update_product_price') {
+    if (productQuery) {
+      productCandidates = findProductCandidates(ws, productQuery, { includeInactive: true });
+      if (productCandidates.length === 0 && explicitProdId) {
+        productCandidates = findProductCandidates(ws, explicitProdId, { includeInactive: true });
+      }
+    } else if (explicitProdId) {
+      productCandidates = findProductCandidates(ws, explicitProdId, { includeInactive: true });
+    }
+  } else if (productQuery) {
+    productCandidates = findProductCandidates(ws, productQuery);
+  } else if (action === 'send_product' && explicitProdId) {
+    productCandidates = findProductCandidates(ws, explicitProdId);
+  }
   const pendingChecks = buildPendingChecksList(ws);
+
+  const isSamePendingPauseConfirm = Boolean(
+    pendingState?.awaitingPauseConfirm &&
+    pendingState?.action === 'toggle_bot_pause' &&
+    isAffirmativeConfirmation(ownerMessage)
+  );
+  const isSamePendingTargetConfirm = Boolean(
+    inheritsPendingTarget &&
+    pendingState?.awaitingTargetConfirm &&
+    isAffirmativeConfirmation(ownerMessage)
+  );
+  const effectiveInherits = inheritsPendingTarget && (isSamePendingTargetConfirm || !explicitTargetQuery);
+
+  // Fast path 0: cancel_pending clears an active draft/confirmation safely without guessing any order
+  if (action === 'cancel_pending') {
+    if (pendingState) {
+      return {
+        decision: 'executed',
+        replyToClara: 'Beleza! Cancelei a ação pendente — nenhuma mensagem foi enviada e nada foi alterado.',
+        executedActions: [{ type: 'cancel_pending', ok: true }],
+        pendingStateUpdate: null,
+        skipSynthesis: true
+      };
+    }
+    return {
+      decision: 'discuss',
+      replyToClara: 'Não há nenhuma ação em rascunho para cancelar agora. Se quiser cancelar um pedido, me informe o número (#) ou o nome do cliente.',
+      executedActions: [],
+      pendingStateUpdate: null,
+      skipSynthesis: true
+    };
+  }
 
   // Fast path 1: inspect_status is strictly read-only, deterministic (0 extra LLM calls), and NEVER sets pendingState!
   if (action === 'inspect_status') {
@@ -716,9 +1312,24 @@ async function runBotReviewAndExecute({
     };
   }
 
-  // Fast path 2: explicit boolean toggle_bot_pause skips the extra Bot Executor LLM call
-  if (action === 'toggle_bot_pause' && typeof directive?.paused === 'boolean') {
-    const desired = directive.paused;
+  // Safety guard: vague "pausa tudo" confirms scope before pausing global bot
+  if (action === 'toggle_bot_pause' && isVaguePauseAllCommand(ownerMessage) && !isSamePendingPauseConfirm) {
+    return {
+      decision: 'discuss',
+      replyToClara: 'Quer que eu pause as respostas automáticas do *bot global* no WhatsApp? A conexão e seus pedidos continuam normais. Responda *sim* para pausar ou me diga se é só em uma conversa específica.',
+      executedActions: [],
+      pendingStateUpdate: {
+        action: 'toggle_bot_pause',
+        directive: { ...directive, paused: true },
+        awaitingPauseConfirm: true
+      },
+      skipSynthesis: true
+    };
+  }
+
+  // Fast path 2: explicit boolean toggle_bot_pause (or confirmed vague pause) skips the extra Bot Executor LLM call
+  if (action === 'toggle_bot_pause' && (typeof directive?.paused === 'boolean' || isSamePendingPauseConfirm)) {
+    const desired = isSamePendingPauseConfirm ? true : directive.paused;
     const db = loadDB();
     const freshWs = db.workspaces?.[userId];
     if (!freshWs) throw new Error('Conta não encontrada.');
@@ -742,11 +1353,16 @@ async function runBotReviewAndExecute({
     };
   }
 
-  // Extra candidate lists for new actions
+  // Extra candidate lists for domain actions
+  const rawDirectiveOrderNum = directive?.orderNumber !== null && directive?.orderNumber !== undefined
+    ? parseInt(String(directive.orderNumber).replace(/[^\d]/g, ''), 10)
+    : NaN;
+  const ownerMentionsDirectiveOrderNum = Number.isFinite(rawDirectiveOrderNum) && rawDirectiveOrderNum > 0
+    && new RegExp(`(?:#|\\bpedido\\b|^|\\s)0*${rawDirectiveOrderNum}(?:\\b|$)`, 'i').test(String(ownerMessage || ''));
   const orderCandidates = action === 'update_order_status'
     ? findOrderCandidates(ws, {
-      orderId: directive?.orderId || '',
-      orderNumber: directive?.orderNumber ?? null,
+      orderId: explicitTargetQuery ? '' : (directive?.orderId || ''),
+      orderNumber: (ownerMentionsDirectiveOrderNum || !explicitTargetQuery) ? (directive?.orderNumber ?? null) : null,
       targetQuery: explicitTargetQuery
     })
     : [];
@@ -764,72 +1380,12 @@ async function runBotReviewAndExecute({
     })
     : [];
 
-  const botSystemPrompt = `Você é o **Bot Executor de Atendimento** do sistema Eternity Arcana IA, conversando DIRETAMENTE com a **Clara** (operadora do dono do negócio "${ws.business?.name || 'Loja'}").
-Analise o pedido contra os dados REAIS abaixo.
-- Se estiver 100% claro, seguro e sem ambiguidade, retorne "decision": "execute".
-- Se houver QUALQUER ambiguidade (0 ou >1 match), falta de informação, WhatsApp desconectado ao disparar, ou risco, retorne "decision": "discuss" com as opções reais!
-- NUNCA invente IDs, telefones, pedidos ou preços!
-
-ESTADO REAL AGORA:
-- WhatsApp conectado: ${wa.ready ? `SIM (${wa.qrConnected ? 'QR Code' : 'Meta API'}${wa.phoneNumber ? ` • +${wa.phoneNumber}` : ''})` : 'NÃO (desconectado)'}
-- Bot global pausado: ${ws.botPaused ? 'SIM' : 'NÃO'}
-- Ação solicitada: "${action}"
-- Mensagem da Clara: "${claraMessageToBot}"
-- Diretiva: ${JSON.stringify(directive || {})}
-- Candidatos de contato/conversa (${targetCandidates.length}):
-${targetCandidates.length > 0
-  ? targetCandidates.map((t, i) => `  ${i + 1}. [convId: ${t.convId || 'sem_conv'}] ${t.name} | Tel: ${t.phone || 'sem_tel'} | IA pausada: ${t.aiPaused ? 'SIM' : 'NÃO'}${t.pendingStockCheck ? ` | PENDÊNCIA: #${t.pendingStockCheck.code || ''} (${t.pendingStockCheck.kind}) "${t.pendingStockCheck.itemName}"` : ''}${t.lastMessages.length ? `\n     Últimas: ${t.lastMessages.join(' / ')}` : ''}`).join('\n')
-  : '  (Nenhum.)'}
-- Candidatos de produto (${productCandidates.length}):
-${productCandidates.length > 0
-  ? productCandidates.map((p, i) => `  ${i + 1}. [productId: ${p.id}] ${p.name} | R$ ${p.price || 'Sob consulta'}${p.pixPrice ? ` | Pix: R$ ${p.pixPrice}` : ''} | ${p.active === false ? 'PAUSADO' : (p.availability || 'disponivel')}${(p.description && !isInternalCodeOnlyDesc(p.description)) ? ` | ${String(p.description).slice(0, 80)}` : ''}`).join('\n')
-  : '  (Nenhum.)'}
-- Pendências awaiting_owner (<12h) (${pendingChecks.length}):
-${pendingChecks.length > 0
-  ? pendingChecks.map((pc, i) => `  ${i + 1}. [convId: ${pc.convId}] #${pc.code} (${pc.kind}) ${pc.customerName} (${pc.customerPhone}): "${pc.itemName}"`).join('\n')
-  : '  (Nenhuma.)'}${orderCandidates.length ? `\n- Candidatos de pedido (${orderCandidates.length}):\n${orderCandidates.map((o, i) => `  ${i + 1}. [orderId: ${o.id}] #${String(o.orderNumber || 1).padStart(3, '0')} ${o.customerName} | R$ ${formatBrMoneyShort(o.total)} | ${o.status}`).join('\n')}` : ''}${clientCandidates.length ? `\n- Candidatos de cliente/Convênio (${clientCandidates.length}):\n${clientCandidates.map((c, i) => `  ${i + 1}. [clientId: ${c.id}] ${c.names?.[0] || 'Cliente'} | Tel: ${c.phones?.[0] || 'sem_tel'} | Convênio: ${isClientConvenioActive(c) ? 'ATIVO' : 'INATIVO'} | Débito: R$ ${formatBrMoneyShort(c.debtBalance)}`).join('\n')}` : ''}${memoryCandidates.length ? `\n- Candidatos de memória (${memoryCandidates.length}):\n${memoryCandidates.map(m => `  #${m.index} [${m.entry.id || ''}] ${m.entry.itemName || m.entry.q} -> ${m.entry.kind === 'stock' ? (m.entry.available ? 'TEM' : 'NÃO TEM') : String(m.entry.a || '').slice(0, 60)}`).join('\n')}` : ''}
-
-REGRAS POR AÇÃO:
-- "send_message": exige 1 contato válido, texto real ("finalMessage") e WA conectado. Se houver >1 contato, pergunte!
-- "send_product": exige 1 contato válido, 1 produto exato ("resolvedProductId") e WA conectado.
-- "resolve_pending": exige 1 pendência aberta (<12h), "pendingDecision" ("available"|"unavailable"|"faq_answer"), e opcionalmente "pendingPrice", "pendingAnswerText", "pendingCreateOrder", "pendingQty", "pendingPaymentMethod".
-- "toggle_bot_pause": "botPaused" booleano claro.
-- "toggle_chat_ai": 1 conversa e "chatAiPaused" booleano claro.
-- "teach_memory": pergunta/item e resposta clara ou disponibilidade.
-- "forget_memory": 1 entrada exata ("memoryIndex" 1-based ou "memoryId").
-- "update_order_status": 1 pedido exato ("orderId"/"orderNumber") e "orderStatus" em [novo, preparando, saiu_entrega, concluido, cancelado].
-- "toggle_client_convenio": 1 cliente exato ("clientId") e "convenioActive" booleano.
-- "update_product_price": 1 produto exato ("resolvedProductId") e "newPrice" e/ou "newPixPrice" positivos.
-
-RETORNE ESTRITAMENTE UM JSON VÁLIDO:
-{
-  "reasoning": "Análise curta",
-  "decision": "execute" | "discuss",
-  "replyToClara": "Mensagem objetiva para a Clara",
-  "resolvedConvId": "",
-  "resolvedPhone": "",
-  "resolvedProductId": "",
-  "finalMessage": "",
-  "pendingDecision": "",
-  "pendingPrice": "",
-  "pendingAnswerText": "",
-  "pendingCreateOrder": null,
-  "pendingQty": null,
-  "pendingPaymentMethod": "",
-  "botPaused": null,
-  "chatAiPaused": null,
-  "learned": null,
-  "orderId": "",
-  "orderNumber": null,
-  "orderStatus": "",
-  "notifyWhatsApp": false,
-  "memoryIndex": null,
-  "memoryId": "",
-  "clientId": "",
-  "convenioActive": null,
-  "newPrice": "",
-  "newPixPrice": ""
-}`;
+  const getSafeTarget = () => resolveUnambiguousTarget(targetCandidates, {
+    explicitConvId: explicitTargetConvId,
+    explicitQuery: effectiveTargetQuery,
+    ownerMessage,
+    inheritsPendingTarget: effectiveInherits
+  });
 
   const draftFallbackState = (extra = {}) => ({
     action,
@@ -841,11 +1397,211 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     targetConvId: extra.targetConvId !== undefined
       ? extra.targetConvId
       : (targetCandidates.length === 1 ? targetCandidates[0].convId : ''),
+    ...(extra.confirmedTargetQuery ? { confirmedTargetQuery: extra.confirmedTargetQuery } : {}),
     targetCandidates: extra.targetCandidates || targetCandidates.map(t => ({ convId: t.convId, name: t.name, phone: t.phone })),
     productCandidates: extra.productCandidates || productCandidates.map(p => ({ id: p.id, name: p.name, price: p.price })),
     ...(extra.awaitingSendConfirm ? { awaitingSendConfirm: true } : {}),
+    ...(extra.awaitingTargetConfirm ? { awaitingTargetConfirm: true } : {}),
     ...(extra.lastError ? { lastError: extra.lastError } : {})
   });
+
+  const buildTargetClarification = (verb = 'enviar') => {
+    const queryLabel = explicitTargetQuery || effectiveTargetQuery || 'esse contato';
+    if (targetCandidates.length === 1) {
+      const only = targetCandidates[0];
+      const reason = only.matchType === 'topic'
+        ? `Não tenho um contato chamado "${queryLabel}", mas encontrei *${only.name}* (${only.phone || 'sem tel'})${only.topicSnippet ? ` — "${only.topicSnippet}"` : ''}. É para essa pessoa que devo ${verb}? Responda *sim* para confirmar.`
+        : `Não achei exatamente "${queryLabel}", mas encontrei *${only.name}* (${only.phone || 'sem tel'}). Você quis dizer essa pessoa para ${verb}? Responda *sim* para confirmar.`;
+      return {
+        reply: reason,
+        pending: draftFallbackState({
+          targetConvId: only.convId || '',
+          confirmedTargetQuery: only.convId ? '' : (only.phone || only.name || ''),
+          targetCandidates: [only],
+          draftMessage: String(directive?.messageText || (inheritsPendingTarget ? pendingState?.draftMessage : '') || '').trim(),
+          awaitingTargetConfirm: true
+        })
+      };
+    }
+    if (targetCandidates.length > 1) {
+      const isTopic = targetCandidates.every(t => t.matchType === 'topic');
+      const list = targetCandidates.slice(0, 6).map(t => (
+        `${t.name} (${t.phone || 'sem tel'}${t.topicSnippet ? ` — "${t.topicSnippet.slice(0, 45)}"` : ''})`
+      )).join(', ');
+      return {
+        reply: isTopic
+          ? `Não encontrei um contato chamado "${queryLabel}", mas essas conversas recentes falaram sobre isso: ${list}. Para qual delas devo ${verb}?`
+          : `Encontrei ${targetCandidates.length} contatos parecidos: ${list}. Para qual deles devo ${verb}?`,
+        pending: draftFallbackState({
+          targetConvId: '',
+          draftMessage: String(directive?.messageText || (inheritsPendingTarget ? pendingState?.draftMessage : '') || '').trim()
+        })
+      };
+    }
+    return {
+      reply: 'Não encontrei esse contato nas conversas nem nos contatos salvos. Pode me passar o nome completo ou número com DDD?',
+      pending: draftFallbackState({
+        targetConvId: '',
+        draftMessage: String(directive?.messageText || (inheritsPendingTarget ? pendingState?.draftMessage : '') || '').trim()
+      })
+    };
+  };
+
+  // Pre-LLM hard guards: save Groq TPM tokens and guarantee zero silent wrong-target/wrong-SKU mutations
+  if (['send_message', 'send_product', 'toggle_chat_ai'].includes(action)) {
+    const preTarget = getSafeTarget();
+    const needsConvId = action === 'toggle_chat_ai';
+    if (!preTarget || (needsConvId ? !preTarget.convId : (!preTarget.phone && !preTarget.jid))) {
+      const verb = action === 'send_product' ? 'enviar o produto' : (action === 'toggle_chat_ai' ? 'alterar a IA' : 'enviar');
+      const clar = buildTargetClarification(verb);
+      return {
+        decision: 'discuss',
+        replyToClara: clar.reply,
+        executedActions: [],
+        pendingStateUpdate: clar.pending,
+        skipSynthesis: true
+      };
+    }
+  }
+
+  if (action === 'send_product') {
+    const preProd = resolveUnambiguousProduct(productCandidates, {
+      explicitProductId: explicitProdId,
+      explicitQuery: productQuery,
+      ownerMessage
+    });
+    if (!preProd) {
+      const preTarget = getSafeTarget();
+      const listProd = productCandidates.length > 1
+        ? `Temos mais de uma opção parecida: ${productCandidates.slice(0, 6).map(p => `${p.name} (R$ ${p.price || 'sob consulta'})`).join(', ')}. Qual delas envio?`
+        : 'Não achei esse produto no catálogo ativo. Qual o nome exato do produto?';
+      return {
+        decision: 'discuss',
+        replyToClara: listProd,
+        executedActions: [],
+        pendingStateUpdate: draftFallbackState({ targetConvId: preTarget?.convId || '', targetCandidates: preTarget ? [preTarget] : [] }),
+        skipSynthesis: true
+      };
+    }
+  }
+
+  if (action === 'update_product_price') {
+    const preProd = resolveUnambiguousProduct(productCandidates, {
+      explicitProductId: explicitProdId,
+      explicitQuery: productQuery,
+      ownerMessage
+    });
+    if (!preProd) {
+      const msg = productCandidates.length > 1
+        ? `Encontrei ${productCandidates.length} produtos parecidos: ${productCandidates.slice(0, 6).map(p => `${p.name} (R$ ${p.price || 'sob consulta'})`).join(', ')}. Qual deles devo atualizar?`
+        : 'Não encontrei esse produto no catálogo. Qual o nome exato do produto?';
+      return {
+        decision: 'discuss',
+        replyToClara: msg,
+        executedActions: [],
+        pendingStateUpdate: draftFallbackState({ productCandidates: productCandidates.map(p => ({ id: p.id, name: p.name, price: p.price })) }),
+        skipSynthesis: true
+      };
+    }
+  }
+
+  if (action === 'toggle_client_convenio') {
+    const expClientId = String(directive?.clientId || '').trim();
+    const groundedClient = clientCandidates.length === 1
+      ? clientCandidates[0]
+      : (isEntityIdGrounded(clientCandidates, {
+        idKey: 'id',
+        explicitId: expClientId,
+        explicitQuery: explicitTargetQuery,
+        ownerMessage,
+        getName: c => c.names?.[0] || '',
+        getPhones: c => Array.isArray(c.phones) ? c.phones : []
+      }) ? clientCandidates.find(c => c.id === expClientId) : null);
+    if (!groundedClient) {
+      const msg = clientCandidates.length > 1
+        ? `Encontrei ${clientCandidates.length} clientes parecidos: ${clientCandidates.map(c => `${c.names?.[0] || 'Cliente'} (${c.phones?.[0] || 'sem tel'} • ${isClientConvenioActive(c) ? 'ativo' : 'inativo'})`).join(', ')}. Qual deles?`
+        : 'Não encontrei esse cliente no cadastro (CL). Pode confirmar o nome completo ou telefone com DDD?';
+      return {
+        decision: 'discuss',
+        replyToClara: msg,
+        executedActions: [],
+        pendingStateUpdate: draftFallbackState({ targetConvId: '' }),
+        skipSynthesis: true
+      };
+    }
+  }
+
+  if (action === 'update_order_status') {
+    const expOrderId = String(directive?.orderId || '').trim();
+    const expOrderNum = directive?.orderNumber !== null && directive?.orderNumber !== undefined
+      ? parseInt(String(directive.orderNumber).replace(/[^\d]/g, ''), 10)
+      : NaN;
+    const ownerHasOrderNum = Number.isFinite(expOrderNum) && expOrderNum > 0
+      && new RegExp(`(?:#|\\bpedido\\b|^|\\s)0*${expOrderNum}(?:\\b|$)`, 'i').test(String(ownerMessage || ''));
+    const groundedOrder = orderCandidates.length === 1
+      ? orderCandidates[0]
+      : (expOrderId && isEntityIdGrounded(orderCandidates, {
+        idKey: 'id',
+        explicitId: expOrderId,
+        explicitQuery: explicitTargetQuery,
+        ownerMessage,
+        getName: o => o.customerName || '',
+        getPhones: o => o.customerPhone ? [o.customerPhone] : []
+      }) ? orderCandidates.find(o => o.id === expOrderId)
+        : (ownerHasOrderNum ? (orderCandidates.filter(o => Number(o.orderNumber) === expOrderNum).length === 1 ? orderCandidates.find(o => Number(o.orderNumber) === expOrderNum) : null) : null));
+    if (!groundedOrder) {
+      const msg = orderCandidates.length > 1
+        ? `Encontrei ${orderCandidates.length} pedidos parecidos: ${orderCandidates.slice(0, 6).map(o => `#${String(o.orderNumber || 1).padStart(3, '0')} ${o.customerName} (R$ ${formatBrMoneyShort(o.total)}, ${o.status})`).join(', ')}. Qual número?`
+        : 'Não encontrei esse pedido. Pode me informar o número (#) ou o nome do cliente?';
+      return {
+        decision: 'discuss',
+        replyToClara: msg,
+        executedActions: [],
+        pendingStateUpdate: draftFallbackState({ targetConvId: '' }),
+        skipSynthesis: true
+      };
+    }
+  }
+
+  if (action === 'resolve_pending') {
+    const hasExplicitSelector = Boolean(effectiveTargetQuery || explicitTargetConvId || useActiveChat);
+    const preTarget = getSafeTarget();
+    if (hasExplicitSelector && !preTarget) {
+      const clar = targetCandidates.length > 0
+        ? buildTargetClarification('responder a pendência')
+        : {
+          reply: pendingChecks.length > 1
+            ? `Tenho ${pendingChecks.length} pendências abertas (<12h): ${pendingChecks.map(pc => `#${pc.code} ${pc.customerName} ("${pc.itemName}")`).join(', ')}. Qual delas?`
+            : 'Não encontrei pendência aberta (<12h) para esse contato. Pode confirmar o nome ou número?',
+          pending: { action, directive, targetCandidates: pendingChecks }
+        };
+      return {
+        decision: 'discuss',
+        replyToClara: clar.reply,
+        executedActions: [],
+        pendingStateUpdate: clar.pending,
+        skipSynthesis: true
+      };
+    }
+  }
+
+  const compactDirective = {};
+  for (const [k, v] of Object.entries(directive || {})) {
+    if (v === '' || v === null || v === undefined) continue;
+    if (v === false && !['paused', 'aiPaused', 'convenioActive', 'learnedAvailable'].includes(k)) continue;
+    compactDirective[k] = v;
+  }
+
+  const botSystemPrompt = `Você é o Bot Executor ("${ws.business?.name || 'Loja'}") falando com a Clara (operadora do dono).
+Retorne "decision":"execute" só se 100% claro, seguro e sem ambiguidade; senão "discuss" com as opções reais. Nunca invente IDs, telefones, pedidos ou preços.
+ESTADO: WA=${wa.ready ? `SIM(${wa.qrConnected ? 'QR' : 'Meta'})` : 'NÃO'} | BotPausado=${ws.botPaused ? 'SIM' : 'NÃO'} | Ação="${action}"
+Clara: "${claraMessageToBot}" | Diretiva: ${JSON.stringify(compactDirective)}
+Contatos(${targetCandidates.length}): ${targetCandidates.length ? targetCandidates.map((t, i) => `${i + 1}.[${t.convId || 'sem_conv'}] ${t.name}|${t.phone || '-'}${t.matchType && t.matchType !== 'exact' && t.matchType !== 'word' ? `|match:${t.matchType}` : ''}${t.aiPaused ? '|IA_PAUSADA' : ''}${t.pendingStockCheck ? `|PEND:#${t.pendingStockCheck.code}"${t.pendingStockCheck.itemName}"` : ''}${t.lastMessages.length ? ` (${t.lastMessages.slice(-2).join(' / ')})` : ''}`).join(' ; ') : 'nenhum'}
+Produtos(${productCandidates.length}): ${productCandidates.length ? productCandidates.map((p, i) => `${i + 1}.[${p.id}] ${p.name}|R$${p.price || '?'}${p.pixPrice ? `|Pix:${p.pixPrice}` : ''}${p.active === false ? '|PAUSADO' : ''}`).join(' ; ') : 'nenhum'}
+Pendências<12h(${pendingChecks.length}): ${pendingChecks.length ? pendingChecks.map(pc => `#${pc.code}[${pc.convId}] ${pc.customerName}:"${pc.itemName}"`).join(' ; ') : 'nenhuma'}${orderCandidates.length ? `\nPedidos(${orderCandidates.length}): ${orderCandidates.map(o => `[${o.id}] #${String(o.orderNumber || 1).padStart(3, '0')} ${o.customerName} R$${formatBrMoneyShort(o.total)} ${o.status}`).join(' ; ')}` : ''}${clientCandidates.length ? `\nClientes(${clientCandidates.length}): ${clientCandidates.map(c => `[${c.id}] ${c.names?.[0] || 'Cliente'} ${c.phones?.[0] || '-'} Conv:${isClientConvenioActive(c) ? 'ATIVO' : 'INATIVO'} Deb:R$${formatBrMoneyShort(c.debtBalance)}`).join(' ; ')}` : ''}${memoryCandidates.length ? `\nMemórias(${memoryCandidates.length}): ${memoryCandidates.map(m => `#${m.index}[${m.entry.id || ''}] ${m.entry.itemName || m.entry.q}`).join(' ; ')}` : ''}
+REGRAS: send_message(1 contato, finalMessage, WA on); send_product(1 contato, 1 resolvedProductId, WA on); resolve_pending(1 pendência<12h, pendingDecision=available|unavailable|faq_answer); toggle_bot_pause(botPaused bool); toggle_chat_ai(1 conv, chatAiPaused bool); teach_memory(learned); forget_memory(1 memoryIndex/memoryId); update_order_status(1 pedido, orderStatus=novo|preparando|saiu_entrega|concluido|cancelado); toggle_client_convenio(1 clientId, convenioActive bool); update_product_price(1 resolvedProductId, newPrice/newPixPrice>0).
+JSON EXATO (omita campos vazios):
+{"reasoning":"","decision":"execute|discuss","replyToClara":"","resolvedConvId":"","resolvedPhone":"","resolvedProductId":"","finalMessage":"","pendingDecision":"","pendingPrice":"","pendingAnswerText":"","pendingCreateOrder":null,"pendingQty":null,"pendingPaymentMethod":"","botPaused":null,"chatAiPaused":null,"learned":null,"orderId":"","orderNumber":null,"orderStatus":"","notifyWhatsApp":false,"memoryIndex":null,"memoryId":"","clientId":"","convenioActive":null,"newPrice":"","newPixPrice":""}`;
 
   let botPlan;
   try {
@@ -857,7 +1613,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
         { role: 'user', content: `Pedido original do dono: "${ownerMessage}"` }
       ],
       temperature: 0.25,
-      maxTokens: 1200,
+      maxTokens: 600,
       jsonMode: true
     });
     botPlan = extractSafeJsonObject(botRes.text);
@@ -896,12 +1652,6 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     pendingState?.action === 'send_message' &&
     isAffirmativeConfirmation(ownerMessage)
   );
-
-  // Guard: never allow the LLM to guess one candidate out of >1 ambiguous matches!
-  const getSafeTarget = () => resolveUnambiguousTarget(targetCandidates, {
-    explicitConvId: explicitTargetConvId,
-    explicitQuery: explicitTargetQuery
-  });
 
   try {
     if (action === 'toggle_bot_pause') {
@@ -1088,7 +1838,14 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
         chosenClient = cMatches[0];
       } else if (cMatches.length > 1) {
         const explicitCId = String(directive?.clientId || '').trim();
-        const byId = explicitCId ? cMatches.filter(c => c.id === explicitCId) : [];
+        const byId = explicitCId && isEntityIdGrounded(cMatches, {
+          idKey: 'id',
+          explicitId: explicitCId,
+          explicitQuery: explicitTargetQuery,
+          ownerMessage,
+          getName: c => c.names?.[0] || '',
+          getPhones: c => Array.isArray(c.phones) ? c.phones : []
+        }) ? cMatches.filter(c => c.id === explicitCId) : [];
         const qNorm = normalizeSearchText(explicitTargetQuery);
         const byExact = qNorm ? cMatches.filter(c => (c.names || []).some(n => normalizeSearchText(n) === qNorm)) : [];
         const byPhone = explicitTargetQuery.replace(/\D/g, '').length >= 10
@@ -1149,15 +1906,15 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     }
 
     if (action === 'update_product_price') {
-      const explicitProdId = String(directive?.productId || '').trim();
       const prodPool = productCandidates.length > 0
         ? productCandidates
-        : (explicitProdId || botPlan.resolvedProductId || productQuery
-          ? findProductCandidates(ws, explicitProdId || botPlan.resolvedProductId || productQuery, { includeInactive: true })
+        : (productQuery || explicitProdId || botPlan.resolvedProductId
+          ? findProductCandidates(ws, productQuery || explicitProdId || botPlan.resolvedProductId, { includeInactive: true })
           : []);
       const prod = resolveUnambiguousProduct(prodPool, {
         explicitProductId: explicitProdId,
-        explicitQuery: productQuery
+        explicitQuery: productQuery,
+        ownerMessage
       });
       if (!prod) {
         const msg = prodPool.length > 1
@@ -1255,10 +2012,19 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
         const expNum = directive?.orderNumber !== null && directive?.orderNumber !== undefined
           ? parseInt(String(directive.orderNumber).replace(/[^\d]/g, ''), 10)
           : NaN;
-        if (expId) {
+        const ownerHasOrderNum = Number.isFinite(expNum) && expNum > 0
+          && new RegExp(`(?:#|\\bpedido\\b|^|\\s)0*${expNum}(?:\\b|$)`, 'i').test(String(ownerMessage || ''));
+        if (expId && isEntityIdGrounded(oMatches, {
+          idKey: 'id',
+          explicitId: expId,
+          explicitQuery: explicitTargetQuery,
+          ownerMessage,
+          getName: o => o.customerName || '',
+          getPhones: o => o.customerPhone ? [o.customerPhone] : []
+        })) {
           const byId = oMatches.filter(o => o.id === expId);
           if (byId.length === 1) targetOrder = byId[0];
-        } else if (Number.isFinite(expNum) && expNum > 0) {
+        } else if (ownerHasOrderNum) {
           const byNum = oMatches.filter(o => Number(o.orderNumber) === expNum);
           if (byNum.length === 1) targetOrder = byNum[0];
         }
@@ -1466,8 +2232,9 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
         };
       }
       const prod = resolveUnambiguousProduct(productCandidates, {
-        explicitProductId: String(directive?.productId || '').trim(),
-        explicitQuery: productQuery
+        explicitProductId: explicitProdId,
+        explicitQuery: productQuery,
+        ownerMessage
       });
       if (!prod) {
         const listProd = productCandidates.length > 1
@@ -1649,81 +2416,48 @@ async function runClaraCoordinator({
   const dialogTrace = [];
   let executedActions = [];
 
-  const claraSystemPrompt = `Você é a **Clara**, assistente inteligente e **operadora oficial do bot** na plataforma Eternity Arcana IA (app.eternityarcana.com).
-Você CONVERSA COM O BOT EXECUTOR e OPERA o sistema pelo dono!
+  const compactPending = pendingState ? {
+    action: pendingState.action || '',
+    targetConvId: pendingState.targetConvId || '',
+    draftMessage: pendingState.draftMessage ? String(pendingState.draftMessage).slice(0, 120) : '',
+    awaitingSendConfirm: Boolean(pendingState.awaitingSendConfirm),
+    awaitingTargetConfirm: Boolean(pendingState.awaitingTargetConfirm),
+    awaitingPauseConfirm: Boolean(pendingState.awaitingPauseConfirm),
+    candidates: (pendingState.targetCandidates || []).slice(0, 4).map(c => c.name || c.customerName || c.convId),
+    products: (pendingState.productCandidates || []).slice(0, 4).map(p => p.name || p.id)
+  } : null;
 
-AÇÕES DISPONÍVEIS ("delegate_to_bot"):
-1. "send_message" — enviar mensagem no WhatsApp (use "useActiveChat": true se o dono disser "ela"/"ele"/"esse cliente").
-2. "send_product" — enviar card/foto de produto do catálogo.
-3. "resolve_pending" — resolver pendência (<12h) ("decision": "available"|"unavailable"|"faq_answer", e opcional "createOrder", "qty", "paymentMethod", "price", "answerText").
-4. "toggle_bot_pause" — pausar ou retomar o bot global ("paused": true/false).
-5. "toggle_chat_ai" — pausar ou reativar a IA em uma conversa específica ("aiPaused": true/false).
-6. "teach_memory" — ensinar regra/preço/FAQ permanente.
-7. "forget_memory" — remover item da memória aprendida por "memoryIndex" (1-based), "memoryId" ou "memoryQuery".
-8. "update_order_status" — mudar status de pedido ("orderId"/"orderNumber"/"targetQuery", "orderStatus": novo|preparando|saiu_entrega|concluido|cancelado, opcional "notifyWhatsApp": true).
-9. "toggle_client_convenio" — ativar/desativar convênio de um cliente ("clientId"/"targetQuery", "convenioActive": true/false).
-10. "update_product_price" — atualizar preço/pixPrice de produto ("productId"/"productQuery", "newPrice", "newPixPrice").
-11. "inspect_status" — consultar status real ao vivo (não cria pendência).
+  const claraSystemPrompt = `Você é a Clara, assistente e operadora do bot no painel Eternity Arcana IA ("${snapshot.businessName}", aba "${currentTab}").
+Converse com o Bot Executor via "mode":"delegate_to_bot" para ações/confirmações, ou use "mode":"direct_answer" para dúvidas já respondíveis abaixo.
+AÇÕES ("botDirective.action"):
+- send_message(targetQuery|targetConvId|useActiveChat, messageText) — "useActiveChat":true para "ele"/"ela"/"esse cliente"
+- send_product(targetQuery|targetConvId|useActiveChat, productQuery|productId)
+- resolve_pending(targetQuery|targetConvId, decision=available|unavailable|faq_answer, price?, answerText?, createOrder?, qty?, paymentMethod?)
+- toggle_bot_pause(paused:bool) | toggle_chat_ai(targetQuery|targetConvId|useActiveChat, aiPaused:bool)
+- teach_memory(learnedKind=faq|stock, learnedQuestion|learnedItem, learnedAnswer|learnedAvailable, price?) | forget_memory(memoryIndex|memoryId|memoryQuery)
+- update_order_status(orderNumber|orderId|targetQuery, orderStatus=novo|preparando|saiu_entrega|concluido|cancelado, notifyWhatsApp?)
+- toggle_client_convenio(clientId|targetQuery, convenioActive:bool) | update_product_price(productQuery|productId, newPrice?, newPixPrice?)
+- cancel_pending (cancela rascunho/confirmação pendente) | inspect_status (consulta ao vivo, sem criar pendência)
 
 REGRAS CRÍTICAS:
-- Se o dono citar um NOVO nome ou telefone diferente do contexto pendente, coloque em "targetQuery" e deixe "targetConvId": "" (NUNCA reaproveite targetConvId antigo!).
-- Para perguntas informativas simples já respondíveis pelos dados abaixo, use "mode": "direct_answer".
-- Para qualquer ordem/ação ou resposta a dúvida pendente do bot, use "mode": "delegate_to_bot".
-- Português do Brasil natural, direto e honesto. Nunca invente dados.
+- Novo nome/telefone ≠ contexto pendente: preencha "targetQuery" e deixe "targetConvId":"" (NUNCA reaproveite targetConvId antigo!).
+- Entenda erros/abreviações do dono ("convenho"=convênio, "piks"=pix, "msg"/"zap"=mensagem, "heinekn", "skoll", "brama", "giovana", "eli").
+- Se houver ambiguidade (ex.: "joao" com >1 contato, "heineken lata" com várias versões, "cara da agua"), NÃO escolha um ID: mande só "targetQuery"/"productQuery" e deixe IDs vazios para o Bot perguntar!
+- "cancela aquilo"/"esquece"/"deixa quieto": se houver CONTEXTO PENDENTE use "cancel_pending" (ou "clearPending":true); senão pergunte qual pedido (#). Nunca chute o último pedido!
+- "pausa tudo"/"para tudo": esclareça o escopo (se é só pausar o bot global no WhatsApp) antes de agir; "pausa o bot" pode pausar direto.
+- Português do Brasil natural, curto e honesto. Nunca invente dados.
 
-ESTADO REAL DO PAINEL:
-- Empresa: "${snapshot.businessName}" | Aba: "${currentTab}"
-- WhatsApp: ${snapshot.wa.ready ? `CONECTADO (${snapshot.wa.qrConnected ? 'QR' : 'Meta'}${snapshot.wa.phoneNumber ? ` +${snapshot.wa.phoneNumber}` : ''})` : 'DESCONECTADO'} | Bot pausado: ${snapshot.botPaused ? 'SIM' : 'NÃO'}
-- Produtos: ${snapshot.productsSummary.activeCount} ativos, ${snapshot.productsSummary.inactiveCount} pausados, ${snapshot.productsSummary.unpricedCount} sem preço, ${snapshot.productsSummary.soldOutCount} esgotados, ${snapshot.productsSummary.lowStockCount} últimas un.${snapshot.productsSummary.sample.length ? ` | Amostra: ${snapshot.productsSummary.sample.map(p => `${p.name}(R$${p.price || '?'})`).join(', ')}` : ''}
-- Clientes/Convênio: ${snapshot.clientsSummary.total} (${snapshot.clientsSummary.convenioActiveCount} ativos, ${snapshot.clientsSummary.convenioInactiveCount} inativos) | Dívida aberta: R$ ${formatBrMoneyShort(snapshot.clientsSummary.totalDebt)}${snapshot.clientsSummary.topDebtors.length ? ` | Maiores: ${snapshot.clientsSummary.topDebtors.map(d => `${d.name}(R$${formatBrMoneyShort(d.debtBalance)}${d.convenioActive ? '' : ',INATIVO'})`).join(', ')}` : ''}
-- Memória aprendida (${snapshot.learnedFaqCount}): ${snapshot.learnedFaq.length ? snapshot.learnedFaq.map(m => `#${m.index} ${m.label}->${m.value}`).join(' | ') : '(vazia)'}
-- Ignorados (${snapshot.ignoredPhonesCount}): ${snapshot.ignoredPhones.length ? snapshot.ignoredPhones.map(i => `${i.phone}${i.label ? `(${i.label})` : ''}`).join(', ') : '(nenhum)'}
-- Pendências <12h (${snapshot.pendingChecks.length}): ${snapshot.pendingChecks.length ? snapshot.pendingChecks.map(p => `#${p.code}[${p.convId}] ${p.customerName}(${p.customerPhone}):"${p.itemName}"`).join(' | ') : '(nenhuma)'}
-- Conversas (${snapshot.conversations.length}):
-${snapshot.conversations.length ? snapshot.conversations.map(c => `  • [${c.id}]${c.isOpenInScreen ? '[ABERTA]' : ''} ${c.name}(${c.phone}) ${c.leadStatus}${c.aiPaused ? ' [IA pausada]' : ''}${c.unreadCount ? ` [${c.unreadCount} nl]` : ''}${c.hasPending ? ` [PEND:${c.pendingItem}]` : ''}`).join('\n') : '  (nenhuma)'}
-- Pedidos recentes (${snapshot.ordersCount} total):
-${snapshot.recentOrders.length ? snapshot.recentOrders.map(o => `  • #${String(o.num || 1).padStart(3, '0')} ${o.customer} R$${formatBrMoneyShort(o.total)} (${o.payment}) [${o.status}]${o.pricePending ? ' [PREÇO PEND.]' : ''}${o.items ? ` — ${o.items}` : ''}`).join('\n') : '  (nenhum)'}${pendingState ? `\n- CONTEXTO PENDENTE COM O BOT: ${JSON.stringify(pendingState)}` : ''}
+ESTADO: WA=${snapshot.wa.ready ? `ON(${snapshot.wa.qrConnected ? 'QR' : 'Meta'}${snapshot.wa.phoneNumber ? ` +${snapshot.wa.phoneNumber}` : ''})` : 'OFF'} | Bot=${snapshot.botPaused ? 'PAUSADO' : 'ATIVO'}
+Produtos: ${snapshot.productsSummary.activeCount} ativos, ${snapshot.productsSummary.inactiveCount} paus., ${snapshot.productsSummary.unpricedCount} s/preço, ${snapshot.productsSummary.soldOutCount} esgot.${snapshot.productsSummary.sample.length ? ` | Ex: ${snapshot.productsSummary.sample.slice(0, 6).map(p => `${p.name}(R$${p.price || '?'})`).join(', ')}` : ''}
+Clientes/Convênio: ${snapshot.clientsSummary.total}(${snapshot.clientsSummary.convenioActiveCount} at., ${snapshot.clientsSummary.convenioInactiveCount} inat.) | Dív:R$${formatBrMoneyShort(snapshot.clientsSummary.totalDebt)}${snapshot.clientsSummary.topDebtors.length ? ` | Top: ${snapshot.clientsSummary.topDebtors.slice(0, 4).map(d => `${d.name}(R$${formatBrMoneyShort(d.debtBalance)}${d.convenioActive ? '' : ',INAT'})`).join(', ')}` : ''}
+Memória(${snapshot.learnedFaqCount}): ${snapshot.learnedFaq.length ? snapshot.learnedFaq.slice(-15).map(m => `#${m.index} ${m.label}->${m.value}`).join(' | ') : '(vazia)'}
+Ignorados(${snapshot.ignoredPhonesCount}): ${snapshot.ignoredPhones.length ? snapshot.ignoredPhones.slice(0, 10).map(i => `${i.phone}${i.label ? `(${i.label})` : ''}`).join(', ') : '(nenhum)'}
+Pendências<12h(${snapshot.pendingChecks.length}): ${snapshot.pendingChecks.length ? snapshot.pendingChecks.map(p => `#${p.code}[${p.convId}] ${p.customerName}(${p.customerPhone}):"${p.itemName}"`).join(' | ') : '(nenhuma)'}
+Conversas(${snapshot.conversations.length}): ${snapshot.conversations.length ? snapshot.conversations.slice(0, 10).map(c => `[${c.id}]${c.isOpenInScreen ? '[ABERTA]' : ''} ${c.name}(${c.phone}) ${c.leadStatus}${c.aiPaused ? '[IA_OFF]' : ''}${c.unreadCount ? `[${c.unreadCount}nl]` : ''}${c.hasPending ? `[PEND:${c.pendingItem}]` : ''}`).join(' ; ') : '(nenhuma)'}
+Pedidos(${snapshot.ordersCount}): ${snapshot.recentOrders.length ? snapshot.recentOrders.slice(0, 6).map(o => `#${String(o.num || 1).padStart(3, '0')} ${o.customer} R$${formatBrMoneyShort(o.total)}(${o.payment})[${o.status}]`).join(' ; ') : '(nenhum)'}${compactPending ? `\nPENDENTE: ${JSON.stringify(compactPending)}` : ''}
 
-RETORNE ESTRITAMENTE UM JSON VÁLIDO:
-{
-  "analysis": "Raciocínio curto",
-  "mode": "direct_answer" | "delegate_to_bot",
-  "answer": "Resposta para o dono (quando direct_answer)",
-  "claraMessageToBot": "Instrução clara ao bot (quando delegate_to_bot)",
-  "botDirective": null ou {
-    "action": "send_message" | "send_product" | "resolve_pending" | "toggle_bot_pause" | "toggle_chat_ai" | "teach_memory" | "forget_memory" | "update_order_status" | "toggle_client_convenio" | "update_product_price" | "inspect_status",
-    "targetConvId": "",
-    "targetQuery": "",
-    "useActiveChat": false,
-    "messageText": "",
-    "productId": "",
-    "productQuery": "",
-    "newPrice": "",
-    "newPixPrice": "",
-    "decision": "",
-    "price": "",
-    "answerText": "",
-    "createOrder": false,
-    "qty": null,
-    "paymentMethod": "",
-    "paused": null,
-    "aiPaused": null,
-    "learnedKind": "faq",
-    "learnedQuestion": "",
-    "learnedAnswer": "",
-    "learnedItem": "",
-    "learnedAvailable": null,
-    "memoryIndex": null,
-    "memoryId": "",
-    "memoryQuery": "",
-    "orderId": "",
-    "orderNumber": null,
-    "orderStatus": "",
-    "notifyWhatsApp": false,
-    "clientId": "",
-    "convenioActive": null
-  }
-}`;
+JSON EXATO:
+{"analysis":"","mode":"direct_answer|delegate_to_bot","answer":"","clearPending":false,"claraMessageToBot":"","botDirective":null|{"action":"","targetConvId":"","targetQuery":"","useActiveChat":false,"messageText":"","productId":"","productQuery":"","newPrice":"","newPixPrice":"","decision":"","price":"","answerText":"","createOrder":false,"qty":null,"paymentMethod":"","paused":null,"aiPaused":null,"learnedKind":"faq","learnedQuestion":"","learnedAnswer":"","learnedItem":"","learnedAvailable":null,"memoryIndex":null,"memoryId":"","memoryQuery":"","orderId":"","orderNumber":null,"orderStatus":"","notifyWhatsApp":false,"clientId":"","convenioActive":null}}`;
 
   let claraPlan;
   try {
@@ -1731,11 +2465,11 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
       apiKey: ws.apiKeys?.groqKey,
       messages: [
         { role: 'system', content: claraSystemPrompt },
-        ...sanitizeHistory(history),
+        ...sanitizeHistory(history).slice(-8),
         { role: 'user', content: String(question).trim() }
       ],
       temperature: 0.3,
-      maxTokens: 1600,
+      maxTokens: 700,
       jsonMode: true
     });
     claraPlan = extractSafeJsonObject(res.text);
@@ -1743,6 +2477,19 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     // Minimal deterministic fallback for simple direct operational commands even if LLM is down
     const qNorm = normalizeSearchText(question);
     const hasNegation = /\bnao\b/.test(qNorm);
+    if (pendingState && isCancelDraftCue(question)) {
+      setPendingState(userId, null);
+      return {
+        answer: 'Beleza! Cancelei a ação pendente — nada foi enviado nem alterado.',
+        dialogTrace: [
+          { speaker: 'clara', text: 'Bot, cancela a ação pendente.' },
+          { speaker: 'bot', text: 'Cancelado!', decision: 'executed' }
+        ],
+        executedActions: [{ type: 'cancel_pending', ok: true }],
+        pendingClarification: false,
+        workspace: loadDB().workspaces?.[userId] || null
+      };
+    }
     if (!hasNegation && /\b(pausa|pausar)\s+(o\s+)?bot\b/.test(qNorm)) {
       const freshDb = loadDB();
       const freshWs = freshDb.workspaces?.[userId];
@@ -1792,7 +2539,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
       };
     }
     return {
-      answer: 'Oi! Eu sou a Clara 😊 Consigo tirar dúvidas **e operar o bot** direto por aqui (enviar mensagens, mandar produtos, responder pendências, alterar status de pedidos, preços, convênio, memória e pausar/retomar). Só tive uma instabilidade rápida na IA — pode repetir o pedido?',
+      answer: 'Oi! Eu sou a Clara. Consigo tirar dúvidas e operar o bot direto por aqui (enviar mensagens, mandar produtos, responder pendências, alterar status de pedidos, preços, convênio, memória e pausar/retomar). Só tive uma instabilidade rápida na IA — pode repetir o pedido?',
       dialogTrace: [],
       executedActions: [],
       pendingClarification: false,
@@ -1801,8 +2548,11 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
   }
 
   if (claraPlan.mode !== 'delegate_to_bot' || !claraPlan.botDirective) {
+    if (claraPlan.clearPending || (pendingState && isCancelDraftCue(question))) {
+      setPendingState(userId, null);
+    }
     return {
-      answer: String(claraPlan.answer || 'Estou aqui! Pode me perguntar ou me pedir para operar o bot direto por aqui. 😊').trim(),
+      answer: String(claraPlan.answer || 'Estou aqui! Pode me perguntar ou me pedir para operar o bot direto por aqui.').trim(),
       dialogTrace: [],
       executedActions: [],
       pendingClarification: Boolean(getPendingState(userId)),
@@ -1840,23 +2590,15 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
         messages: [
           {
             role: 'system',
-            content: `Você é a Clara respondendo diretamente ao dono do negócio após conversar com o Bot Executor.
-REGRAS:
-- Fale em português natural, curto e objetivo (2 a 4 frases, sem inventar nada).
-- Se o Bot EXECUTOU a ação, confirme com precisão (nome, telefone, texto/produto ou status).
-- Se o Bot NÃO executou ("discuss"), repasse a dúvida com clareza ao dono com as opções reais.
-- NUNCA diga que enviou no WhatsApp se "executedActions" estiver vazio ou não confirmar envio!`
+            content: 'Você é a Clara respondendo ao dono em português curto e direto (2–3 frases, sem inventar). Se executou, confirme dados reais; se "discuss", repasse as opções reais. Nunca diga que enviou no WhatsApp se executedActions estiver vazio.'
           },
           {
             role: 'user',
-            content: `Pedido do dono: "${question}"
-O que você pediu ao bot: "${claraToBot}"
-Resposta real do bot (${botOutcome.decision}): "${botOutcome.replyToClara}"
-Ações executadas: ${JSON.stringify(executedActions)}`
+            content: `Dono: "${question}"\nBot(${botOutcome.decision}): "${botOutcome.replyToClara}"\nAções: ${JSON.stringify(executedActions)}`
           }
         ],
         temperature: 0.3,
-        maxTokens: 600
+        maxTokens: 350
       });
       finalAnswer = String(synthRes.text || '').trim() || botOutcome.replyToClara;
     } catch (_) {

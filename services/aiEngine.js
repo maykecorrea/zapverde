@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isConvenioPayment, canonicalizePaymentMethod } = require('./convenioHelper');
+const catalogSearch = require('./catalogSearch');
 const {
   normalizeSearchText,
   canonicalizeQueryTokens,
@@ -22,7 +23,155 @@ const {
   isInternalCodeOnlyDesc,
   formatProductCardCaption,
   parseMoneyVal
-} = require('./catalogSearch');
+} = catalogSearch;
+
+function checkConfusionCue(raw = '') {
+  if (typeof catalogSearch.isConfusionOrClarificationCue === 'function') {
+    return Boolean(catalogSearch.isConfusionOrClarificationCue(raw));
+  }
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  if (/^\?+$/.test(trimmed)) return true;
+  const norm = normalizeSearchText(trimmed);
+  if (!norm) return false;
+  if (/\b(preco|valor|custa|cerveja|refri|refrigerante|agua|coca|tem|vendem|horario|endereco)\b/.test(norm)) {
+    return false;
+  }
+  return /^(?:qu[eê]+|o\s*q(?:u[eê]+)?|qq|q|como\s+assim|cm\s+assim|hein+|h[aã]n+|ahn+|n(?:ao)?\s+entendi(?:\s+nada)?)$/.test(norm) ||
+    /^oi\s*\?+$/.test(trimmed.toLowerCase());
+}
+
+function checkOrderCorrectionOrCancelCue(raw = '') {
+  if (typeof catalogSearch.isOrderCorrectionOrCancelCue === 'function') {
+    return Boolean(catalogSearch.isOrderCorrectionOrCancelCue(raw));
+  }
+  const norm = normalizeSearchText(raw);
+  if (!norm) return false;
+  return /\b(na\s+verdade|na\s+vdd|troca(?:r)?\s+(?:por|para|pra)|tira(?:r)?|remove(?:r)?|esquece|deixa\s+quieto|deixa\s+pra\s+la|mudei\s+de\s+ideia|cancela(?:r)?|desisto|desisti|nao\s+quero\s+mais|n\s+quero\s+mais|(?:bota|poe|coloca|quero|manda)?\s*so\s+\d+|muda(?:r)?\s+(?:para|pra)|ao\s+inves)\b/.test(norm);
+}
+
+function isPureCancelCue(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm || norm.length > 60) return false;
+  return /^(?:(?:ah|ai|olha|deixa|pode)\s+)?(?:esquece(?:\s+(?:o\s+pedido|tudo|isso))?|deixa\s+(?:quieto|pra\s+la)(?:\s+(?:o\s+pedido|tudo|isso))?|mudei\s+de\s+ideia|desist[io]|(?:nao|n)\s+quero\s+mais|cancela(?:r)?(?:\s+(?:o\s+pedido|tudo|isso|esse|a[ií]))?)$/.test(norm);
+}
+
+function isBareOptionModifierMessage(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return false;
+  const wordCount = norm.split(/\s+/).filter(Boolean).length;
+  if (wordCount > 6) return false;
+  return /^(?:(?:quero|pode\s+ser|manda|me\s+ve|prefiro|escolho|leva|vou\s+querer|fica(?:\s+com)?)\s+)?(?:(?:a|o|em|de|da|do)\s+)*(?:vidro|garrafa\s+de\s+vidro|descartavel|retornavel|pet|plastico|lata|latao|long\s*neck|garrafa|zero|normal|tradicional|comum|com\s+gas|sem\s+gas|gelad[ao]|natural|quente|primeir[ao]|segund[ao]|terceir[ao]|ultim[ao]|mais\s+barat[ao]|mais\s+car[ao]|maior|menor|ess[ae](?:\s+(?:msm|mesmo|ai|da\s+foto))?|qualquer\s+um[a]?|tanto\s+faz|pode\s+ser|essa\s+da\s+foto)(?:\s+(?:por\s+favor|pfv|msm|mesmo|entao|ai|pra\s+mim|no\s+pix|em\s+dinheiro|no\s+cartao|no\s+convenio))?$/.test(norm);
+}
+
+function deduplicateIdenticalSkusFallback(products = []) {
+  if (!Array.isArray(products) || products.length <= 1) return Array.isArray(products) ? products.slice() : [];
+  const noiseTokens = new Set([
+    'galao', 'garrafa', 'agua', 'mineral', 'de', 'da', 'do', 'das', 'dos',
+    'un', 'und', 'unidade', 'unidades', 'lt', 'l', 'litro', 'litros', 'ml'
+  ]);
+  const pickPreferred = (a, b) => {
+    const aImg = Boolean(a?.imageUrl);
+    const bImg = Boolean(b?.imageUrl);
+    if (aImg !== bImg) return aImg ? a : b;
+    const aMeta = (a?.pixPrice ? 1 : 0) + (a?.description && !isInternalCodeOnlyDesc(a.description) ? 1 : 0);
+    const bMeta = (b?.pixPrice ? 1 : 0) + (b?.description && !isInternalCodeOnlyDesc(b.description) ? 1 : 0);
+    if (aMeta !== bMeta) return aMeta > bMeta ? a : b;
+    const aLen = String(a?.name || '').trim().length;
+    const bLen = String(b?.name || '').trim().length;
+    if (aLen !== bLen) return aLen < bLen ? a : b;
+    return a;
+  };
+  const byKey = new Map();
+  const order = [];
+  for (const p of products) {
+    if (!p || !p.name) continue;
+    const norm = normalizeSearchText(p.name)
+      .replace(/\b(?:acqua|acua)\s*vita\b/g, 'aquavita')
+      .replace(/\b(?:acqua|acua)\s*tuba\b/g, 'aquatuba');
+    const sizes = Array.from(new Set(extractSizes(p.name))).sort();
+    const sizeSet = new Set(sizes);
+    const toks = canonicalizeQueryTokens(norm)
+      .map(t => t === 'acquatuba' ? 'aquatuba' : (t === 'acquavita' ? 'aquavita' : t))
+      .filter(t => t.length >= 2 && !noiseTokens.has(t) && !sizeSet.has(t) && !/^\d+(?:\.\d+)?(ml|l|lt|litro|litros|kg|g)$/.test(t));
+    const coreKey = Array.from(new Set(toks)).sort().join('_');
+    const priceVal = parseMoneyVal(p.price || '');
+    const flags = [
+      hasZeroFlag(p.name) ? 'z' : '',
+      hasRetornavelFlag(p.name) ? 'r' : '',
+      hasComGasFlag(p.name) ? 'cg' : '',
+      hasSemGasFlag(p.name) ? 'sg' : '',
+      /\bvidro\b/.test(norm) ? 'v' : '',
+      /\bdescartav/.test(norm) ? 'd' : '',
+      /\blatao\b/.test(norm) ? 'ltn' : (/\blata\b/.test(norm) ? 'lt' : ''),
+      /\blong\s*neck\b/.test(norm) ? 'ln' : ''
+    ].join('.');
+    const avail = p.availability || 'disponivel';
+    if (!coreKey || !Number.isFinite(priceVal)) {
+      const uniqueKey = `id:${p.id || order.length}`;
+      order.push(uniqueKey);
+      byKey.set(uniqueKey, p);
+      continue;
+    }
+    const key = `${coreKey}|${sizes.join(',')}|${flags}|${priceVal.toFixed(2)}|${avail}`;
+    if (byKey.has(key)) {
+      byKey.set(key, pickPreferred(byKey.get(key), p));
+    } else {
+      byKey.set(key, p);
+      order.push(key);
+    }
+  }
+  return order.map(k => byKey.get(k));
+}
+
+function dedupIdenticalPromptSkus(products = []) {
+  if (typeof catalogSearch.deduplicateIdenticalSkus === 'function') {
+    return catalogSearch.deduplicateIdenticalSkus(products);
+  }
+  return deduplicateIdenticalSkusFallback(products);
+}
+
+function checkCourtesyOrAck(raw = '') {
+  if (isCourtesyOrAckMessage(raw)) return true;
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  const withoutEmoji = trimmed.replace(/[\p{Extended_Pictographic}\uFE0F\u200D\s]+/gu, '');
+  if (!withoutEmoji) return true;
+  const norm = normalizeSearchText(trimmed);
+  if (!norm) return false;
+  return /^(?:(?:show|top|blz|beleza|otimo|perfeito|fechado|fechou|valeu|vlw|tmj|flw|obg|obgd|obrigad[oa]|muito\s+obrigad[oa]|pfv|por\s+favor|ok|okay|ta\s+bom|tudo\s+bem|tranquilo|maravilha|combinado|boa|isso|certo|aham|uhum|kkk+|rs(?:rs)*|haha+(?:ha)*|hehe+(?:he)*|hue+)(?:\s+|$)){1,4}$/.test(norm);
+}
+
+function buildDedupedItemAnalysisPromptBlock(itemAnalysis) {
+  const items = Array.isArray(itemAnalysis?.items) ? itemAnalysis.items : [];
+  if (items.length === 0) return String(itemAnalysis?.summaryPromptBlock || '');
+  const lines = [];
+  const availItems = items.filter(it => it.status === 'available' || it.status === 'low_stock');
+  const soldItems = items.filter(it => it.status === 'sold_out');
+  const missingItems = Array.isArray(itemAnalysis?.missingItems) ? itemAnalysis.missingItems : [];
+  if (availItems.length > 0) {
+    lines.push('✅ JÁ CADASTRADOS E DISPONÍVEIS (PROIBIDO "vou verificar" ou "não temos"! Confirme com preço real!):');
+    for (const it of availItems) {
+      const deduped = dedupIdenticalPromptSkus(it.matches || []).slice(0, 3);
+      const desc = deduped.map(p => `[ID: ${p.id}] ${p.name} (${p.price ? `R$ ${p.price}` : 'Sob consulta'}${p.pixPrice ? ` | Pix: R$ ${p.pixPrice}` : ''} | ${p.availability === 'ultimas_unidades' ? 'ÚLTIMAS UNIDADES' : 'DISPONÍVEL'})`).join(' ; ');
+      lines.push(`  • "${it.requested}" -> ${desc}`);
+    }
+  }
+  if (soldItems.length > 0) {
+    lines.push('⚠️ ESGOTADOS NO MENU:');
+    for (const it of soldItems) {
+      const deduped = dedupIdenticalPromptSkus(it.matches || []).slice(0, 2);
+      lines.push(`  • "${it.requested}" -> ${deduped.map(p => p.name).join(' ; ')}`);
+    }
+  }
+  if (missingItems.length > 0) {
+    lines.push('❓ NÃO ENCONTRADOS (SOMENTE estes vão para o dono!):');
+    for (const m of missingItems) {
+      lines.push(`  • "${m.requested}"`);
+    }
+  }
+  return lines.join('\n');
+}
 
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_WHISPER_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
@@ -713,6 +862,7 @@ function isFreshValidPendingStockCheck(pendingStockCheck) {
   if (!pendingStockCheck || !pendingStockCheck.itemName) return false;
   if (pendingStockCheck.status === 'owner_confirmed') return true;
   if (pendingStockCheck.status !== 'awaiting_owner') return false;
+  if (checkConfusionCue(pendingStockCheck.itemName)) return false;
   if (pendingStockCheck.kind !== 'faq' && isSuspiciousStockItemLabel(pendingStockCheck.itemName)) {
     return false;
   }
@@ -766,7 +916,7 @@ function buildStructuredMultiItemReply(itemAnalysis, customerName = 'Cliente') {
 async function generateAssistantReply(args) {
   const out = await generateAssistantReplyInner(args);
   const dontRules = String(args?.workspace?.business?.dontRules || '');
-  if (out && out.reply && /\b(nao|n|sem|nunca|evit\w*|proibid\w*)\b[^.\n]{0,25}\bemoj/i.test(dontRules)) {
+  if (out && out.reply && /\b(nao|n|sem|nunca|evit\w*|proibid\w*|zero|jamais)\b[^.\n]{0,25}\bemoj/i.test(dontRules)) {
     out.reply = String(out.reply)
       .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]+/gu, '')
       .replace(/[ \t]{2,}/g, ' ')
@@ -822,8 +972,15 @@ async function generateAssistantReplyInner({
   });
   const classification = retrieval.classification;
   const queryIntent = classification.intent;
+  const filteredHistory = (history || [])
+    .filter(m => m && m.text && !isUntranscribedAudioPlaceholder(m));
+  const hasRealHistory = filteredHistory.length > 0;
   const isMetaComplaint = Boolean(classification.isMetaComplaint || isMetaOrComplaintMessage(incomingText));
-  const isCourtesyAck = Boolean(classification.isCourtesyAck || isCourtesyOrAckMessage(incomingText));
+  const isCourtesyAck = Boolean(classification.isCourtesyAck || checkCourtesyOrAck(incomingText));
+  const isConfusionCue = checkConfusionCue(incomingText);
+  const isPureCancel = isPureCancelCue(incomingText);
+  const isOrderCorrection = Boolean(recentOpenOrder && checkOrderCorrectionOrCancelCue(incomingText) && !isPureCancel);
+  const isBareOptionFollowUp = hasRealHistory && isBareOptionModifierMessage(incomingText);
   const isExplicitPhotoRequest = Boolean(classification.isExplicitPhotoRequest);
   const isOwnerConfirmedItem = matchesOwnerConfirmedStockCheck(incomingText, effectivePendingStockCheck);
   const openOrderFollowUp = isOpenOrderFollowUp(incomingText, recentOpenOrder);
@@ -834,6 +991,9 @@ async function generateAssistantReplyInner({
     !retrieval.isFollowUpResolved &&
     !isMetaComplaint &&
     !isCourtesyAck &&
+    !isConfusionCue &&
+    !isPureCancel &&
+    !isBareOptionFollowUp &&
     !['greeting', 'store_info', 'payment_info', 'catalog_overview', 'meta_complaint'].includes(queryIntent)
   );
   const itemAnalysis = shouldRunItemAnalysis
@@ -846,7 +1006,7 @@ async function generateAssistantReplyInner({
   );
 
   const learnedFaq = Array.isArray(biz.learnedFaq) ? biz.learnedFaq : [];
-  const rawLearnedMatch = (!openOrderFollowUp && queryIntent !== 'order_candidate' && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && !isMultiOrContinued)
+  const rawLearnedMatch = (!openOrderFollowUp && !isConfusionCue && !isPureCancel && !isBareOptionFollowUp && queryIntent !== 'order_candidate' && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && !isMultiOrContinued)
     ? findMatchingLearnedFaq(learnedFaq, incomingText)
     : null;
   const learnedMatch = (rawLearnedMatch && rawLearnedMatch.entry?.kind === 'stock' && strictCatalogMatch)
@@ -902,12 +1062,14 @@ async function generateAssistantReplyInner({
     };
   }
 
-  // Deterministic recovery for meta-complaints ("vc n tem acesso a todos os produtos", "te fiz uma pergunta", "vc n respondeu")
+  // Meta-complaints: keep deterministic_meta ONLY for explicit catalog-access asks (E2) or when there is no history (E7).
+  // Keep deterministic_meta_recovery when a prior catalog query went unanswered / got a bogus stock_check (E3).
+  // Otherwise, let the LLM read the real conversation history (with carried-forward products) and respond directly!
   if (queryIntent === 'meta_complaint' && !openOrderFollowUp) {
     const normIn = normalizeSearchText(incomingText);
     const isAccessAsk = /\b(acesso|todos\s+os\s+produtos|todo\s+o\s+catalogo|nao\s+tem\s+acesso|n\s+tem\s+acesso|sem\s+acesso|produtos)\b/.test(normIn);
     if (!isAccessAsk) {
-      const unanswered = findLastUnansweredCatalogQuery(products, history);
+      const unanswered = findLastUnansweredCatalogQuery(products, filteredHistory);
       if (unanswered) {
         const detAns = buildDeterministicCatalogReply({
           products,
@@ -937,28 +1099,30 @@ async function generateAssistantReplyInner({
         };
       }
     }
-    const detMeta = buildDeterministicCatalogReply({
-      products,
-      retrieval,
-      customerName,
-      business: biz,
-      whatsapp: workspace.whatsapp || {},
-      incomingText
-    });
-    return {
-      intentType: 'lead',
-      queryIntent: 'meta_complaint',
-      isExplicitPhotoRequest: false,
-      reply: detMeta.reply,
-      leadStatus: 'morno',
-      leadSummary: detMeta.leadSummary,
-      matchedProducts: [],
-      pendingStockCheck: null,
-      detectedOrder: null,
-      detectedAppointment: null,
-      detectedProductInterest: null,
-      model: 'deterministic_meta'
-    };
+    if (isAccessAsk || !hasRealHistory) {
+      const detMeta = buildDeterministicCatalogReply({
+        products,
+        retrieval,
+        customerName,
+        business: biz,
+        whatsapp: workspace.whatsapp || {},
+        incomingText
+      });
+      return {
+        intentType: 'lead',
+        queryIntent: 'meta_complaint',
+        isExplicitPhotoRequest: false,
+        reply: detMeta.reply,
+        leadStatus: 'morno',
+        leadSummary: detMeta.leadSummary,
+        matchedProducts: [],
+        pendingStockCheck: null,
+        detectedOrder: null,
+        detectedAppointment: null,
+        detectedProductInterest: null,
+        model: 'deterministic_meta'
+      };
+    }
   }
 
   // Short-circuit deterministically on broad category/brand lists (ONLY single-item requests — never truncate multi-item queries!)
@@ -1006,6 +1170,9 @@ async function generateAssistantReplyInner({
     !learnedMatch &&
     !isMetaComplaint &&
     !isCourtesyAck &&
+    !isConfusionCue &&
+    !isBareOptionFollowUp &&
+    !isPureCancel &&
     !['store_info', 'payment_info', 'greeting', 'catalog_overview', 'meta_complaint'].includes(queryIntent)
   ) {
     const det = buildDeterministicCatalogReply({
@@ -1033,11 +1200,10 @@ async function generateAssistantReplyInner({
   }
 
   const openOrderHintBlock = recentOpenOrder
-    ? `\nPEDIDO EM ABERTO DESTE CLIENTE (#${String(recentOpenOrder.orderNumber || 1).padStart(3, '0')}):
+    ? `\nPEDIDO EM ABERTO (#${String(recentOpenOrder.orderNumber || 1).padStart(3, '0')}):
 - Itens: ${(recentOpenOrder.items || []).map(it => `${it.qty}x ${it.product} (R$ ${it.unitPrice})`).join(', ')}
-- Pagamento atual: ${recentOpenOrder.paymentMethod || 'A combinar'}
-- Endereço atual: ${recentOpenOrder.deliveryAddress || 'A confirmar'}
-(ATENÇÃO: os itens deste pedido em aberto JÁ ESTÃO VALIDADOS no catálogo! PROIBIDO abrir "stock_check" para eles! Se o cliente estiver informando endereço, forma de pagamento, convênio/marcar ou acrescentando itens a ESTE pedido, retorne OBRIGATORIAMENTE "intentType": "order" com "isUpdateToOpenOrder": true, preservando os itens e "matchedProductIds": []!)`
+- Pagamento: ${recentOpenOrder.paymentMethod || 'A combinar'} | Endereço: ${recentOpenOrder.deliveryAddress || 'A confirmar'}
+(Itens já validados — PROIBIDO "stock_check" para eles! Ao atualizar endereço/pagamento/convênio ou corrigir itens/qtd, use "intentType":"order" com "isUpdateToOpenOrder":true e "matchedProductIds":[].)`
     : '';
 
   const clientHistoryBlock = matchedClient
@@ -1080,8 +1246,8 @@ ${(matchedClient.items || []).length > 0
   });
 
   // For greeting / store_info / payment_info (when not updating an open order), send NO catalog items so LLM never dumps products unasked!
-  const isNonCatalogIntent = !openOrderFollowUp && ['greeting', 'store_info', 'payment_info'].includes(queryIntent);
-  const openOrderCatalogItems = openOrderFollowUp ? resolveOpenOrderCatalogItems(products, recentOpenOrder) : [];
+  const isNonCatalogIntent = !openOrderFollowUp && !isOrderCorrection && ['greeting', 'store_info', 'payment_info'].includes(queryIntent);
+  const openOrderCatalogItems = (openOrderFollowUp || isOrderCorrection) ? resolveOpenOrderCatalogItems(products, recentOpenOrder) : [];
   const promptProducts = isNonCatalogIntent
     ? []
     : (() => {
@@ -1101,69 +1267,88 @@ ${(matchedClient.items || []).length > 0
             merged.push(op);
           }
         }
-        // Prevent catalog blindness on short reactions/follow-ups ("QUE", "VIDRO", "DESCARTAVEL", "SIM")
-        if (merged.length === 0 && !retrieval.isOutOfMenu && Array.isArray(history) && history.length > 0) {
+        // Prevent catalog blindness on short reactions/follow-ups/meta-complaints ("QUE", "VIDRO", "DESCARTAVEL", "EU TE FIZ UMA PERGUNTA, OQUE")
+        const canCarryForward = isMetaComplaint || isConfusionCue || isBareOptionFollowUp || !retrieval.isOutOfMenu;
+        if (merged.length === 0 && canCarryForward && hasRealHistory) {
           const activeList = products.filter(p => p && p.active !== false);
           const byId = new Map(activeList.map(p => [String(p.id), p]));
-          const lastAsst = [...history].reverse().find(m => m && m.sender === 'assistant');
-          const prevCards = Array.isArray(lastAsst?.productCards) ? lastAsst.productCards : (Array.isArray(lastAsst?.matchedProducts) ? lastAsst.matchedProducts : []);
-          for (const pc of prevCards) {
-            const found = byId.get(String(pc?.id || ''));
-            if (found && !seenIds.has(found.id)) {
-              seenIds.add(found.id);
-              merged.push(found);
-            }
-          }
-          if (merged.length === 0 && lastAsst?.text) {
-            const rNorm = normalizeSearchText(lastAsst.text);
-            for (const p of activeList) {
-              const pNorm = normalizeSearchText(p.name || '');
-              if (pNorm.length >= 6 && rNorm.includes(pNorm) && !seenIds.has(p.id)) {
-                seenIds.add(p.id);
-                merged.push(p);
-              }
-            }
-          }
-          if (merged.length === 0) {
-            const prevCust = [...history].reverse().find(m => m && m.sender === 'customer' && m.text && normalizeSearchText(m.text) !== normalizeSearchText(incomingText));
-            if (prevCust?.text) {
-              const prevAnalysis = analyzeRequestedItemsAgainstCatalog(activeList, { incomingText: prevCust.text, history: [] });
-              for (const ap of (prevAnalysis.allCandidates || [])) {
-                if (ap && ap.id && !seenIds.has(ap.id)) {
-                  seenIds.add(ap.id);
-                  merged.push(ap);
+          const normIncoming = normalizeSearchText(incomingText);
+          const lookbackStart = Math.max(0, filteredHistory.length - 6);
+          let foundFromCards = false;
+          let foundFromCustomer = false;
+          for (let i = filteredHistory.length - 1; i >= lookbackStart && !foundFromCards && !foundFromCustomer; i--) {
+            const msg = filteredHistory[i];
+            if (!msg || !msg.text) continue;
+            if (msg.sender === 'assistant') {
+              const prevCards = Array.isArray(msg.productCards) ? msg.productCards : (Array.isArray(msg.matchedProducts) ? msg.matchedProducts : []);
+              let addedCards = 0;
+              for (const pc of prevCards) {
+                const found = byId.get(String(pc?.id || ''));
+                if (found && !seenIds.has(found.id)) {
+                  seenIds.add(found.id);
+                  merged.push(found);
+                  addedCards += 1;
                 }
+              }
+              if (addedCards > 0) {
+                foundFromCards = true;
+              } else {
+                const rNorm = normalizeSearchText(msg.text);
+                for (const p of activeList) {
+                  const pNorm = normalizeSearchText(p.name || '');
+                  if (pNorm.length >= 6 && rNorm.includes(pNorm) && !seenIds.has(p.id)) {
+                    seenIds.add(p.id);
+                    merged.push(p);
+                  }
+                }
+              }
+            } else if (msg.sender === 'customer') {
+              const mNorm = normalizeSearchText(msg.text);
+              if (!mNorm || mNorm === normIncoming) continue;
+              if (checkConfusionCue(msg.text) || isMetaOrComplaintMessage(msg.text) || checkCourtesyOrAck(msg.text) || isPureCancelCue(msg.text) || isBareOptionModifierMessage(msg.text)) {
+                continue;
+              }
+              const prevAnalysis = analyzeRequestedItemsAgainstCatalog(activeList, { incomingText: msg.text, history: [] });
+              const cands = prevAnalysis.allCandidates || [];
+              if (cands.length > 0) {
+                for (const ap of cands) {
+                  if (ap && ap.id && !seenIds.has(ap.id)) {
+                    seenIds.add(ap.id);
+                    merged.push(ap);
+                  }
+                }
+                foundFromCustomer = true;
               }
             }
           }
         }
-        return merged.slice(0, 20);
+        return dedupIdenticalPromptSkus(merged).slice(0, 20);
       })();
 
   const itemAnalysisBlock = (!isNonCatalogIntent && itemAnalysis?.summaryPromptBlock)
-    ? `\nANÁLISE PRÉVIA OBRIGATÓRIA DO CATÁLOGO${itemAnalysis.usedHistoryContext ? ' (incluindo o pedido recente do cliente na mensagem anterior!)' : ''}:\n${itemAnalysis.summaryPromptBlock}\n(ATENÇÃO: antes de escrever "reply", confira CADA item acima! Tudo que estiver em "✅ JÁ CADASTRADOS E DISPONÍVEIS" DEVE ser confirmado imediatamente com preço e status — PROIBIDO jogar esses itens em "vou verificar"!)`
+    ? `\nANÁLISE PRÉVIA DO CATÁLOGO${itemAnalysis.usedHistoryContext ? ' (c/ msg anterior)' : ''}:\n${buildDedupedItemAnalysisPromptBlock(itemAnalysis)}\n(Itens em "✅ JÁ CADASTRADOS" devem ser confirmados com preço real — PROIBIDO mandar para "vou verificar"!)`
     : '';
 
   const catalogBlock = isNonCatalogIntent
-    ? '(Não liste produtos do catálogo nesta resposta — responda apenas à saudação, dados da loja ou formas de pagamento solicitadas.)'
+    ? '(Não liste produtos nesta resposta — responda apenas saudação, dados da loja ou pagamento.)'
     : (promptProducts.length > 0
-        ? `CATÁLOGO ESTRITAMENTE FILTRADO PARA ESTA PERGUNTA (${promptProducts.length} item(ns) de ${products.length} cadastrados):\n` +
+        ? `CATÁLOGO FILTRADO (${promptProducts.length}/${products.length} ativos):\n` +
           promptProducts.map((p, idx) => {
             const availMap = {
               disponivel: 'DISPONÍVEL',
               ultimas_unidades: 'ÚLTIMAS UNIDADES',
-              esgotado: 'ESGOTADO (indisponível no momento — sugira outro item disponível da mesma marca/categoria)'
+              esgotado: 'ESGOTADO (sugira similar da mesma marca/categoria)'
             };
             const statusStr = availMap[p.availability] || 'DISPONÍVEL';
             const priceStr = p.price ? `R$ ${p.price}` : 'Sob consulta';
-            const pixStr = p.pixPrice ? ` | No Pix: R$ ${p.pixPrice}` : '';
-            const linkStr = p.checkoutUrl ? ` | Link de compra/Pix: ${p.checkoutUrl}` : '';
-            const descStr = (p.description && !isInternalCodeOnlyDesc(p.description)) ? ` | Descrição: ${p.description}` : '';
+            const pixStr = p.pixPrice ? ` | Pix: R$ ${p.pixPrice}` : '';
+            const linkStr = p.checkoutUrl ? ` | Link: ${p.checkoutUrl}` : '';
+            const descStr = (p.description && !isInternalCodeOnlyDesc(p.description)) ? ` | Desc: ${p.description}` : '';
             const photoTag = p.imageUrl ? ' [TEM FOTO]' : '';
-            return `${idx + 1}. [ID: ${p.id}]${photoTag} [${p.category || 'Produto'}] ${p.name} | Preço: ${priceStr}${pixStr} | Status: ${statusStr}${descStr}${linkStr}`;
+            return `${idx + 1}. [ID: ${p.id}]${photoTag} [${p.category || 'Produto'}] ${p.name} | ${priceStr}${pixStr} | ${statusStr}${descStr}${linkStr}`;
           }).join('\n')
         : (retrieval.categorySummary
-            ? `(Nenhum item específico filtrado ainda. Categorias disponíveis na loja: ${retrieval.categorySummary}. Pergunte qual produto, marca ou tamanho o cliente procura — NÃO invente produtos nem cite horário/endereço.)`
+            ? `(Nenhum item filtrado. Categorias: ${retrieval.categorySummary}. Pergunte qual produto/marca/tamanho o cliente procura — sem inventar itens nem citar horário/endereço.)`
             : (biz.servicesAndPrices || 'Consulte valores no atendimento.')));
 
   const companyPhoneLines = [];
@@ -1179,126 +1364,94 @@ ${(matchedClient.items || []).length > 0
     companyPhoneLines.push(`  • ${lbl || 'Telefone adicional'}: ${rawNum}`);
   }
   const companyPhonesBlock = companyPhoneLines.length > 0
-    ? `\n- Telefones oficiais de contato da empresa (NUNCA invente números):\n${companyPhoneLines.join('\n')}`
+    ? `\n- Telefones oficiais (NUNCA invente):\n${companyPhoneLines.join('\n')}`
     : '';
 
   const isBroadListQuery = ['category_list', 'brand_list'].includes(queryIntent);
 
   const learnedKnowledgeBlock = learnedFaq.length > 0
-    ? `\n- CONHECIMENTO APRENDIDO COM O DONO (respostas oficiais já confirmadas — USE diretamente e NUNCA pergunte ao dono de novo!):\n` +
+    ? `\n- CONHECIMENTO APRENDIDO (USE direto, NÃO pergunte ao dono de novo):\n` +
       learnedFaq.slice(-45).map((it, idx) => {
         if (it.kind === 'stock') {
           const st = it.available ? `DISPONÍVEL${it.price ? ` — R$ ${it.price}` : ''}` : 'INDISPONÍVEL (última resposta do dono)';
           return `  ${idx + 1}. [Estoque] ${it.itemName || it.q}: ${st}${it.a ? ` | ${it.a}` : ''}`;
         }
-        return `  ${idx + 1}. Pergunta: "${it.q}" -> Resposta oficial: "${it.a}"`;
+        return `  ${idx + 1}. "${it.q}" -> "${it.a}"`;
       }).join('\n')
     : '';
 
   const doRulesText = String(biz.doRules || '').trim();
   const dontRulesText = String(biz.dontRules || '').trim();
   const ownerRulesBlock = [
-    doRulesText ? `\n- ✅ O QUE FAZER (INSTRUÇÕES OBRIGATÓRIAS DO DONO):\n${doRulesText}` : '',
-    dontRulesText ? `\n- 🚫 O QUE NUNCA FAZER (PROIBIÇÕES ABSOLUTAS DO DONO — SIGA À RISCA):\n${dontRulesText}` : ''
+    doRulesText ? `\n- O QUE FAZER (DONO):\n${doRulesText}` : '',
+    dontRulesText ? `\n- O QUE NUNCA FAZER (PROIBIÇÃO ABSOLUTA DO DONO):\n${dontRulesText}` : ''
   ].join('');
 
-  const systemPrompt = `Você é ${biz.assistantName || 'Clara'}, atendente virtual inteligente de WhatsApp da empresa "${biz.name || 'Nosso Negócio'}" (Segmento: ${biz.niche || 'Atendimento'}).
+  const systemPrompt = `Você é ${biz.assistantName || 'Clara'}, atendente virtual inteligente de WhatsApp da "${biz.name || 'Nosso Negócio'}" (${biz.niche || 'Atendimento'}).
 Hoje é ${todayStr}.
 
-DADOS OFICIAIS DO NEGÓCIO (USE APENAS ESTAS INFORMAÇÕES — NUNCA INVENTE PREÇOS, ESTOQUE OU REGRAS):
-- SÓ mencione horário, endereço ou telefone se o cliente PERGUNTAR explicitamente sobre horário, endereço ou telefone! PROIBIDO citar horário/endereço em respostas de produto, categoria ou pedido.
-- Horário de funcionamento: ${biz.hours || 'Segunda a Sexta, 09h às 18h'}
-- Endereço / Atendimento: ${biz.address || 'Conforme informado'}${companyPhonesBlock}
-- CATÁLOGO OFICIAL PARA ESTA PERGUNTA:
+DADOS OFICIAIS (use APENAS isto; nunca invente preços, estoque, prazos ou regras):
+- Só cite horário, endereço ou telefone se o cliente perguntar explicitamente.
+- Horário: ${biz.hours || 'Segunda a Sexta, 09h às 18h'} | Endereço: ${biz.address || 'Conforme informado'}${companyPhonesBlock}
+- CATÁLOGO:
 ${catalogBlock}${itemAnalysisBlock}
-- Formas de pagamento aceitas: *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*.
-- Perguntas Frequentes / Regras:
+- Pagamento: *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*.
+- FAQ/Regras:
 ${biz.faq || 'Atendimento rápido e personalizado.'}${learnedKnowledgeBlock}${ownerRulesBlock}
-- Tom de voz desejado: ${biz.tone || 'Simpática, humana, clara e objetiva'}${clientHistoryBlock}${openOrderHintBlock}${pendingStockBlock}
+- Tom: ${biz.tone || 'Simpática, humana, clara e objetiva'}${clientHistoryBlock}${openOrderHintBlock}${pendingStockBlock}
 
-REGRAS OBRIGATÓRIAS DO CATÁLOGO E FOTOS:
-1. Em consultas amplas de categoria ou marca (ex: "refrigerantes", "cervejas", "quais cocas você tem"), mantenha a lista ENXUTA: no máximo 8 a 10 opções principais (uma linha curta por item: "• *Nome* — R$ XX,XX"), avise se houver mais opções e pergunte qual tamanho/opção o cliente prefere (para o JSON nunca truncar!).${isBroadListQuery && !isExplicitPhotoRequest ? ' Como o cliente NÃO pediu foto agora, deixe "matchedProductIds": [].' : ''}
-2. Quando o cliente perguntar sobre 1 a 3 produtos específicos, responda em lista organizada com "•":
-   📦 *Nome do Produto*
-   • Preço: R$ XX,XX
-   • No Pix: R$ XX,XX (inclua SOMENTE se cadastrado!)
-   • Descrição: (copie fielmente se cadastrada!)
-   • Status: Disponível / Últimas unidades / Esgotado
-   • Link: https://... (inclua SOMENTE se cadastrado!)
-3. REGRAS ESTRITAS DE "matchedProductIds":
-   - NUNCA retorne um ID de produto ZERO quando estiver listando um produto normal!
-   - NUNCA retorne um ID que NÃO esteja explicitamente listado no texto da sua "reply"!
-   - NUNCA liste produtos de outra marca ou categoria que o cliente não pediu!
-   - Máximo 3 IDs exatos (somente em consultas de produto específico ou quando o cliente pedir foto explicitamente).
-   - Se o produto tiver [TEM FOTO], NUNCA diga "não consigo enviar foto" e NUNCA escreva "(imagem será enviada automaticamente)".
-4. REGRA DE OURO — RACIOCINE ITEM POR ITEM ANTES DE RESPONDER (NUNCA INVENTE, NUNCA CHUTE!):
-   - Primeiro preencha o campo "analysis" avaliando CADA item citado pelo cliente (incluindo mensagens anteriores imediatas se a atual for continuação como "Pra mim" ou "Esses"): marque "available", "low_stock", "sold_out" ou "not_found".
-   - Se o cliente pedir VÁRIOS itens misturados (alguns no catálogo e outros não): CONFIRME imediatamente todos os itens que JÁ estão cadastrados e disponíveis (com nome e preço real!), avise os esgotados se houver, e coloque SOMENTE os itens "not_found" em "pendingStockCheck"! PROIBIDO jogar itens disponíveis dentro de "vou verificar"!
-   - Se o cliente perguntar, pedir ou encomendar QUALQUER produto/marca/sabor que NÃO esteja no catálogo nem no CONHECIMENTO APRENDIDO acima (exceto se já confirmado pelo dono na CONFIRMAÇÃO DO DONO!):
-     • NUNCA diga "não temos", "não vendemos", "não está no menu/catálogo", "não trabalhamos com", "acabou", "esgotado" ou "indisponível"!
-     • Responda que vai VERIFICAR com o dono/responsável se temos disponível e já retorna! (Ex: "Vou verificar aqui rapidinho se temos *[item pedido]* disponível e já te retorno! 😊")
-     • Retorne "intentType": "stock_check", "leadStatus": "aguardando_resposta", "detectedOrder": null, "matchedProductIds": [] e preencha "pendingStockCheck": { "kind": "stock", "itemName": "somente o(s) item(ns) não encontrado(s)", "qty": 1, "notes": "" }.
-     • NUNCA substitua o item pedido por outra marca do catálogo sem o cliente pedir!
-   - Se o cliente fizer QUALQUER pergunta ou dúvida que NÃO esteja claramente respondida nos DADOS OFICIAIS, nas FORMAS DE PAGAMENTO, no FAQ ou no CONHECIMENTO APRENDIDO (ex.: taxa/valor de entrega, frete por bairro, se entrega em tal lugar/cidade, desconto de atacado/fardo, se abre feriado, prazo de entrega, troca, fiado especial, encomenda de evento):
-     • NÃO invente e NÃO chute resposta!
-     • Retorne "intentType": "ask_owner", "leadStatus": "aguardando_resposta", "detectedOrder": null, "matchedProductIds": [], "pendingStockCheck": { "kind": "faq", "itemName": "resumo curto da dúvida (até 8 palavras)", "qty": 1, "notes": "" }, e na "reply" diga apenas que vai confirmar essa informação rapidinho e já retorna (sem inventar detalhes como "para o seu endereço" se o cliente não informou endereço)!
+INTELIGÊNCIA CONVERSACIONAL:
+- Confusão ("que", "que?", "oq", "o que", "?", "hein", "como assim", "não entendi"): o cliente não entendeu sua msg anterior. Peça desculpa rápida e reformule o ponto-chave/escolha em 1 frase curta e clara (ex.: "Desculpa, fiquei confuso! Só preciso saber se você quer a Coca 1L de Vidro (R$ 6,50) ou Descartável (R$ 8,75) para fechar."). NUNCA despeje categorias nem abra stock_check.
+- Reclamação/meta com histórico ("eu te fiz uma pergunta", "vc não respondeu", "para de repetir", "isso n foi oq eu pedi"): leia o histórico real e responda exatamente o que ficou pendente, com humildade e clareza.
+- Gírias, typos e falas curtas ("qto", "coquinha", "convenho", "piks", "na vdd bota só 2", "troca por", "tira", "esquece", "deixa quieto"): interprete a intenção humana naturalmente. Ao corrigir item/qtd/pagamento de pedido aberto, use "intentType":"order" com "isUpdateToOpenOrder":true; ao cancelar ("esquece"/"deixa quieto"/"mudei de ideia"), confirme com educação sem abrir stock_check.
+- Respostas curtas a opções já oferecidas ("vidro", "descartável", "lata", "zero", "normal", "pode ser", "essa", "a primeira", "a segunda"): resolva pelo histórico, sem stock_check/ask_owner.
+- Várias perguntas na mesma msg: responda cada uma de forma curta e em ordem.
+- SKUs iguais (mesma marca + volume + preço): trate como opção única; NUNCA pergunte "qual das duas?".
 
-CLASSIFICAÇÃO OBRIGATÓRIA DE "intentType":
-- "greeting" -> Apenas cumprimento inicial ("oi", "bom dia"). Responda curto e simpático, SEM listar produtos, SEM citar horário/endereço e com "matchedProductIds": [].
-- "store_info" -> Cliente perguntou explicitamente horário, endereço, localização ou telefone. Responda com os dados oficiais e "matchedProductIds": [].
-- "payment_info" -> Cliente perguntou formas de pagamento / Pix / Cartão / Convênio. Cite OBRIGATORIAMENTE *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*, com "matchedProductIds": [].
-- "stock_check" -> Há item fora do catálogo (não confirmado pelo dono/memória). Se também houver itens disponíveis no catálogo, CONFIRME os disponíveis na "reply" e coloque SOMENTE os ausentes em "pendingStockCheck"!
-- "ask_owner" -> Qualquer dúvida/pergunta cuja resposta você NÃO tem certeza absoluta pelos dados acima. "detectedOrder": null, "matchedProductIds": [].
-- "lead" -> Dúvida sobre produto/categoria/marca DO catálogo, pergunta já coberta pelo CONHECIMENTO APRENDIDO, consulta de preço ou pedido de foto. "detectedOrder": null.
-- "order" -> Cliente PEDIU / ENCOMENDOU / CONFIRMOU item do catálogo (ou item confirmado pelo dono/memória!) OU está passando endereço/pagamento de pedido em aberto!
-  Quando "intentType" for "order":
-  1. Deixe "matchedProductIds": [].
-  2. Preencha "detectedOrder" com itens (inclua "productId" exato do catálogo quando disponível, nome exato do catálogo, quantidade numérica e preço unitário real), forma de pagamento ("Pix", "Dinheiro", "Cartão", "Convênio (Marcar)" ou "A combinar"), endereço de entrega (se informado) e observações.
-  3. Se o cliente disser "convênio", "marcar", "marca aí", "anota na conta", "coloca no meu nome", "fiado", "pendura" ou "acerto depois", defina OBRIGATORIAMENTE "paymentMethod": "Convênio (Marcar)" e confirme na "reply" que ficará registrado no débito/convênio da ficha dele!
-  4. Se o cliente ainda NÃO informou como vai pagar, pergunte incluindo TODAS as opções: *Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*!
+CATÁLOGO E FOTOS:
+1. Lista ampla (categoria/marca): máx. 8–10 opções curtas ("• *Nome* — R$ XX,XX"), avise se houver mais e pergunte preferência.${isBroadListQuery && !isExplicitPhotoRequest ? ' Sem pedido de foto: deixe "matchedProductIds": [].' : ''}
+2. 1–3 produtos específicos: "📦 *Nome*\n• Preço: R$ XX,XX\n• No Pix: (só se houver)\n• Descrição: (fiel, só se houver)\n• Status: Disponível/Últimas unidades/Esgotado\n• Link: (só se houver)".
+3. "matchedProductIds": máx. 3 IDs exatos listados em "reply"; nunca Zero em busca normal, nunca marca/categoria não pedida. Se [TEM FOTO], nunca diga que não envia foto nem "(imagem será enviada automaticamente)".
+4. Raciocine item por item em "analysis" ANTES de "reply" (inclua msg anterior se for continuação como "Pra mim"):
+   - Misto (catálogo + fora): confirme TODOS disponíveis com preço real, avise esgotados e coloque SÓ "not_found" em "pendingStockCheck".
+   - Item fora do catálogo/memória (e não confirmado pelo dono): NUNCA diga "não temos/não vendemos/não está no menu/esgotado/indisponível" nem substitua a marca; diga que vai verificar com o dono e use "stock_check", "aguardando_resposta", "detectedOrder":null, "matchedProductIds":[], "pendingStockCheck":{"kind":"stock",...}.
+   - Dúvida sem resposta nos dados/FAQ/memória (frete, bairro, feriado, desconto atacado, prazo, troca, fiado especial): não chute; use "ask_owner", "aguardando_resposta", "detectedOrder":null, "matchedProductIds":[], "pendingStockCheck":{"kind":"faq","itemName":"resumo até 8 palavras"} e diga que vai confirmar rapidinho (sem inventar detalhes como "para o seu endereço" se não informado).
 
-RECURSOS ATIVOS NESTA CONTA:
-- Agendamento Automático: ${auto.smartScheduling?.enabled ? `ATIVO (Horários disponíveis: ${auto.smartScheduling.availableSlots || '09:00 às 18:00'}). Se o cliente pedir para agendar e informar dia e horário, confirme o agendamento de forma simpática e preencha "detectedAppointment" no JSON.` : 'DESATIVADO'}
-- Qualificação de Leads: ${auto.leadQualifier?.enabled ? `ATIVO. Tente descobrir naturalmente: ${auto.leadQualifier.questions || 'o que procura e para quando precisa'}.` : 'DESATIVADO'}
+INTENTS ("intentType"):
+- "greeting": oi inicial curto, sem produtos/horário/endereço, "matchedProductIds":[].
+- "store_info": perguntou horário/endereço/telefone. "matchedProductIds":[].
+- "payment_info": perguntou pagamento; cite *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*. "matchedProductIds":[].
+- "stock_check": item ausente do catálogo/memória (confirme os disponíveis se houver!). "detectedOrder":null, "matchedProductIds":[].
+- "ask_owner": dúvida sem resposta confirmada. "detectedOrder":null, "matchedProductIds":[].
+- "lead": consulta de produto/categoria/preço/foto ou resposta da memória. "detectedOrder":null.
+- "order": pediu/confirmou item do catálogo (ou confirmado) ou informou dados de pedido aberto. "matchedProductIds":[]; preencha "detectedOrder" (productId exato, nome, qty, unitPrice real). Sinônimos de convênio ("marcar", "anota", "fiado", "pendura", "no meu nome", "acerto depois") -> "paymentMethod":"Convênio (Marcar)" (confirme registro no débito). Sem pagamento, pergunte *Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*.
 
-REGRAS DE OURO DE WHATSAPP:
-1. Português do Brasil natural, caloroso e organizado. Use *negrito* simples e tópicos "•", sem ###.
-2. ${isAudio ? 'O cliente enviou um ÁUDIO transcrito automaticamente. Responda naturalmente sem dizer "recebi sua transcrição".' : 'Responda direto ao ponto.'}
-3. Nunca aceite descontos arbitrários ou produtos "de graça" pedidos pelo cliente — use sempre os preços reais do catálogo.
-4. "leadStatus": "pedido" (order), "aguardando_resposta" (stock_check ou ask_owner), "quente" (pediu Pix/pagamento ou fechamento), "morno" (dúvidas sobre produtos/horários), "novo" (oi inicial).
+RECURSOS:
+- Agendamento: ${auto.smartScheduling?.enabled ? `ATIVO (${auto.smartScheduling.availableSlots || '09:00 às 18:00'}); preencha "detectedAppointment" se dia/hora informados.` : 'DESATIVADO'}
+- Qualificação: ${auto.leadQualifier?.enabled ? `ATIVO (${auto.leadQualifier.questions || 'o que procura e para quando'}).` : 'DESATIVADO'}
 
-RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando cada item contra o catálogo antes de escrever "reply"):
+WHATSAPP:
+- PT-BR natural, *negrito* simples e "•", sem ###. ${isAudio ? 'Cliente enviou ÁUDIO transcrito; responda naturalmente sem mencionar transcrição.' : 'Direto ao ponto.'}
+- Nunca aceite desconto arbitrário ou "de graça"; mantenha preços reais.
+- "leadStatus": "pedido" (order), "aguardando_resposta" (stock_check/ask_owner), "quente" (pagamento/fechamento), "morno" (dúvidas), "novo" (oi).
+
+RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
 {
   "analysis": {
-    "customerGoal": "Resumo curto do que o cliente pediu (incluindo contexto imediato se aplicável)",
-    "items": [
-      { "requested": "item citado", "status": "available" | "low_stock" | "sold_out" | "not_found", "productId": "id_exato_ou_vazio", "price": "preco_real_ou_vazio" }
-    ]
+    "customerGoal": "resumo curto",
+    "items": [{ "requested": "item", "status": "available"|"low_stock"|"sold_out"|"not_found", "productId": "id_ou_vazio", "price": "preco_ou_vazio" }]
   },
-  "intentType": "lead" | "order" | "stock_check" | "ask_owner" | "store_info" | "greeting" | "payment_info",
-  "reply": "Mensagem organizada pronta para enviar no WhatsApp do cliente",
-  "leadStatus": "novo" | "morno" | "quente" | "aguardando_resposta" | "pedido",
-  "leadSummary": "Resumo curto em até 12 palavras",
-  "matchedProductIds": ["id_exato_do_produto_1"],
-  "pendingStockCheck": null ou {
-    "kind": "stock" | "faq",
-    "itemName": "SOMENTE o(s) item(ns) fora do catálogo OU resumo curto da dúvida",
-    "qty": 1,
-    "notes": "Detalhe se informado"
-  },
-  "detectedOrder": null ou {
-    "isUpdateToOpenOrder": false,
-    "items": [{ "productId": "id_exato_do_catalogo_ou_vazio", "product": "Nome exato do produto", "qty": 1, "unitPrice": "115,00" }],
-    "paymentMethod": "Pix" | "Dinheiro" | "Cartão" | "Convênio (Marcar)" | "A combinar",
-    "deliveryAddress": "Endereço ou retirada se informado, senão vazio",
-    "notes": "Troco, horário ou observação"
-  },
-  "detectedAppointment": null ou { "service": "nome do serviço", "date": "DD/MM/AAAA ou dia mencionado", "time": "HH:MM" },
-  "detectedProductInterest": null ou { "productName": "nome exato do produto/serviço de interesse", "price": "preço citado" }
+  "intentType": "lead"|"order"|"stock_check"|"ask_owner"|"store_info"|"greeting"|"payment_info",
+  "reply": "msg para WhatsApp",
+  "leadStatus": "novo"|"morno"|"quente"|"aguardando_resposta"|"pedido",
+  "leadSummary": "resumo até 12 palavras",
+  "matchedProductIds": ["id_exato"],
+  "pendingStockCheck": null ou { "kind": "stock"|"faq", "itemName": "só ausente ou dúvida", "qty": 1, "notes": "" },
+  "detectedOrder": null ou { "isUpdateToOpenOrder": false, "items": [{ "productId": "id_ou_vazio", "product": "Nome", "qty": 1, "unitPrice": "0,00" }], "paymentMethod": "Pix"|"Dinheiro"|"Cartão"|"Convênio (Marcar)"|"A combinar", "deliveryAddress": "", "notes": "" },
+  "detectedAppointment": null ou { "service": "", "date": "", "time": "" },
+  "detectedProductInterest": null ou { "productName": "", "price": "" }
 }`;
 
-  const filteredHistory = (history || [])
-    .filter(m => m && m.text && !isUntranscribedAudioPlaceholder(m));
   const recentMsgs = filteredHistory.slice(-8).map(m => ({
     role: m.sender === 'customer' ? 'user' : 'assistant',
     content: `${formatHistoryTimestampTag(m.timestamp)}${m.text}`
@@ -1401,8 +1554,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando c
       parsed.detectedProductInterest?.productName ||
       ''
     ).trim();
-    const isConfusionReaction = /^(?:qu[eê]+|o\s*qu[eê]+|como\s+assim|hein+|h[aã]n?|ahn+|nao\s+entendi|n\s+entendi|q|\?+)$/.test(normalizeSearchText(incomingText)) ||
-      /^\?+$/.test(String(incomingText || '').trim());
+    const isConfusionReaction = isConfusionCue;
     const stockItemIsActiveInCatalog = isKnownActiveCatalogItem(products, candidateStockItemLabel, recentOpenOrder) || (() => {
       if (!candidateStockItemLabel || (!candidateStockItemLabel.includes(',') && !/\s+e\s+/i.test(candidateStockItemLabel))) return false;
       const check = analyzeRequestedItemsAgainstCatalog(products, { incomingText: candidateStockItemLabel, history: [] });
@@ -1412,8 +1564,10 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando c
 
     const hasMultiCatalogHits = Boolean(isMultiOrContinued && itemAnalysis && (itemAnalysis.availableMatches.length > 0 || itemAnalysis.soldOutMatches.length > 0));
     const isAskOwnerDoubt = parsed.intentType === 'ask_owner' || rawStockCheck?.kind === 'faq';
-    const shouldTriggerAskOwner = !isConfusionReaction && !hasMultiCatalogHits && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !learnedMatch && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && isAskOwnerDoubt;
-    const shouldTriggerStockCheck = !isConfusionReaction && !hasMultiCatalogHits && !shouldTriggerAskOwner && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && !strictCatalogMatch && !stockItemIsActiveInCatalog && !stockLabelIsSuspicious && (
+    const isStoreInfoFaqEscalation = queryIntent === 'store_info' && isAskOwnerDoubt;
+    const baseBlockEscalation = isConfusionReaction || isBareOptionFollowUp || isPureCancel || isOwnerConfirmedItem || openOrderFollowUp || Boolean(learnedMatch) || isMetaComplaint || isCourtesyAck || queryIntent === 'catalog_overview';
+    const shouldTriggerAskOwner = !hasMultiCatalogHits && !baseBlockEscalation && (!isNonCatalogIntent || isStoreInfoFaqEscalation) && isAskOwnerDoubt;
+    const shouldTriggerStockCheck = !hasMultiCatalogHits && !shouldTriggerAskOwner && !baseBlockEscalation && !isNonCatalogIntent && !strictCatalogMatch && !stockItemIsActiveInCatalog && !stockLabelIsSuspicious && (
       parsed.intentType === 'stock_check' ||
       Boolean(rawStockCheck && rawStockCheck.itemName) ||
       (!detectedOrder && aiMatchedRaw.length === 0 && retrieval.candidates.length === 0 && deniedStockPhrase)
@@ -1474,10 +1628,29 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando c
         const hi = getCustomerFirstGreeting(customerName);
         replyText = `${hi} Vou verificar aqui rapidinho se temos *${itemLabel}* disponível e já te retorno! 😊`;
       }
+    } else if (isMetaComplaint && !pendingStockCheckOut) {
+      const normInMeta = normalizeSearchText(incomingText);
+      const llmHallucinatedOnMeta = parsed.intentType === 'stock_check' || parsed.intentType === 'ask_owner' || (normInMeta.length >= 8 && normReplyCheck.includes(normInMeta));
+      if (llmHallucinatedOnMeta) {
+        const detMeta = buildDeterministicCatalogReply({
+          products,
+          retrieval,
+          customerName,
+          business: biz,
+          whatsapp: workspace.whatsapp || {},
+          incomingText
+        });
+        replyText = detMeta.reply;
+      }
+    } else if (isConfusionReaction && !pendingStockCheckOut && (parsed.intentType === 'stock_check' || parsed.intentType === 'ask_owner') && /\b(vou verificar|verificando aqui|vou checar|vou conferir)\b/.test(normReplyCheck)) {
+      const hi = getCustomerFirstGreeting(customerName);
+      replyText = promptProducts.length > 0 && promptProducts.length <= 3
+        ? `${hi} Desculpa, não fui claro! Estamos falando de ${promptProducts.map(p => `*${p.name}*${p.price ? ` (R$ ${p.price})` : ''}`).join(' ou ')} — qual você prefere?`
+        : `${hi} Desculpa, não fui claro na mensagem anterior! Pode me dizer em qual produto ou dúvida você precisa de ajuda?`;
     }
 
     // Recovery: if this is clearly a follow-up (payment/Convênio/address) on an open order and the LLM forgot detectedOrder or tried stock_check
-    if (openOrderFollowUp && !pendingStockCheckOut && !detectedOrder) {
+    if (openOrderFollowUp && !isPureCancel && !isOrderCorrection && !pendingStockCheckOut && !detectedOrder) {
       const rawPay = String(rawOrder?.paymentMethod || '').trim();
       const canonInPay = canonicalizePaymentMethod(incomingText);
       const canonRawPay = canonicalizePaymentMethod(rawPay);
@@ -1678,7 +1851,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando c
             ? 'quente'
             : (finalIntentType === 'store_info'
               ? 'morno'
-              : (['novo', 'morno', 'quente', 'aguardando_resposta'].includes(parsed.leadStatus) ? parsed.leadStatus : 'morno')))));
+              : (['novo', 'morno', 'quente'].includes(parsed.leadStatus) ? parsed.leadStatus : 'morno')))));
 
     const isInfoOnly = ['stock_check', 'ask_owner', 'greeting', 'store_info', 'payment_info'].includes(finalIntentType);
 
@@ -1713,6 +1886,30 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando c
     };
   } catch (err) {
     console.error('[AI Reply Error]:', err.message);
+    if (queryIntent === 'meta_complaint' || isMetaComplaint) {
+      const detMeta = buildDeterministicCatalogReply({
+        products,
+        retrieval,
+        customerName,
+        business: biz,
+        whatsapp: workspace.whatsapp || {},
+        incomingText
+      });
+      return {
+        intentType: 'lead',
+        queryIntent: 'meta_complaint',
+        isExplicitPhotoRequest: false,
+        reply: detMeta.reply,
+        leadStatus: 'morno',
+        leadSummary: detMeta.leadSummary,
+        matchedProducts: [],
+        pendingStockCheck: null,
+        detectedOrder: null,
+        detectedAppointment: null,
+        detectedProductInterest: null,
+        model: 'deterministic_meta'
+      };
+    }
     if (isMultiOrContinued && itemAnalysis && (itemAnalysis.availableMatches.length > 0 || itemAnalysis.soldOutMatches.length > 0)) {
       const validMissing = (itemAnalysis.missingItems || []).filter(m => !isSuspiciousStockItemLabel(m.requested));
       const hasMissing = validMissing.length > 0;
@@ -1743,6 +1940,28 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando c
           ? { productName: itemAnalysis.availableMatches[0].name, price: itemAnalysis.availableMatches[0].price }
           : null,
         model: 'fallback_multi'
+      };
+    }
+    if (isConfusionCue || isBareOptionFollowUp || isPureCancel) {
+      const hi = getCustomerFirstGreeting(customerName);
+      const reply = isPureCancel
+        ? `${hi} Sem problemas, deixei tudo cancelado por aqui. Se precisar de alguma coisa depois é só chamar!`
+        : (promptProducts.length > 0 && promptProducts.length <= 3
+          ? `${hi} Desculpa, não fui claro! Estamos falando de ${promptProducts.map(p => `*${p.name}*${p.price ? ` (R$ ${p.price})` : ''}`).join(' ou ')} — qual você prefere?`
+          : `${hi} Desculpa, não fui claro na mensagem anterior! Pode me confirmar qual opção ou produto você quer?`);
+      return {
+        intentType: 'lead',
+        queryIntent,
+        isExplicitPhotoRequest: false,
+        reply,
+        leadStatus: 'morno',
+        leadSummary: isPureCancel ? 'Cliente cancelou/desistiu do pedido' : 'Clarificação após reação curta',
+        matchedProducts: [],
+        pendingStockCheck: null,
+        detectedOrder: null,
+        detectedAppointment: null,
+        detectedProductInterest: null,
+        model: 'fallback'
       };
     }
     const det = buildDeterministicCatalogReply({

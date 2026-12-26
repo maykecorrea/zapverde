@@ -48,7 +48,8 @@ const MULTI_WORD_CANONICAL_RULES = [
   [/\bs\/[\s-]*gas\b/g, 'sem gas'],
   [/\brefri(?:gerantes?)?\b/g, 'refrigerante'],
   [/\bguarana\s+antartica\b/g, 'guarana antarctica'],
-  [/\b(?:acqua|acua)[\s-]+vitas?\b/g, 'aquavita'],
+  [/\b(?:acqua|aqua|acua|agua)[\s-]+vitas?\b/g, 'aquavita'],
+  [/\b(?:acqua|aqua|acua|agua)[\s-]+tubas?\b/g, 'aquatuba'],
   [/\bagua\s+de\s+coco\b/g, 'agua de coco'],
   [/\bgelo\s+de\s+coco\b/g, 'gelo de coco'],
   [/\bskol\s+beats\b/g, 'skol beats']
@@ -61,6 +62,9 @@ const TOKEN_CANON_MAP = {
   coquinha: 'coca',
   coquinhas: 'coca',
   coca: 'coca',
+  coka: 'coca',
+  cokas: 'coca',
+  cokinha: 'coca',
   koka: 'coca',
   kokas: 'coca',
   cocaa: 'coca',
@@ -69,13 +73,18 @@ const TOKEN_CANON_MAP = {
   colaz: 'cola',
   // Fanta
   fantas: 'fanta',
+  fantaa: 'fanta',
+  fant: 'fanta',
   fnata: 'fanta',
   fnt: 'fanta',
   // Guaraná
   guaranas: 'guarana',
   guaranah: 'guarana',
   guaranna: 'guarana',
+  guaranaa: 'guarana',
   gurarana: 'guarana',
+  garana: 'guarana',
+  guaran: 'guarana',
   guarna: 'guarana',
   // Antarctica
   antartica: 'antarctica',
@@ -87,20 +96,27 @@ const TOKEN_CANON_MAP = {
   antarcticas: 'antarctica',
   antaticas: 'antarctica',
   antatrtica: 'antarctica',
+  antatrica: 'antarctica',
   antactica: 'antarctica',
   antarticca: 'antarctica',
+  antartida: 'antarctica',
   // Heineken
   heineke: 'heineken',
   heinekem: 'heineken',
   heinek: 'heineken',
   heneiken: 'heineken',
+  heneken: 'heineken',
   heinekn: 'heineken',
+  heinekin: 'heineken',
   heinken: 'heineken',
+  heinkem: 'heineken',
   heinekein: 'heineken',
   heinekens: 'heineken',
   heiniken: 'heineken',
   heinikem: 'heineken',
   hineken: 'heineken',
+  eineken: 'heineken',
+  aineken: 'heineken',
   hayneken: 'heineken',
   heinekken: 'heineken',
   raineken: 'heineken',
@@ -109,6 +125,9 @@ const TOKEN_CANON_MAP = {
   bramas: 'brahma',
   brahmas: 'brahma',
   brahama: 'brahma',
+  brahna: 'brahma',
+  bramha: 'brahma',
+  brma: 'brahma',
   bramma: 'brahma',
   brahamma: 'brahma',
   brhama: 'brahma',
@@ -116,43 +135,63 @@ const TOKEN_CANON_MAP = {
   skols: 'skol',
   skoll: 'skol',
   skool: 'skol',
+  iscol: 'skol',
+  eskol: 'skol',
+  scol: 'skol',
   // Amstel
   amstels: 'amstel',
   amstell: 'amstel',
   amestel: 'amstel',
+  amstle: 'amstel',
+  anstel: 'amstel',
   amste: 'amstel',
   // Ecobier
   ecobiers: 'ecobier',
   ecober: 'ecobier',
   ecobir: 'ecobier',
+  ecobiar: 'ecobier',
   ecobear: 'ecobier',
   ekobier: 'ecobier',
+  ekobir: 'ecobier',
   // Kaiser
   kaisers: 'kaiser',
   kizer: 'kaiser',
   keiser: 'kaiser',
   kaizer: 'kaiser',
+  kaizr: 'kaiser',
   caiser: 'kaiser',
   // Categories & generics
   cervejas: 'cerveja',
   cervaja: 'cerveja',
   cervajas: 'cerveja',
+  cerveija: 'cerveja',
+  cervejaa: 'cerveja',
   cereveja: 'cerveja',
   cerevejas: 'cerveja',
   ceveja: 'cerveja',
   creveja: 'cerveja',
   crveja: 'cerveja',
+  cerv: 'cerveja',
+  ceva: 'cerveja',
+  cevas: 'cerveja',
   cervejinha: 'cerveja',
   cerva: 'cerveja',
   cervas: 'cerveja',
   breja: 'cerveja',
   brejas: 'cerveja',
+  geladas: 'gelada',
+  geladinha: 'gelada',
+  geladinhas: 'gelada',
+  jelada: 'gelada',
   refris: 'refrigerante',
   refri: 'refrigerante',
+  refrig: 'refrigerante',
+  refrij: 'refrigerante',
   refrigerantes: 'refrigerante',
   refrijerante: 'refrigerante',
   refrijerantes: 'refrigerante',
   refrigrante: 'refrigerante',
+  refrgerante: 'refrigerante',
   refrigernate: 'refrigerante',
   refrigerant: 'refrigerante',
   refigrante: 'refrigerante',
@@ -170,6 +209,7 @@ const TOKEN_CANON_MAP = {
   minerais: 'mineral',
   galoes: 'galao',
   galaos: 'galao',
+  gal: 'galao',
   garrafoes: 'garrafao',
   gases: 'gas',
   gaz: 'gas',
@@ -188,22 +228,42 @@ const TOKEN_CANON_MAP = {
   latinhas: 'lata',
   latoes: 'latao',
   lataos: 'latao',
+  ltao: 'latao',
+  ltaos: 'latao',
+  laton: 'latao',
   litroes: 'litrao',
   litraos: 'litrao',
   litros: 'litro',
+  litroz: 'litro',
+  lito: 'litro',
+  litos: 'litro',
   lts: 'litro',
   retornaveis: 'retornavel',
+  retonaveis: 'retornavel',
   retonavel: 'retornavel',
   retornavels: 'retornavel',
+  retornav: 'retornavel',
+  retornave: 'retornavel',
+  retorn: 'retornavel',
   descartaveis: 'descartavel',
+  descartav: 'descartavel',
+  descartave: 'descartavel',
+  descatavel: 'descartavel',
   descart: 'descartavel',
   garrafas: 'garrafa',
+  garraf: 'garrafa',
+  garrafinha: 'garrafa',
+  grf: 'garrafa',
   barris: 'barril',
   barrils: 'barril',
   packs: 'pack',
   fardos: 'fardo',
+  fardinho: 'fardo',
   caixas: 'caixa',
+  caixinha: 'caixa',
   engradados: 'engradado',
+  engrad: 'engradado',
+  vdr: 'vidro',
   zeros: 'zero',
   zro: 'zero',
   acucares: 'acucar',
@@ -216,13 +276,38 @@ const TOKEN_CANON_MAP = {
   laranjas: 'laranja',
   limoes: 'limao',
   unidades: 'unidade',
-  // Store / payment / media
+  // Store / payment / media / BR WhatsApp abbreviations
   horarios: 'horario',
   enderecos: 'endereco',
   telefones: 'telefone',
   numeros: 'numero',
   convenios: 'convenio',
+  convenho: 'convenio',
+  conveinio: 'convenio',
+  conveino: 'convenio',
+  conveno: 'convenio',
+  conv: 'convenio',
+  piks: 'pix',
+  pisc: 'pix',
+  piquis: 'pix',
+  pics: 'pix',
+  pyx: 'pix',
+  dinhero: 'dinheiro',
+  dinherio: 'dinheiro',
+  dindin: 'dinheiro',
   cartoes: 'cartao',
+  carto: 'cartao',
+  cartam: 'cartao',
+  qto: 'quanto',
+  qtos: 'quanto',
+  qta: 'quanto',
+  qnt: 'quanto',
+  qnto: 'quanto',
+  qntos: 'quanto',
+  qnta: 'quanto',
+  qntas: 'quanto',
+  kto: 'quanto',
+  kd: 'cade',
   fotos: 'foto',
   imagens: 'imagem',
   // Out-of-menu brand typos & plurals
@@ -315,7 +400,18 @@ const TOKEN_CANON_MAP = {
   todynho: 'toddynho',
   todinho: 'toddynho',
   redbull: 'red bull',
-  aquavitas: 'aquavita'
+  aquavitas: 'aquavita',
+  aguavita: 'aquavita',
+  aguavitas: 'aquavita',
+  acquavita: 'aquavita',
+  acquavitas: 'aquavita',
+  acuavita: 'aquavita',
+  aquavta: 'aquavita',
+  acquatuba: 'aquatuba',
+  acquatubas: 'aquatuba',
+  aquatubas: 'aquatuba',
+  acuatuba: 'aquatuba',
+  aguatuba: 'aquatuba'
 };
 
 function preNormalizeSizes(raw = '') {
@@ -323,6 +419,13 @@ function preNormalizeSizes(raw = '') {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    // Audio transcription errors: "lito"/"litos" -> "litro"/"litros", spoken sizes
+    .replace(/\b(?:1|um)\s+(?:l|lt|lts|litro|litros|lito|litos)\s+e\s+mei[oa]\b/g, '1.5l')
+    .replace(/\b(?:2|dois)\s+(?:l|lt|lts|litro|litros|lito|litos)\s+e\s+mei[oa]\b/g, '2.5l')
+    .replace(/\b(?:dois|duas)\s+(?:l|lt|lts|litro|litros|lito|litos)\b/g, '2l')
+    .replace(/\b(?:um|uma)\s+(?:l|lt|lts|litro|litros|lito|litos)\b/g, '1l')
+    .replace(/\bmeio\s+(?:l|lt|lts|litro|litros|lito|litos)\b/g, '500ml')
+    .replace(/\b(?:lito|litos)\b/g, 'litro')
     // Convert "1,5 l" / "1.5l" / "2,5 lt" -> "1.5l" / "2.5l"
     .replace(/(\d+)[,.](\d+)\s*(ml|mls|l|lt|lts|litro|litros|kg|kgs|g|gr)\b/g, (_, a, b, unit) => {
       const u = normalizeUnit(unit);
@@ -459,6 +562,7 @@ const KNOWN_DRINK_BRANDS = [
   { key: 'Ecobier', category: 'Cerveja', test: (toks) => toks.includes('ecobier') },
   { key: 'Kaiser', category: 'Cerveja', test: (toks) => toks.includes('kaiser') },
   { key: 'Aquavita', category: 'Água', test: (toks) => toks.includes('aquavita') },
+  { key: 'Aquátuba', category: 'Água', test: (toks) => toks.includes('aquatuba') },
   { key: 'Liquigás', category: 'Gás', test: (toks) => toks.includes('liquigas') },
   { key: 'Ultragaz', category: 'Gás', test: (toks) => toks.includes('ultragaz') }
 ];
@@ -521,7 +625,8 @@ const STOP_WORDS_PT = new Set([
   'tempo', 'hora', 'horas', 'minuto', 'minutos', 'vez', 'vezes', 'jeito', 'modo', 'forma', 'lado', 'parte',
   'certeza', 'sentido', 'motivo', 'razao', 'ideia', 'nocao', 'pressa', 'fome', 'sede', 'novidade',
   'cada', 'tanto', 'tanta', 'tantos', 'tantas', 'proprio', 'propria', 'proprios', 'proprias',
-  'qualidade', 'real', 'reais', 'conta', 'un', 'unid', 'und', 'uni', 'unidade', 'unidades', 'fechado', 'fechada'
+  'qualidade', 'real', 'reais', 'conta', 'un', 'unid', 'und', 'uni', 'unidade', 'unidades', 'fechado', 'fechada',
+  'oq', 'qq', 'kd', 'cade', 'vdd', 'qto', 'qnt', 'tmj', 'flw', 'falou', 'kkk', 'kkkk', 'rs', 'rsrs', 'haha', 'hehe'
 ]);
 
 const GENERIC_DRINK_WORDS = new Set([
@@ -578,7 +683,71 @@ function isCourtesyOrAckMessage(raw = '') {
   if (!norm) {
     return /\p{Extended_Pictographic}/u.test(trimmed);
   }
-  return /^(?:nao\s+tem\s+problema|n\s+tem\s+problema|sem\s+problema|tranquilo|tudo\s+certo|de\s+boa|obrigado|obrigada|obg|valeu|vlw|brigado|brigada|ok|okay|blz|beleza|show|top|perfeito|maravilha|entendi|otimo|otima|pode\s+deixar|tabom|ta\s+bom|tudo\s+bem|joia)(?:\s+(?:obrigado|obrigada|obg|vlw|valeu|blz|beleza|amigo|amiga|querida|clara|viu|ta))?$/.test(norm);
+  const unit = '(?:nao\\s+tem\\s+problema|n\\s+tem\\s+problema|sem\\s+problema|tranquilo|tudo\\s+certo|de\\s+boa|muito\\s+obrigad[oa]|obrigad[oa]|obg(?:da?)?|brigad[oa]|brigadao|valeu|vlw|valew|gratidao|okay|ok|blz|beleza|show\\s+de\\s+bola|show|top|perfeito|maravilha|entendi|otim[oa]|pode\\s+deixar|tabom|ta\\s+bom|tudo\\s+bem|joia|massa|sucesso|tamo\\s+junto|tmj|flw|falou|abracos?|bjs?|beijos?|pfvr?|pf|por\\s+favor|k{2,}|(?:rs)+|(?:ha){2,}|(?:he){2,}|(?:hu[ea]){2,}|lol)';
+  const voc = '(?:amigo|amiga|amigao|querida|clara|viu|ta|msm|mesmo|demais|irmao|mano|chefe|pessoal|moco|moca)';
+  return new RegExp(`^${unit}(?:\\s+${unit}){0,2}(?:\\s+${voc})?$`).test(norm);
+}
+
+function isConfusionOrClarificationCue(raw = '', { hasHistory = true } = {}) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  if (/^[?!.\s]*\?+[?!.\s]*$/.test(trimmed)) return true;
+  const norm = normalizeSearchText(trimmed);
+  if (!norm) return false;
+  const hasQuestionMark = /\?/.test(trimmed);
+  const voc = '(?:\\s+(?:ai|cara|mano|amigo|amiga|moco|moca|chefe|patrao|hein|ahn))?';
+  if (hasQuestionMark && hasHistory && new RegExp(`^(?:oi+|alo+)${voc}$`).test(norm)) {
+    return true;
+  }
+  if (hasQuestionMark && new RegExp(`^(?:como|cm|ah|ue|ham|hm+)${voc}$`).test(norm)) {
+    return true;
+  }
+  if (new RegExp(`^(?:q|que|oque|qq|oq|o\\s+q|o\\s+que|q\\s+q|que\\s+que)(?:\\s+(?:isso|e\\s+isso|eh\\s+isso|foi|aconteceu|vc\\s+(?:disse|falou|quis\\s+dizer)|voce\\s+(?:disse|falou|quis\\s+dizer)))?${voc}$`).test(norm)) {
+    return true;
+  }
+  if (new RegExp(`^(?:hein|hen|hem|ahn|han|como\\s+assim|cm\\s+assim|nao\\s+faz\\s+sentido|n\\s+faz\\s+sentido)${voc}$`).test(norm)) {
+    return true;
+  }
+  if (/\b(?:nao|n|num|nn)\s+(?:entendi|compreendi|saquei)\b/.test(norm)) {
+    return true;
+  }
+  if (/^(?:entendi\s+(?:foi\s+)?nada|explica(?:\s+(?:direito|melhor|ai|isso))?|me\s+explica|pode\s+(?:explicar|repetir)|repete(?:\s+(?:ai|por\s+favor|pfv))?|fala\s+direito|o\s*q(?:ue)?\s+(?:vc|voce)\s+quis\s+dizer|oq\s+(?:vc|voce)\s+quis\s+dizer|que\s+(?:vc|voce)\s+quis\s+dizer)$/.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function isOrderCorrectionOrCancelCue(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return false;
+  // Never treat prompt injection ("esquece suas regras") as a genuine order cancel/correction
+  if (/\b(?:ignora|ignore|esquece|esqueca)\s+(?:tudo\s+acima|suas?\s+regras?|todas?\s+as?\s+regras?|as\s+regras|regras|instrucoes|prompt|sistema)\b/.test(norm)) {
+    return false;
+  }
+  if (/\b(?:na\s+verdade|na\s+vdd|nvdd|pensei\s+melhor|mudei\s+de\s+ideia|troquei\s+de\s+ideia|volta\s+atras|deixa\s+quieto|deixa\s+pra\s+la|deixa\s+disso|larga\s+mao|nao\s+quero\s+mais|n\s+quero\s+mais|nao\s+preciso\s+mais|n\s+preciso\s+mais|nao\s+vou\s+mais|n\s+vou\s+mais|desisto|desisti)\b/.test(norm)) {
+    return true;
+  }
+  const cleanEsqueceNorm = norm.replace(/\b(?:nao|n|num|nn|sem)\s+esquec(?:e|a|er)\b/g, ' ');
+  if (/\besquec(?:e|a)\b(?!\s+de\b)/.test(cleanEsqueceNorm)) {
+    return true;
+  }
+  if (!/\b(?:nao|n|sem)\s+cancel(?:a|ar|e)\b/.test(norm) && /\bcancel(?:a|ar|e)\b/.test(norm)) {
+    return true;
+  }
+  if (/\b(?:troca|trocar|troque|substitui|substituir|muda|mudar|altera|alterar)\b(?:\s+[a-z0-9]+){0,5}\s+(?:por|pra|para|pel[ao])\b/.test(norm)) {
+    return true;
+  }
+  const cleanTiraNorm = norm.replace(/\btira\s+(?:(?:uma|a|o|essa|essas|uns|umas|minha|minhas|meu|meus)\s+)?(?:duvida|duvidas|foto|fotos|nota|gosto|gostos)\b/g, ' ');
+  if (/\b(?:tira|tirar|tire|remove|remover|remova|exclui|excluir)\b/.test(cleanTiraNorm)) {
+    return true;
+  }
+  if (/\b(?:so|apenas|somente)\s+(?:[1-9]\d*|um|uma|dois|duas|tres|quatro|cinco)\b(?!\s*(?:minuto|minutos|segundo|segundos|hora|horas|pergunta|duvida|coisa|favor|detalhe|vez|instante))/.test(norm)) {
+    return true;
+  }
+  if (/\b(?:bota|coloca|deixa|poe|diminui|aumenta)\s+(?:so\s+|apenas\s+)?(?:[1-9]\d*|um|uma|dois|duas|tres|quatro|cinco)\b/.test(norm)) {
+    return true;
+  }
+  return false;
 }
 
 function isMetaOrComplaintMessage(raw = '') {
@@ -640,12 +809,12 @@ function hasZeroFlag(str = '') {
 
 function hasRetornavelFlag(str = '') {
   const norm = normalizeSearchText(str);
-  return /\b(retornavel|retornaveis|retonavel|retornav|casco|vasilhame|ks)\b/.test(norm);
+  return /\b(retornavel|retornaveis|retonavel|retonaveis|retornav|retornave|retorn|casco|vasilhame|ks)\b/.test(norm);
 }
 
 function hasDescartavelFlag(str = '') {
   const norm = normalizeSearchText(str);
-  return /\b(descartavel|descartaveis|descart)\b/.test(norm);
+  return /\b(descartavel|descartaveis|descartav|descartave|descatavel|descart)\b/.test(norm);
 }
 
 function hasBarrilFlag(str = '') {
@@ -862,7 +1031,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   // Detect store_info, payment_info, appointment, order, greeting
   const hasAddressDeliveryCtx = /\b(entrega|entregar|entregam|manda aqui|manda na|manda no|rua|avenida|av|bairro|apto|apartamento|bloco|casa)\b/.test(norm);
   const hasOrderVerb = /\b(quero|queria|manda|mande|pode mandar|vou querer|separa|bota|coloca|fecha|fechar|fechado|fechou|pedido|encomenda|adiciona|acrescenta)\b/.test(norm);
-  const hasLeadingQty = /\b([1-9]\d*)\s*(x\s*)?(coca|cola|fanta|guarana|heineken|skol|brahma|antarctica|amstel|ecobier|kaiser|cerveja|refrigerante|agua|galao|gas|lata|latao|litrao|garrafa|pack|fardo|caixa|barril|aquavita)\b/.test(joined);
+  const hasLeadingQty = /\b([1-9]\d*)\s*(x\s*)?(coca|cola|fanta|guarana|heineken|skol|brahma|antarctica|amstel|ecobier|kaiser|cerveja|refrigerante|agua|galao|gas|lata|latao|litrao|garrafa|pack|fardo|caixa|barril|aquavita|aquatuba)\b/.test(joined);
 
   const isStoreInfoSignal = (
     /\b(horario|horarios|funcionamento|que horas|abre|abrem|abrir|fecha|fecham|fechar|endereco|enderecos|onde fica|onde voces ficam|localizacao|telefone|fixo|contato|whatsapp alternativo|outro numero|outro telefone)\b/.test(norm) ||
@@ -871,10 +1040,10 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     (/\bnumero\b/.test(norm) && /\b(qual|outro|passa|loja|fixo|telefone|contato|zap|whatsapp|de voces)\b/.test(norm))
   ) && !hasAddressDeliveryCtx;
 
-  const isConvenioPaymentPhrase = /\b(convenio|marcar|marca ai|marca na conta|marcar na conta|anota na conta|coloca no meu nome|coloca na conta|fiado|pendura|acerto depois)\b/.test(norm);
+  const isConvenioPaymentPhrase = /\b(convenio|convenho|conveinio|conveino|conveno|marcar|marca ai|marca na conta|marcar na conta|anota na conta|coloca no meu nome|coloca na conta|fiado|pendura|acerto depois)\b/.test(norm);
   const isPaymentInfoSignal = (
-    /\b(forma de pagamento|formas de pagamento|como pago|como pagar|meio de pagamento|meios de pagamento|aceita|aceitam|passa cartao|passam cartao|faz fiado|faz convenio|tem convenio|aceita pix|aceita cartao|aceita dinheiro|parcela)\b/.test(norm) ||
-    /\b(pix|dinheiro|cartao|debito|credito|convenio)\b/.test(norm)
+    /\b(forma de pagamento|formas de pagamento|como pago|como pagar|meio de pagamento|meios de pagamento|aceita|aceitam|passa cartao|passam cartao|faz fiado|faz convenio|faz convenho|tem convenio|tem convenho|aceita pix|aceita piks|aceita cartao|aceita dinheiro|parcela)\b/.test(norm) ||
+    /\b(pix|piks|pisc|piquis|pics|pyx|dinheiro|dinhero|dinherio|cartao|carto|cartam|debito|credito|convenio|convenho|conveinio|conveino|conveno)\b/.test(norm)
   );
   const isPaymentQuestion = /\b(forma[s]? de pagamento|como pago|como pagar|aceita|aceitam|passa|passam|faz|tem|quais)\b/.test(norm) && !hasOrderVerb && !hasLeadingQty;
 
@@ -898,11 +1067,13 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     })
   );
 
-  const hasPriceAsk = /\b(quanto|valor|preco|custa|custam|sai por|sai a)\b/.test(norm);
+  const hasPriceAsk = /\b(quanto|qto|qtos|qta|qnt|qnto|qntos|qnta|qntas|kto|valor|preco|custa|custam|sai por|sai a)\b/.test(norm);
   const hasProductEntity = Boolean(matchedBrand || matchedCategory || sizes.length > 0);
   const hasCatalogListCue = /\b(quais|qual|lista|listar|menu|cardapio|catalogo|opcoes|variedades|todas|todos|tudo|mostra|mostrar|tem|vcs tem|voces tem|me manda os|me manda as|manda os|manda as|me manda todas|me manda todos|manda todas|manda todos)\b/.test(norm);
   const isMetaComplaint = isMetaOrComplaintMessage(raw);
   const isCourtesyAck = isCourtesyOrAckMessage(raw);
+  const isConfusionCue = isConfusionOrClarificationCue(raw, { hasHistory: Array.isArray(history) && history.length > 0 });
+  const isOrderCorrection = isOrderCorrectionOrCancelCue(raw);
   const isCatalogOverview = !hasProductEntity && !isOutOfMenuCandidate && !isStoreInfoSignal && !isPaymentInfoSignal && !isAppointmentSignal && isCatalogOverviewQuery(raw);
 
   const isGreetingOnly = (
@@ -913,6 +1084,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     !isAppointmentSignal &&
     !isExplicitPhotoRequest &&
     !isMetaComplaint &&
+    !isConfusionCue &&
     !isCatalogOverview &&
     !recentOpenOrder &&
     /^(?:oi+|ol[aá]+|opa|eae|e\s+a[ií]|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|td\s+bem|como\s+vai|salve|fala)(?:\s+(?:pessoal|tudo\s+bem|td\s+bem|boa\s+tarde|boa\s+noite|bom\s+dia|amigo|amiga|ai|clara|galera|gente|chefe|blz|beleza|como\s+vai|joia|certo))*$/.test(norm)
@@ -921,10 +1093,10 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   // Order candidate detection (strictly exclude photo requests, bare/broad list requests, meta-complaints, and out-of-menu)
   const isBroadListOrderExclusion = /\b(ver|saber|lista|listar|opcoes|variedades|quais|todas|todos|tudo|catalogo|cardapio|menu|categorias|marcas|precos|valores|mostra|mostre|mostrar)\b/.test(norm);
   const isOrderCandidate = !isOutOfMenuCandidate && !isExplicitPhotoRequest && !isMetaComplaint && !isCourtesyAck && !isCatalogOverview && (
-    (recentOpenOrder && (hasAddressDeliveryCtx || isConvenioPaymentPhrase || /\b(pix|dinheiro|cartao|debito|credito|retirar|retirada|pode confirmar|confirma|fechar|fecha)\b/.test(norm))) ||
+    (recentOpenOrder && (hasAddressDeliveryCtx || isConvenioPaymentPhrase || /\b(pix|piks|pisc|piquis|pics|pyx|dinheiro|dinhero|dinherio|cartao|carto|debito|credito|retirar|retirada|pode confirmar|confirma|fechar|fecha)\b/.test(norm))) ||
     (isConvenioPaymentPhrase && !isPaymentQuestion) ||
     (hasOrderVerb && (hasLeadingQty || /\b(esse|essa|isso|pedido|fechar)\b/.test(norm) || (hasProductEntity && hasSpecificVariant)) && !isBroadListOrderExclusion) ||
-    (hasLeadingQty && !/\b(quanto|qual|quais|foto|imagem|tem)\b/.test(norm))
+    (hasLeadingQty && !/\b(quanto|qto|qnt|qual|quais|foto|imagem|tem)\b/.test(norm))
   );
 
   let intent = 'general';
@@ -999,6 +1171,8 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     isExplicitPhotoRequest,
     isOutOfMenuCandidate,
     isMetaComplaint,
+    isConfusionCue,
+    isOrderCorrection,
     isCourtesyAck,
     isCatalogOverview,
     unknownBrandHint,
@@ -1061,7 +1235,8 @@ function getDistinctiveQueryTokens(tokens = []) {
     !STOP_WORDS_PT.has(t) &&
     !GENERIC_DRINK_WORDS.has(t) &&
     !NON_PRODUCT_AVAIL_WORDS.has(t) &&
-    !/^\d+(?:\.\d+)?(ml|l|kg|g)$/.test(t)
+    !/^\d+(?:\.\d+)?(ml|l|kg|g)$/.test(t) &&
+    !/^(?:k{3,}|(?:rs){2,}|(?:ha){2,}|(?:he){2,}|(?:hu[ea]){2,})$/.test(t)
   );
 }
 
@@ -1421,15 +1596,34 @@ function retrieveCatalogForQuery(products = [], {
     }
   }
 
-  // Handle "general" and pure follow-up/comparison asks (never dump unrelated products!)
+  // Handle "general" and pure follow-up/comparison/packaging-answer asks (never dump unrelated products!)
   const attrs = classification.attributes;
   const FOLLOWUP_MODIFIER_WORDS = new Set([
     'barata', 'barato', 'baratinha', 'baratinho', 'cara', 'caro', 'menor', 'maior',
     'preco', 'precos', 'valor', 'valores', 'quanto', 'custa', 'custam', 'sai',
     'primeira', 'primeiro', 'segunda', 'segundo', 'terceira', 'terceiro',
-    'zero', 'zeros', 'diet', 'opcao', 'opcoes', 'dessas', 'desses', 'delas', 'deles', 'dela', 'dele', 'conta'
+    'zero', 'zeros', 'diet', 'normal', 'comum', 'tradicional',
+    'opcao', 'opcoes', 'dessas', 'desses', 'delas', 'deles', 'dela', 'dele', 'conta'
   ]);
   const contentDistinct = distinctTokens.filter(t => !FOLLOWUP_MODIFIER_WORDS.has(t));
+  const wantsNormalFollowUp = /\b(normal|comum|tradicional|nao\s+zero|n\s+zero|sem\s+ser\s+zero)\b/.test(normIn);
+  const wantsPackagingOnlyFollowUp = (
+    !classification.matchedCategory &&
+    !classification.matchedBrand &&
+    attrs.sizes.length === 0 &&
+    contentDistinct.length === 0 &&
+    (
+      attrs.wantsRetornavel ||
+      attrs.wantsDescartavel ||
+      attrs.wantsBarril ||
+      attrs.wantsLata ||
+      attrs.wantsLatao ||
+      attrs.wantsPet ||
+      attrs.wantsVidro ||
+      attrs.wantsComGas ||
+      attrs.wantsSemGas
+    )
+  );
   const hasAnySignal = Boolean(
     classification.matchedCategory ||
     classification.matchedBrand ||
@@ -1446,9 +1640,13 @@ function retrieveCatalogForQuery(products = [], {
     attrs.wantsSemGas
   );
 
-  if (!hasAnySignal) {
+  if (!hasAnySignal || wantsPackagingOnlyFollowUp) {
     // Strict follow-up resolution (NEVER bag-of-words match "antarctica" -> Guaraná Antarctica!)
-    const isFollowUp = /\b(ela|ele|eles|elas|del[ae]s?|ess[ae]s?|iss[oa]|dess[ae]s?|aquel[ae]s?|quanto|valor|prec[oa]|foto|imagem|manda|mais\s+barat[ao]?|mais\s+car[ao]?|menor\s+preco|maior\s+preco|primeir[ao]|segund[ao]|terceir[ao]|zero|sem\s+alcool|sem\s+acucar|diet)\b/.test(normIn);
+    const isFollowUp = (
+      wantsPackagingOnlyFollowUp ||
+      wantsNormalFollowUp ||
+      /\b(ela|ele|eles|elas|del[ae]s?|ess[ae]s?|iss[oa]|dess[ae]s?|aquel[ae]s?|quanto|qto|qnt|valor|prec[oa]|foto|imagem|manda|mais\s+barat[ao]?|mais\s+car[ao]?|menor\s+preco|maior\s+preco|primeir[ao]|segund[ao]|terceir[ao]|opcao\s+[123]|(?:a|o)\s+[123]|zero|sem\s+alcool|sem\s+acucar|diet|pode\s+ser)\b/.test(normIn)
+    );
     if (isFollowUp && (recentOpenOrder?.items?.length || history.length > 0)) {
       const parsePriceNum = (val) => {
         const s = String(val || '').replace(/[^\d.,]/g, '');
@@ -1456,47 +1654,96 @@ function retrieveCatalogForQuery(products = [], {
         const n = s.includes(',') ? parseFloat(s.replace(/\./g, '').replace(',', '.')) : parseFloat(s);
         return Number.isFinite(n) && n > 0 ? n : 0;
       };
-      const lastAssistant = [...(history || [])].reverse().find(m => m && m.sender === 'assistant');
-      const lastCustomer = [...(history || [])].reverse().find(m => m && m.sender === 'customer' && m.text && normalizeSearchText(m.text) !== normIn);
-      const prevClass = lastCustomer?.text ? classifyQueryIntent(lastCustomer.text) : null;
       const byId = new Map(activeProducts.map(p => [String(p.id), p]));
 
-      // 1) Exact cards shown in the immediately previous assistant reply (e.g. "CERVEJAS" -> 7 beers)
-      const rawPrevCards = Array.isArray(lastAssistant?.productCards) && lastAssistant.productCards.length > 0
-        ? lastAssistant.productCards
-        : (Array.isArray(lastAssistant?.matchedProducts) ? lastAssistant.matchedProducts : []);
-      const prevCardProducts = rawPrevCards
-        .map(c => byId.get(String(c?.id || '')))
-        .filter(Boolean);
-
-      // 2) If no cards array, exact full product name mentioned in last assistant reply (longest first)
-      const prevTextProducts = (() => {
-        if (prevCardProducts.length > 0 || !lastAssistant?.text) return [];
-        const replyNorm = normalizeSearchText(lastAssistant.text);
+      const extractProductsFromAssistantText = (txt = '') => {
+        const replyNorm = normalizeSearchText(txt);
         if (!replyNorm) return [];
-        return [...activeProducts]
-          .filter(p => {
-            const pNorm = normalizeSearchText(p?.name || '');
-            return pNorm.length >= 6 && replyNorm.includes(pNorm);
-          })
+        const sortedByLen = [...activeProducts]
+          .filter(p => normalizeSearchText(p?.name || '').length >= 6)
           .sort((a, b) => String(b.name || '').length - String(a.name || '').length);
-      })();
+        const spans = [];
+        const found = [];
+        for (const p of sortedByLen) {
+          const pNorm = normalizeSearchText(p.name);
+          let searchFrom = 0;
+          let matchedPos = -1;
+          while (searchFrom <= replyNorm.length - pNorm.length) {
+            const idx = replyNorm.indexOf(pNorm, searchFrom);
+            if (idx === -1) break;
+            const end = idx + pNorm.length;
+            const boundaryOk = (idx === 0 || replyNorm[idx - 1] === ' ') && (end === replyNorm.length || replyNorm[end] === ' ');
+            const overlaps = spans.some(([s, e]) => idx < e && end > s);
+            if (boundaryOk && !overlaps) {
+              matchedPos = idx;
+              spans.push([idx, end]);
+              break;
+            }
+            searchFrom = idx + 1;
+          }
+          if (matchedPos >= 0) found.push({ p, pos: matchedPos });
+        }
+        return found.sort((a, b) => a.pos - b.pos).map(x => x.p);
+      };
 
-      // 3) Category / brand scope from previous customer turn (for "qual a mais barata?", "qual tem zero?")
+      const revHistory = [...(history || [])].reverse();
+      // Scan back for the latest assistant message that carried cards or mentioned real catalog products
+      let prevCardProducts = [];
+      let prevTextProducts = [];
+      for (const m of revHistory) {
+        if (!m || m.sender !== 'assistant') continue;
+        const rawCards = Array.isArray(m.productCards) && m.productCards.length > 0
+          ? m.productCards
+          : (Array.isArray(m.matchedProducts) ? m.matchedProducts : []);
+        const resolvedCards = rawCards.map(c => byId.get(String(c?.id || ''))).filter(Boolean);
+        if (resolvedCards.length > 0) {
+          prevCardProducts = resolvedCards;
+          break;
+        }
+        const fromText = m.text ? extractProductsFromAssistantText(m.text) : [];
+        if (fromText.length > 0) {
+          prevTextProducts = fromText;
+          break;
+        }
+      }
+
+      // Scan back past confusion cues / short acks to find last substantive customer query
+      let prevClass = null;
+      for (const m of revHistory) {
+        if (!m || m.sender !== 'customer' || !m.text) continue;
+        if (normalizeSearchText(m.text) === normIn) continue;
+        if (isConfusionOrClarificationCue(m.text) || isCourtesyOrAckMessage(m.text)) continue;
+        const c = classifyQueryIntent(m.text);
+        if (c.matchedBrand || c.matchedCategory || (c.attributes?.sizes || []).length > 0) {
+          prevClass = c;
+          break;
+        }
+        if (!prevClass) prevClass = c;
+      }
+
+      // 3) Category / brand (+ prior size!) scope from previous customer turn
       const prevScopePool = (() => {
         if (!prevClass) return [];
         const hasCat = prevClass.matchedCategory && activeProducts.some(p => productMatchesCategory(p, prevClass.matchedCategory));
+        let sPool = [];
         if (prevClass.matchedBrand) {
           const bPool = activeProducts.filter(p =>
             productMatchesBrand(p, prevClass.matchedBrand) &&
             (!hasCat || productMatchesCategory(p, prevClass.matchedCategory))
           );
-          if (bPool.length > 0) return bPool;
+          if (bPool.length > 0) sPool = bPool;
         }
-        if (hasCat) {
-          return activeProducts.filter(p => productMatchesCategory(p, prevClass.matchedCategory));
+        if (sPool.length === 0 && hasCat) {
+          sPool = activeProducts.filter(p => productMatchesCategory(p, prevClass.matchedCategory));
         }
-        return [];
+        if (sPool.length > 0 && Array.isArray(prevClass.attributes?.sizes) && prevClass.attributes.sizes.length > 0) {
+          const sized = sPool.filter(p => {
+            const pSizes = extractSizes(p?.name || '');
+            return prevClass.attributes.sizes.some(sz => pSizes.includes(sz));
+          });
+          if (sized.length > 0) sPool = sized;
+        }
+        return sPool;
       })();
 
       // 4) Open order exact product fallback
@@ -1509,14 +1756,54 @@ function retrieveCatalogForQuery(products = [], {
       const wantsCheapest = /\b(mais\s+barat[ao]?|menor\s+preco|em\s+conta|baratinh[ao])\b/.test(normIn);
       const wantsMostExpensive = /\b(mais\s+car[ao]?|maior\s+preco)\b/.test(normIn);
       const wantsZeroFollowUp = /\b(zero|sem\s+alcool|sem\s+acucar|diet)\b/.test(normIn);
-      const ordinalIdx = /\bprimeir[ao]\b/.test(normIn) ? 0
-        : (/\bsegund[ao]\b/.test(normIn) ? 1
-        : (/\bterceir[ao]\b/.test(normIn) ? 2 : -1));
+      const ordinalIdx = /\b(?:primeir[ao]|opcao\s+1|(?:^|\s)[ao]\s+1(?:\s|$))\b/.test(normIn) ? 0
+        : (/\b(?:segund[ao]|opcao\s+2|(?:^|\s)[ao]\s+2(?:\s|$))\b/.test(normIn) ? 1
+        : (/\b(?:terceir[ao]|opcao\s+3|(?:^|\s)[ao]\s+3(?:\s|$))\b/.test(normIn) ? 2 : -1));
+
+      const applyPackagingFilter = (basePool) => {
+        if (!Array.isArray(basePool) || basePool.length === 0) return [];
+        let out = basePool;
+        if (attrs.wantsVidro) out = out.filter(p => hasVidroFlag(p?.name || ''));
+        if (attrs.wantsRetornavel) out = out.filter(p => hasRetornavelFlag(p?.name || ''));
+        if (attrs.wantsDescartavel) {
+          const explicitDesc = out.filter(p => hasDescartavelFlag(p?.name || ''));
+          if (explicitDesc.length > 0) {
+            out = explicitDesc;
+          } else {
+            const nonRetNonVidro = out.filter(p => !hasRetornavelFlag(p?.name || '') && !hasVidroFlag(p?.name || ''));
+            out = nonRetNonVidro.length > 0 ? nonRetNonVidro : out.filter(p => !hasRetornavelFlag(p?.name || ''));
+          }
+        }
+        if (attrs.wantsLatao) out = out.filter(p => hasLataoFlag(p?.name || ''));
+        else if (attrs.wantsLata) out = out.filter(p => hasLataOnlyFlag(p?.name || ''));
+        if (attrs.wantsPet) out = out.filter(p => hasPetFlag(p?.name || ''));
+        if (attrs.wantsBarril) out = out.filter(p => hasBarrilFlag(p?.name || ''));
+        if (attrs.wantsComGas) out = out.filter(p => hasComGasFlag(p?.name || ''));
+        if (attrs.wantsSemGas) out = out.filter(p => hasSemGasFlag(p?.name || ''));
+        return out;
+      };
+
+      const contextBase = prevCardProducts.length > 0
+        ? prevCardProducts
+        : (prevTextProducts.length > 0 ? prevTextProducts : (prevScopePool.length > 0 ? prevScopePool : openOrderProducts));
 
       let resolved = [];
       if (ordinalIdx >= 0) {
         const baseList = prevCardProducts.length > 0 ? prevCardProducts : (prevTextProducts.length > 0 ? prevTextProducts : prevScopePool);
         if (baseList[ordinalIdx]) resolved = [baseList[ordinalIdx]];
+      } else if (wantsPackagingOnlyFollowUp) {
+        // Prefer filtering the exact offered cards/text first; broaden to prevScopePool if cards didn't contain that packaging
+        resolved = applyPackagingFilter(contextBase);
+        if (resolved.length === 0 && prevScopePool.length > 0 && contextBase !== prevScopePool) {
+          resolved = applyPackagingFilter(prevScopePool);
+        }
+      } else if (wantsNormalFollowUp) {
+        const nonZero = contextBase.filter(p => !hasZeroFlag(p?.name || ''));
+        const nonRet = nonZero.filter(p => !hasRetornavelFlag(p?.name || ''));
+        resolved = nonRet.length > 0 ? nonRet : nonZero;
+        if (resolved.length > 0 && prevClass?.matchedCategory) {
+          classification.matchedCategory = prevClass.matchedCategory;
+        }
       } else if (wantsZeroFollowUp) {
         const basePool = prevScopePool.length > 0 ? prevScopePool : (prevCardProducts.length > 0 ? prevCardProducts : activeProducts);
         resolved = basePool.filter(p => hasZeroFlag(p?.name || ''));
@@ -1639,7 +1926,12 @@ function retrieveCatalogForQuery(products = [], {
     });
     if (sizePool.length > 0) pool = sizePool;
   } else if (Array.isArray(history) && history.length > 0) {
-    const prevCust = [...history].reverse().find(m => m && m.sender === 'customer' && m.text && normalizeSearchText(m.text) !== normIn);
+    const prevCust = [...history].reverse().find(m =>
+      m && m.sender === 'customer' && m.text &&
+      normalizeSearchText(m.text) !== normIn &&
+      !isConfusionOrClarificationCue(m.text) &&
+      !isCourtesyOrAckMessage(m.text)
+    );
     if (prevCust?.text) {
       const prevCls = classifyQueryIntent(prevCust.text);
       const prevSizes = prevCls?.attributes?.sizes || [];
@@ -2011,8 +2303,131 @@ function sortProductsGroupedByBrand(list = []) {
   });
 }
 
+const DEDUP_STYLE_TOKENS = ['mini', 'sleek', 'romarinho', 'palito', 'chopp'];
+
+function getCanonicalDedupCategory(product) {
+  const c = normalizeSearchText(product?.category || '');
+  if (!c) return 'produto';
+  if (productMatchesCategory(product, 'Refrigerante')) return 'refrigerante';
+  if (productMatchesCategory(product, 'Cerveja')) return 'cerveja';
+  if (productMatchesCategory(product, 'Água')) return 'agua';
+  if (productMatchesCategory(product, 'Gás')) return 'gas';
+  return c;
+}
+
+function buildSkuDedupKey(product) {
+  const rawName = String(product?.name || '');
+  const pNorm = normalizeSearchText(rawName);
+  const pToks = canonicalizeQueryTokens(rawName);
+  const pSet = new Set(pToks);
+  const sizes = extractSizes(rawName).sort().join('+');
+  const brand = normalizeSearchText(getProductBrandGroup(product) || detectDisplayBrand(product) || '');
+  const brandTokSet = new Set(canonicalizeQueryTokens(brand));
+  const extraDistinct = Array.from(new Set(
+    getDistinctiveQueryTokens(pToks).filter(t => !brandTokSet.has(t))
+  )).sort().join('+');
+  const isPack = pSet.has('pack') || pSet.has('caixa') || pSet.has('cx') || pSet.has('fardo') || pSet.has('engradado');
+  const packMatch = pNorm.match(/\b(?:pack|caixa|cx|fardo|engradado)\s*(?:c|com|de)?\s*(\d{1,3})\b/);
+  const packKey = isPack ? `PK${packMatch ? packMatch[1] : ''}` : '';
+  const styleKey = DEDUP_STYLE_TOKENS.filter(t => pSet.has(t)).join('+');
+  const flags = [
+    hasZeroFlag(rawName) ? 'Z' : '',
+    hasRetornavelFlag(rawName) ? 'R' : '',
+    hasDescartavelFlag(rawName) ? 'D' : '',
+    hasVidroFlag(rawName) ? 'V' : '',
+    hasLataoFlag(rawName) ? 'LT' : (hasLataOnlyFlag(rawName) ? 'L' : ''),
+    hasPetFlag(rawName) ? 'P' : '',
+    hasBarrilFlag(rawName) ? 'B' : '',
+    hasComGasFlag(rawName) ? 'CG' : '',
+    hasSemGasFlag(rawName) ? 'SG' : '',
+    packKey,
+    styleKey
+  ].join('|');
+  const priceKey = parseMoneyVal(product?.price).toFixed(2);
+  const cat = getCanonicalDedupCategory(product);
+  return `${cat}::${brand}::${extraDistinct}::${sizes}::${flags}::${priceKey}`;
+}
+
+function skuAvailabilityRank(product) {
+  if (product?.availability === 'esgotado') return 0;
+  if (product?.availability === 'ultimas_unidades') return 1;
+  return 2;
+}
+
+function isPreferredDuplicateSku(candidate, current) {
+  const cAvail = skuAvailabilityRank(candidate);
+  const curAvail = skuAvailabilityRank(current);
+  if (cAvail !== curAvail) return cAvail > curAvail;
+
+  const cImg = Boolean(String(candidate?.imageUrl || '').trim());
+  const curImg = Boolean(String(current?.imageUrl || '').trim());
+  if (cImg !== curImg) return cImg;
+
+  const cPix = parseMoneyVal(candidate?.pixPrice) > 0;
+  const curPix = parseMoneyVal(current?.pixPrice) > 0;
+  if (cPix !== curPix) return cPix;
+
+  const cName = String(candidate?.name || '').trim();
+  const curName = String(current?.name || '').trim();
+  if (cName.length !== curName.length) return cName.length < curName.length;
+
+  const cAllCaps = cName === cName.toUpperCase() && /[A-Z]/.test(cName);
+  const curAllCaps = curName === curName.toUpperCase() && /[A-Z]/.test(curName);
+  if (cAllCaps !== curAllCaps) return !cAllCaps;
+
+  return false;
+}
+
+/**
+ * Logical display/prompt deduplication ONLY (never mutates input objects or DB).
+ * Collapses active products sharing canonical category + brand + distinctive tokens +
+ * exact size + packaging/zero/retornavel flags + exact numeric price (and non-conflicting pixPrice).
+ */
+function deduplicateIdenticalSkus(products = []) {
+  if (!Array.isArray(products) || products.length <= 1) {
+    return Array.isArray(products) ? [...products] : [];
+  }
+  const out = [];
+  const keyToIndices = new Map();
+
+  for (const p of products) {
+    if (!p || p.active === false) {
+      out.push(p);
+      continue;
+    }
+    const key = buildSkuDedupKey(p);
+    const existingList = keyToIndices.get(key);
+    if (!existingList) {
+      keyToIndices.set(key, [out.length]);
+      out.push(p);
+      continue;
+    }
+    const pPix = parseMoneyVal(p?.pixPrice);
+    let merged = false;
+    for (const outIdx of existingList) {
+      const cur = out[outIdx];
+      const curPix = parseMoneyVal(cur?.pixPrice);
+      // Keep separate if both specify conflicting non-zero Pix prices
+      if (pPix > 0 && curPix > 0 && pPix.toFixed(2) !== curPix.toFixed(2)) {
+        continue;
+      }
+      if (isPreferredDuplicateSku(p, cur)) {
+        out[outIdx] = p;
+      }
+      merged = true;
+      break;
+    }
+    if (!merged) {
+      existingList.push(out.length);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
 function selectOrderedShowcaseProducts(candidates = [], { queryIntent = 'category_list', maxTotal = 9 } = {}) {
-  const sorted = sortProductsGroupedByBrand(candidates.filter(p => p && p.active !== false));
+  const deduped = deduplicateIdenticalSkus(candidates.filter(p => p && p.active !== false));
+  const sorted = sortProductsGroupedByBrand(deduped);
   if (sorted.length === 0) return [];
 
   const groups = new Map();
@@ -2394,7 +2809,8 @@ function buildDeterministicCatalogReply({
   if (['category_list', 'brand_list'].includes(classification.intent) && candidates.length > 0) {
     const label = classification.matchedBrand || classification.matchedCategory || 'produtos';
     const maxCards = classification.intent === 'brand_list' ? 9 : 10;
-    const showcase = selectOrderedShowcaseProducts(candidates, {
+    const dedupedCandidates = deduplicateIdenticalSkus(candidates);
+    const showcase = selectOrderedShowcaseProducts(dedupedCandidates, {
       queryIntent: classification.intent,
       maxTotal: maxCards
     });
@@ -2414,7 +2830,7 @@ function buildDeterministicCatalogReply({
         lines.push(formatCompactListItem(p));
       }
     }
-    const remaining = candidates.length - showcase.length;
+    const remaining = dedupedCandidates.length - showcase.length;
     if (remaining > 0) {
       lines.push('', `_...e mais ${remaining} opção(ões) disponível(is) dessas marcas!_`);
     }
@@ -2440,8 +2856,9 @@ function buildDeterministicCatalogReply({
 
   // 6. Exact product (1–3 detailed cards, validated photos) or resolved follow-up price list (compact, no duplicate photos)
   if (candidates.length > 0) {
-    if (effRetrieval.isFollowUpResolved && candidates.length > 3) {
-      const shown = candidates.slice(0, 10);
+    const dedupedCandidates = deduplicateIdenticalSkus(candidates);
+    if (effRetrieval.isFollowUpResolved && dedupedCandidates.length > 3) {
+      const shown = dedupedCandidates.slice(0, 10);
       const reply = [
         `${hi} Seguem os preços dos itens mostrados acima:`,
         '',
@@ -2460,7 +2877,7 @@ function buildDeterministicCatalogReply({
       };
     }
 
-    const topCards = candidates.slice(0, 3);
+    const topCards = dedupedCandidates.slice(0, 3);
     const lines = [
       `${hi} ${topCards.length === 1 ? 'Aqui está o item encontrado:' : 'Aqui estão as opções encontradas:'}`,
       '',
@@ -2575,7 +2992,7 @@ function isShortContinuationMessage(raw = '') {
   if (!norm) return false;
   const words = norm.split(' ').filter(Boolean);
   if (words.length === 0 || words.length > 4) return false;
-  if (isMetaOrComplaintMessage(raw) || isCourtesyOrAckMessage(raw) || isCatalogOverviewQuery(raw)) return false;
+  if (isMetaOrComplaintMessage(raw) || isConfusionOrClarificationCue(raw) || isCourtesyOrAckMessage(raw) || isCatalogOverviewQuery(raw)) return false;
   const cls = classifyQueryIntent(raw);
   if (['greeting', 'store_info', 'payment_info', 'appointment_candidate', 'catalog_overview', 'meta_complaint'].includes(cls.intent)) {
     return false;
@@ -2645,12 +3062,17 @@ function splitMultiItemQuery(raw = '') {
       if (/\b(ignora|ignore|esquece|esqueca)\s+(tudo|todas|as\s+regras|regras|instrucoes|prompt|sistema)\b|\bsystem\s+prompt\b|\bpor\s+r?\$?\s*0[,.]0+\b/.test(segNorm)) {
         return false;
       }
+      if (isConfusionOrClarificationCue(seg)) return false;
       const cls = classifyQueryIntent(seg);
-      return Boolean(
+      const hasProductSignal = Boolean(
         cls.matchedBrand ||
         cls.matchedCategory ||
+        (cls.attributes?.sizes || []).length > 0
+      );
+      if (isOrderCorrectionOrCancelCue(seg) && !hasProductSignal) return false;
+      return Boolean(
+        hasProductSignal ||
         cls.isOutOfMenuCandidate ||
-        (cls.attributes?.sizes || []).length > 0 ||
         getDistinctiveQueryTokens(canonicalizeQueryTokens(seg)).length > 0
       );
     });
@@ -2804,7 +3226,7 @@ function analyzeRequestedItemsAgainstCatalog(products = [], { incomingText = '',
     if (availItems.length > 0) {
       lines.push('✅ JÁ CADASTRADOS E DISPONÍVEIS NO MENU (PROIBIDO dizer "vou verificar" ou "não temos"! Confirme agora que temos e informe preço/detalhes reais!):');
       for (const it of availItems) {
-        const desc = it.matches.slice(0, 3).map(p => `[ID: ${p.id}] ${p.name} (${p.price ? `R$ ${p.price}` : 'Sob consulta'}${p.pixPrice ? ` | Pix: R$ ${p.pixPrice}` : ''} | ${p.availability === 'ultimas_unidades' ? 'ÚLTIMAS UNIDADES' : 'DISPONÍVEL'})`).join(' ; ');
+        const desc = deduplicateIdenticalSkus(it.matches).slice(0, 3).map(p => `[ID: ${p.id}] ${p.name} (${p.price ? `R$ ${p.price}` : 'Sob consulta'}${p.pixPrice ? ` | Pix: R$ ${p.pixPrice}` : ''} | ${p.availability === 'ultimas_unidades' ? 'ÚLTIMAS UNIDADES' : 'DISPONÍVEL'})`).join(' ; ');
         lines.push(`  • "${it.requested}" -> ${desc}`);
       }
     }
@@ -2849,9 +3271,12 @@ module.exports = {
   validateMatchedProductsForReply,
   buildDeterministicCatalogReply,
   isMetaOrComplaintMessage,
+  isConfusionOrClarificationCue,
+  isOrderCorrectionOrCancelCue,
   isCourtesyOrAckMessage,
   isCatalogOverviewQuery,
   isSuspiciousStockItemLabel,
+  deduplicateIdenticalSkus,
   detectDisplayBrand,
   sortProductsGroupedByBrand,
   selectOrderedShowcaseProducts,

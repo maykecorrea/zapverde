@@ -1,17 +1,19 @@
 const fs = require('fs');
 const path = require('path');
+const { AsyncLocalStorage } = require('async_hooks');
 const QRCode = require('qrcode');
 const pino = require('pino');
 
 const { DATA_DIR, MAX_ACTIVE_CONV_MESSAGES, MAX_LEARNED_FAQ, pruneEphemeralData, loadDB, saveDB, addActivityLog } = require('./db');
 const { transcribeAudioBuffer, generateAssistantReply, formatProductCardCaption, findOrderItemCatalogMatch } = require('./aiEngine');
+const catalogSearch = require('./catalogSearch');
 const {
   isSuspiciousStockItemLabel,
   parseMoneyVal,
   canonicalizeQueryTokens,
   getDistinctiveQueryTokens,
   normalizeSearchText
-} = require('./catalogSearch');
+} = catalogSearch;
 const { dispatchN8nEvent } = require('./n8nBridge');
 const { canonicalizePaymentMethod, isConvenioPayment, syncOrderConvenioDebt } = require('./convenioHelper');
 const { computeAccessStatus } = require('./accessControl');
@@ -35,6 +37,8 @@ const activeSessions = new Map();
 
 // Per-conversation async mutex queues to serialize concurrent bursts from the same chat
 const conversationQueues = new Map();
+const heldQueueKeysAls = new AsyncLocalStorage();
+const MAX_STORED_PRODUCT_CARDS = 12;
 
 // Recent bot-sent WhatsApp message IDs (waMsgId -> expiry ms) to suppress Baileys fromMe echoes
 const SENT_WA_ID_TTL_MS = 5 * 60 * 1000;
@@ -114,15 +118,177 @@ function rememberSentMessageProto(sentInfo) {
 
 function enqueueConversationTask(key, taskFn) {
   const lockKey = String(key || 'default');
+  const held = heldQueueKeysAls.getStore();
+  if (held && held.has(lockKey)) {
+    return Promise.resolve().then(taskFn);
+  }
   const prev = conversationQueues.get(lockKey) || Promise.resolve();
-  const next = prev.then(taskFn, taskFn);
-  const tail = next.finally(() => {
-    if (conversationQueues.get(lockKey) === tail) {
+  const runTask = () => {
+    const nextHeld = new Set(held || []);
+    nextHeld.add(lockKey);
+    return heldQueueKeysAls.run(nextHeld, taskFn);
+  };
+  const next = prev.then(runTask, runTask);
+  const cleanup = next.then(() => {}, () => {}).then(() => {
+    if (conversationQueues.get(lockKey) === cleanup) {
       conversationQueues.delete(lockKey);
     }
   });
-  conversationQueues.set(lockKey, tail);
+  conversationQueues.set(lockKey, cleanup);
   return next;
+}
+
+function getCanonicalBrPhoneKey(raw = '') {
+  const candidates = buildBrazilPhoneCandidates(raw);
+  if (candidates.length === 0) return '';
+  return candidates.sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
+}
+
+function getConversationQueueKey(userId, { jid = '', lid = '', phone = '', ws = null } = {}) {
+  const rawJid = String(jid || '').trim();
+  const cleanLid = normalizeLid(lid || (rawJid.endsWith('@lid') ? rawJid : ''));
+  let preferredPn = '';
+  if (phone && !String(phone).toLowerCase().endsWith('@lid')) {
+    preferredPn = String(phone);
+  } else if (rawJid && rawJid.endsWith('@s.whatsapp.net')) {
+    preferredPn = rawJid;
+  } else if (cleanLid) {
+    preferredPn = resolveLidToPn(cleanLid, ws) || '';
+  } else if (rawJid && !rawJid.toLowerCase().endsWith('@lid')) {
+    preferredPn = rawJid;
+  }
+  const canonPhone = preferredPn ? getCanonicalBrPhoneKey(preferredPn) : '';
+  return `${userId}::${canonPhone || cleanLid || rawJid || 'default'}`;
+}
+
+function compactProductCard(p) {
+  if (!p || typeof p !== 'object') return null;
+  const id = p.id !== undefined && p.id !== null ? String(p.id).trim() : '';
+  const name = p.name !== undefined && p.name !== null ? String(p.name).trim() : '';
+  if (!id && !name) return null;
+  const card = {
+    id,
+    name,
+    price: p.price !== undefined && p.price !== null ? String(p.price).trim() : ''
+  };
+  if (p.imageUrl) card.imageUrl = String(p.imageUrl).trim();
+  return card;
+}
+
+function compactProductCards(list) {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    const card = compactProductCard(raw);
+    if (!card) continue;
+    const key = card.id || normalizeSearchText(card.name);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(card);
+    if (out.length >= MAX_STORED_PRODUCT_CARDS) break;
+  }
+  return out;
+}
+
+function pruneWorkspaceKeepingProductCards(ws, nowMs = Date.now()) {
+  if (!ws || !Array.isArray(ws.conversations)) {
+    return pruneEphemeralData(ws, nowMs);
+  }
+  // db.js compactMessageForStorage preserves singular productCard but strips productCards;
+  // snapshot compact productCards across the active tail and re-attach after pruning.
+  const cardsByConvId = new Map();
+  for (const conv of ws.conversations) {
+    if (!conv || !Array.isArray(conv.messages)) continue;
+    const tail = conv.messages.length > MAX_ACTIVE_CONV_MESSAGES
+      ? conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES)
+      : conv.messages;
+    const entries = tail.map(m => {
+      const cards = compactProductCards(m?.productCards);
+      if (cards.length === 0) return null;
+      return {
+        sender: m.sender,
+        text: String(m.text || '').slice(0, 2000),
+        cards
+      };
+    });
+    if (entries.some(Boolean)) {
+      cardsByConvId.set(conv.id, entries);
+    }
+  }
+  const changed = pruneEphemeralData(ws, nowMs);
+  if (cardsByConvId.size > 0) {
+    for (const conv of ws.conversations) {
+      const entries = cardsByConvId.get(conv?.id);
+      if (!entries || !Array.isArray(conv.messages)) continue;
+      const offset = entries.length - conv.messages.length;
+      if (offset < 0) continue;
+      for (let i = 0; i < conv.messages.length; i++) {
+        const entry = entries[i + offset];
+        const msg = conv.messages[i];
+        if (!entry || !msg || msg.sender !== entry.sender || String(msg.text || '').slice(0, 2000) !== entry.text) continue;
+        if (!Array.isArray(msg.productCards) || msg.productCards.length === 0) {
+          msg.productCards = entry.cards;
+        }
+      }
+    }
+  }
+  return changed;
+}
+
+function isConfusionReactionMsg(raw = '') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  if (typeof catalogSearch.isConfusionOrClarificationCue === 'function' && catalogSearch.isConfusionOrClarificationCue(trimmed)) {
+    return true;
+  }
+  if (/^\?+$/.test(trimmed) || /^oi\s*\?+$/i.test(trimmed)) return true;
+  const norm = normalizeSearchText(trimmed);
+  if (!norm) return false;
+  return /^(?:qu[eê]+|o\s*qu[eê]+|o\s*q|oq+|qq+|q|hein+|h[aã]n+|ahn+|hm+|como\s+assim|cm\s+assim|n(?:ao)?\s+entendi(?:\s+nada)?|nao\s+compreendi)$/.test(norm);
+}
+
+function isLaughterOrEmojiOnlyMsg(raw = '') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  const norm = normalizeSearchText(trimmed);
+  if (!norm) return true;
+  if (typeof catalogSearch.isCourtesyOrAckMessage === 'function' && catalogSearch.isCourtesyOrAckMessage(trimmed)) {
+    return true;
+  }
+  return /^(?:k{2,}|(?:ha){2,}|(?:he){2,}|(?:hi){2,}|(?:rs)+|(?:ks){2,}|(?:hua)+)(?:\s+(?:k{2,}|(?:ha){2,}|(?:he){2,}|(?:hi){2,}|(?:rs)+|(?:ks){2,}|(?:hua)+|blz|beleza|vlw|valeu|obg|obrigad[ao]|show|top|ok|tmj|flw))*$/.test(norm);
+}
+
+function isOrderCorrectionOrCancelMsg(raw = '') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  const norm = normalizeSearchText(trimmed);
+  if (!norm) return false;
+  if (/\b(?:tira\s+(?:a\s+)?duvida|tira\s+gosto)\b/.test(norm) && !/\b(?:cancela|cancelar|deixa\s+quieto|mudei\s+de\s+ideia|na\s+verdade|na\s+vdd)\b/.test(norm)) {
+    return false;
+  }
+  if (/\b(?:nao|n)\s+esquece\b/.test(norm) && !/\b(?:cancela|cancelar|deixa\s+quieto|mudei\s+de\s+ideia)\b/.test(norm)) {
+    return false;
+  }
+  if (typeof catalogSearch.isOrderCorrectionOrCancelCue === 'function' && catalogSearch.isOrderCorrectionOrCancelCue(trimmed)) {
+    return true;
+  }
+  if (/\b(?:deixa\s+quieto|deixa\s+pra\s+la|deixa\s+estar|mudei\s+de\s+ideia|cancela|cancelar|nao\s+quero\s+mais|n\s+quero\s+mais|desisti|desisto)\b/.test(norm)) {
+    return true;
+  }
+  if (/(?<!nao\s)(?<!n\s)\besquece\b|\besqueca\b/.test(norm)) {
+    return true;
+  }
+  if (/\b(?:na\s+verdade|na\s+vdd|remove\s+(?:a|o|as|os|isso|essa|esse)|troca\s+(?:por|pela|pelo|a|o)|muda\s+(?:pra|para|a|o)|bota\s+so|poe\s+so|coloca\s+so|deixa\s+so)\b/.test(norm)) {
+    return true;
+  }
+  if (/\btira\s+(?!duvida\b)(?:a|o|as|os|isso|essa|esse|um|uma|aquele|aquela)\b/.test(norm)) {
+    return true;
+  }
+  if (/^(?:(?:quero|manda|bota|poe|coloca|deixa)\s+)?so\s+\d+(?:\s|$)/.test(norm)) {
+    return true;
+  }
+  return false;
 }
 
 function pruneExpiredSentWaIds(now = Date.now()) {
@@ -924,7 +1090,31 @@ async function verifyAndResolvePhoneForUser(userId, rawPhoneOrJid) {
   return { jid: `${clean}@s.whatsapp.net`, phone: clean, verified: false, offline: true };
 }
 
-async function processIncomingMessage({
+async function processIncomingMessage(params = {}) {
+  if (params._alreadyQueued) {
+    return runProcessIncomingMessage(params);
+  }
+  const userId = params.userId;
+  const rawJid = String(params.customerJid || '').trim();
+  const rawLid = String(params.customerLid || '').trim();
+  const rawPhone = String(params.customerPhone || '').trim();
+  const needsLidLookup = Boolean((rawLid || rawJid.endsWith('@lid')) && (!rawPhone || rawPhone.toLowerCase().endsWith('@lid')));
+  let wsHint = null;
+  if (needsLidLookup && userId) {
+    try {
+      wsHint = loadDB().workspaces?.[userId] || null;
+    } catch (_) {}
+  }
+  const queueKey = getConversationQueueKey(userId, {
+    jid: rawJid,
+    lid: rawLid,
+    phone: rawPhone,
+    ws: wsHint
+  });
+  return enqueueConversationTask(queueKey, () => runProcessIncomingMessage(params));
+}
+
+async function runProcessIncomingMessage({
   userId,
   customerJid = '',
   customerLid = '',
@@ -963,10 +1153,12 @@ async function processIncomingMessage({
   const effectiveTranscribed = typeof transcribed === 'boolean'
     ? (isAudio && transcribed && Boolean(cleanTranscript))
     : Boolean(isAudio && cleanTranscript);
+  const rawAudioText = isAudio ? String(text || '').replace(/^🎙️\s*/u, '').trim() : '';
+  const isPlaceholderAudioText = !rawAudioText || /^audio\s+recebido(?:\s*\(.*\))?$/.test(normalizeSearchText(rawAudioText));
   const storedText = isAudio
     ? (effectiveTranscribed
-        ? (String(text || '').trim() || cleanTranscript)
-        : (String(text || '').replace(/^🎙️\s*/u, '').trim() || 'Áudio recebido (não transcrito)'))
+        ? (isPlaceholderAudioText ? cleanTranscript : rawAudioText)
+        : (rawAudioText || 'Áudio recebido (não transcrito)'))
     : (String(text || '').trim() || (effectiveKind !== 'text' ? 'Mídia recebida' : ''));
 
   // Only auto-reply if Beta/Subscription is active, NOT ignored, bot is NOT globally paused, global AI Attendant is enabled, AND this chat is NOT manually paused
@@ -980,8 +1172,10 @@ async function processIncomingMessage({
     conv.lid,
     customerLid
   ].some(ref => ref && isPhoneIgnored(ws, ref));
+  const untranscribedAudio = Boolean(isAudio && !effectiveTranscribed);
   const aiBlocked = Boolean(
     skipAi ||
+    untranscribedAudio ||
     trialBlocked ||
     phoneIsIgnored ||
     (!isSimulation && ws.botPaused) ||
@@ -1017,7 +1211,7 @@ async function processIncomingMessage({
 
   if (aiBlocked) {
     pruneExpiredPendingChecksForConv(conv);
-    pruneEphemeralData(ws);
+    pruneWorkspaceKeepingProductCards(ws);
     saveDB(db);
     return null;
   }
@@ -1031,7 +1225,7 @@ async function processIncomingMessage({
     const cleanedChecks = existingChecks.filter(c => !(
       c?.status === 'awaiting_owner' &&
       c.kind !== 'faq' &&
-      isSuspiciousStockItemLabel(c.itemName)
+      (isSuspiciousStockItemLabel(c.itemName) || isConfusionReactionMsg(c.itemName) || isLaughterOrEmojiOnlyMsg(c.itemName))
     ));
     if (cleanedChecks.length !== existingChecks.length) {
       if (cleanedChecks.length > 0) conv.crm.pendingChecks = cleanedChecks;
@@ -1055,7 +1249,12 @@ async function processIncomingMessage({
 
   const scCandidate = aiResult.pendingStockCheck;
   const scIsFaq = aiResult.intentType === 'ask_owner' || scCandidate?.kind === 'faq';
-  const scIsValid = Boolean(scCandidate && (scIsFaq || scCandidate.isMultiItem || !isSuspiciousStockItemLabel(scCandidate.itemName)));
+  const blockNewPendingCheck = isConfusionReactionMsg(storedText) || isLaughterOrEmojiOnlyMsg(storedText) || isOrderCorrectionOrCancelMsg(storedText);
+  const scIsValid = Boolean(
+    !blockNewPendingCheck &&
+    scCandidate &&
+    (scIsFaq || scCandidate.isMultiItem || !isSuspiciousStockItemLabel(scCandidate.itemName))
+  );
 
   if ((aiResult.intentType === 'stock_check' || aiResult.intentType === 'ask_owner') && scIsValid) {
     const sc = scCandidate;
@@ -1135,18 +1334,29 @@ async function processIncomingMessage({
       };
     }
   } else {
-    conv.leadStatus = aiResult.leadStatus;
-    conv.leadSummary = aiResult.leadSummary;
+    const stillAwaitingOwner = hasAwaitingOwnerCheck(conv);
+    if (stillAwaitingOwner) {
+      conv.leadStatus = 'aguardando_resposta';
+      conv.leadSummary = aiResult.leadSummary;
+    } else if (aiResult.leadStatus === 'aguardando_resposta') {
+      conv.leadStatus = (conv.leadStatus && conv.leadStatus !== 'aguardando_resposta') ? conv.leadStatus : 'morno';
+      const rawSummary = String(aiResult.leadSummary || '').trim();
+      const isEscalationSummary = /verificar com o dono|duvida pro dono|dúvida pro dono/i.test(rawSummary);
+      if (!isEscalationSummary && rawSummary) {
+        conv.leadSummary = rawSummary;
+      } else if (!conv.leadSummary) {
+        conv.leadSummary = String(storedText || '').slice(0, 80);
+      }
+    } else {
+      conv.leadStatus = aiResult.leadStatus;
+      conv.leadSummary = aiResult.leadSummary;
+    }
     conv.lastMessageAt = new Date().toISOString();
   }
   const isLeadIntent = aiResult.intentType === 'lead';
-  // Keep stored message metadata ultra-compact (no duplicated description/imageUrl blobs inside chat history!)
+  // Keep stored message metadata compact ({ id, name, price, imageUrl? }, no description blobs)
   const matchedCards = (isLeadIntent && Array.isArray(aiResult.matchedProducts))
-    ? aiResult.matchedProducts.map(p => ({
-        id: p.id,
-        name: p.name,
-        price: p.price || ''
-      }))
+    ? compactProductCards(aiResult.matchedProducts)
     : [];
 
   const assistantMsgEntry = {
@@ -1155,6 +1365,7 @@ async function processIncomingMessage({
     kind: 'text',
     text: aiResult.reply,
     productCard: (isLeadIntent && matchedCards.length === 1) ? matchedCards[0] : undefined,
+    productCards: (isLeadIntent && matchedCards.length > 0) ? matchedCards : undefined,
     timestamp: new Date().toISOString()
   };
   conv.messages.push(assistantMsgEntry);
@@ -1162,7 +1373,7 @@ async function processIncomingMessage({
   if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
     conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
   }
-  pruneEphemeralData(ws);
+  pruneWorkspaceKeepingProductCards(ws);
 
   if (!isSimulation) {
     ws.stats.messagesAnswered = Number(ws.stats.messagesAnswered || 0) + 1;
@@ -1309,13 +1520,18 @@ async function processIncomingMessage({
         conv.crm.pendingChecks = nextChecks;
         syncConvPendingStockCheckMirror(conv);
       }
-      assistantMsgEntry.orderSummary = {
+      const orderSummaryObj = {
         id: createdOrUpdatedOrder.id,
         orderNumber: createdOrUpdatedOrder.orderNumber,
         total: createdOrUpdatedOrder.total,
         status: createdOrUpdatedOrder.status,
         paymentMethod: createdOrUpdatedOrder.paymentMethod
       };
+      assistantMsgEntry.orderSummary = orderSummaryObj;
+      const lastStoredAsst = conv.messages[conv.messages.length - 1];
+      if (lastStoredAsst && lastStoredAsst !== assistantMsgEntry && lastStoredAsst.sender === 'assistant') {
+        lastStoredAsst.orderSummary = orderSummaryObj;
+      }
       aiResult.createdOrder = createdOrUpdatedOrder;
       if (isConvenioPayment(createdOrUpdatedOrder.paymentMethod)) {
         const matched = (ws.clients || []).find(cl =>
@@ -1841,7 +2057,7 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
         }
 
         const lockPhone = preferredJid.endsWith('@lid') ? '' : normalizePhone(preferredJid);
-        const queueKey = `${userId}::${lockPhone || rawLid || remoteJid}`;
+        const queueKey = getConversationQueueKey(userId, { jid: preferredJid, lid: rawLid, phone: lockPhone });
 
         const task = enqueueConversationTask(queueKey, async () => {
           try {
@@ -1983,7 +2199,8 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                   audioTranscript: '',
                   timestamp: msgIsoTs,
                   skipAi: true,
-                  msgId: waId
+                  msgId: waId,
+                  _alreadyQueued: true
                 });
                 return;
               }
@@ -2021,7 +2238,8 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                   audioTranscript: '',
                   timestamp: msgIsoTs,
                   skipAi: true,
-                  msgId: waId
+                  msgId: waId,
+                  _alreadyQueued: true
                 });
                 return;
               }
@@ -2040,6 +2258,7 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                 audioTranscript: transcript,
                 timestamp: msgIsoTs,
                 msgId: waId,
+                _alreadyQueued: true,
                 replyCallback: async (replyText, aiResult) => sendAiReplyWithProductMedia(
                   sock,
                   remoteJid,
@@ -2095,6 +2314,7 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                 transcribed: false,
                 timestamp: msgIsoTs,
                 msgId: waId,
+                _alreadyQueued: true,
                 replyCallback: async (replyText, aiResult) => sendAiReplyWithProductMedia(
                   sock,
                   remoteJid,
@@ -2129,7 +2349,8 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                 transcribed: false,
                 timestamp: msgIsoTs,
                 skipAi: true,
-                msgId: waId
+                msgId: waId,
+                _alreadyQueued: true
               });
             }
           } catch (err) {
@@ -2554,7 +2775,7 @@ function startAutomationScheduler() {
 
       for (const ws of Object.values(db.workspaces || {})) {
         if (pruneExpiredPendingChecksForWorkspace(ws, now)) pruneChanged = true;
-        if (pruneEphemeralData(ws, now)) pruneChanged = true;
+        if (pruneWorkspaceKeepingProductCards(ws, now)) pruneChanged = true;
         const wsUser = (db.users || []).find(u => u.id === ws.userId) || null;
         if (computeAccessStatus(ws, wsUser).blocked) continue;
         if (ws.botPaused) continue;
