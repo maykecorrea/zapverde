@@ -1816,6 +1816,11 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       }
     }
 
+    // Never record a premature partial order on a meta-complaint / frustration recap (A3)
+    if (isMetaComplaint && !openOrderFollowUp) {
+      detectedOrder = null;
+    }
+
     // Determine final normalized intentType in VALID_INTENT_TYPES
     let finalIntentType = 'lead';
     if (pendingStockCheckOut) {

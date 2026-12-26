@@ -1691,11 +1691,21 @@ function retrieveCatalogForQuery(products = [], {
       let prevCardProducts = [];
       let prevTextProducts = [];
       for (const m of revHistory) {
-        if (!m || m.sender !== 'assistant') continue;
+        if (!m || (m.sender !== 'assistant' && m.sender !== 'bot')) continue;
         const rawCards = Array.isArray(m.productCards) && m.productCards.length > 0
           ? m.productCards
-          : (Array.isArray(m.matchedProducts) ? m.matchedProducts : []);
-        const resolvedCards = rawCards.map(c => byId.get(String(c?.id || ''))).filter(Boolean);
+          : (Array.isArray(m.matchedProducts) && m.matchedProducts.length > 0
+              ? m.matchedProducts
+              : (m.productCard ? [m.productCard] : []));
+        const resolvedCards = rawCards.map(c => {
+          const cid = String(c?.id || c?.productId || '').trim();
+          if (cid && byId.has(cid)) return byId.get(cid);
+          const cnameNorm = normalizeSearchText(c?.name || '');
+          if (cnameNorm.length >= 4) {
+            return activeProducts.find(p => normalizeSearchText(p?.name || '') === cnameNorm) || null;
+          }
+          return null;
+        }).filter(Boolean);
         if (resolvedCards.length > 0) {
           prevCardProducts = resolvedCards;
           break;
@@ -1819,9 +1829,18 @@ function retrieveCatalogForQuery(products = [], {
             : parsePriceNum(b.price) - parsePriceNum(a.price)
         );
       } else {
+        const showcaseScopeFallback = (
+          prevScopePool.length > 0 &&
+          ['category_list', 'brand_list'].includes(prevClass?.intent)
+        )
+          ? selectOrderedShowcaseProducts(prevScopePool, {
+              queryIntent: prevClass.intent,
+              maxTotal: prevClass.intent === 'brand_list' ? 9 : 10
+            })
+          : prevScopePool;
         resolved = prevCardProducts.length > 0
           ? prevCardProducts
-          : (prevTextProducts.length > 0 ? prevTextProducts : (openOrderProducts.length > 0 ? openOrderProducts : prevScopePool));
+          : (prevTextProducts.length > 0 ? prevTextProducts : (openOrderProducts.length > 0 ? openOrderProducts : showcaseScopeFallback));
       }
 
       if (resolved.length > 0) {
