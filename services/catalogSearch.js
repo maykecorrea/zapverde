@@ -763,7 +763,10 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     wantsVidro ||
     wantsComGas ||
     wantsSemGas ||
-    tokens.some(t => FLAVOR_TOKENS.has(t) || VARIANT_COLOR_TOKENS.has(t))
+    tokens.some(t => {
+      if (t === 'guarana' && matchedBrand && /guaran/i.test(matchedBrand)) return false;
+      return FLAVOR_TOKENS.has(t) || VARIANT_COLOR_TOKENS.has(t);
+    })
   );
 
   const hasPriceAsk = /\b(quanto|valor|preco|custa|custam|sai por|sai a)\b/.test(norm);
@@ -1650,7 +1653,22 @@ function detectDisplayBrand(product) {
   if (/\bminalba\b/.test(norm)) return 'Minalba';
   if (/\bminalice\b/.test(norm)) return 'Minalice';
   if (/\bpetra\b/.test(norm)) return 'Petra';
+  if (/\bpetropolitana\b/.test(norm)) return 'Petropolitana';
   if (/\bvanagua\b/.test(norm)) return 'Vanágua';
+  if (/\baragua\b/.test(norm)) return 'Araguá';
+  if (/\bindaia\b/.test(norm)) return 'Indaiá';
+  if (/\bpompeia\b/.test(norm)) return 'Pompéia';
+  if (/\bschin\b/.test(norm)) return 'Schin';
+  if (/\btalisma\b/.test(norm)) return 'Talismã';
+  if (/\byanni\b/.test(norm)) return 'Yanni';
+  if (/\bacquissima\b/.test(norm)) return 'Acquíssima';
+  if (/\bbonafont\b/.test(norm)) return 'Bonafont';
+  if (/\bbrazilian\s+best\b/.test(norm)) return 'Brazilian Best';
+  if (/\bsanta\s+ines\b/.test(norm)) return 'Santa Inês';
+  if (/\bsaboraki\b/.test(norm)) return 'Saboraki';
+  if (/\bama\b/.test(norm)) return 'Ama';
+  if (/\b(bem\s+leve|mais\s+lev|natural\s+leve)\b/.test(norm)) return 'Leve';
+  if (/\bsoft\b/.test(norm)) return 'Soft';
   if (/\bliquig/.test(norm)) return 'Liquigás';
   if (/\bultrag/.test(norm)) return 'Ultragaz';
   if (/\bcopag/.test(norm)) return 'Copagas';
