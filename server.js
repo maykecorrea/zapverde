@@ -549,6 +549,8 @@ app.post('/api/workspace/business', authMiddleware, (req, res) => {
     servicesAndPrices: String(b.servicesAndPrices ?? ws.business.servicesAndPrices).trim(),
     faq: String(b.faq ?? ws.business.faq).trim(),
     tone: String(b.tone ?? ws.business.tone).trim(),
+    doRules: String(b.doRules ?? ws.business.doRules ?? '').trim().slice(0, 2000),
+    dontRules: String(b.dontRules ?? ws.business.dontRules ?? '').trim().slice(0, 2000),
     greeting: String(b.greeting ?? ws.business.greeting).trim(),
     ownerWhatsapp: String(b.ownerWhatsapp ?? ws.business.ownerWhatsapp).trim(),
     additionalPhones: nextAdditionalPhones,

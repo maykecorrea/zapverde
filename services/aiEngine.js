@@ -721,6 +721,13 @@ ${(matchedClient.items || []).length > 0
       }).join('\n')
     : '';
 
+  const doRulesText = String(biz.doRules || '').trim();
+  const dontRulesText = String(biz.dontRules || '').trim();
+  const ownerRulesBlock = [
+    doRulesText ? `\n- ✅ O QUE FAZER (INSTRUÇÕES OBRIGATÓRIAS DO DONO):\n${doRulesText}` : '',
+    dontRulesText ? `\n- 🚫 O QUE NUNCA FAZER (PROIBIÇÕES ABSOLUTAS DO DONO — SIGA À RISCA):\n${dontRulesText}` : ''
+  ].join('');
+
   const systemPrompt = `Você é ${biz.assistantName || 'Clara'}, atendente virtual inteligente de WhatsApp da empresa "${biz.name || 'Nosso Negócio'}" (Segmento: ${biz.niche || 'Atendimento'}).
 Hoje é ${todayStr}.
 
@@ -732,7 +739,7 @@ DADOS OFICIAIS DO NEGÓCIO (USE APENAS ESTAS INFORMAÇÕES — NUNCA INVENTE PRE
 ${catalogBlock}
 - Formas de pagamento aceitas: *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*.
 - Perguntas Frequentes / Regras:
-${biz.faq || 'Atendimento rápido e personalizado.'}${learnedKnowledgeBlock}
+${biz.faq || 'Atendimento rápido e personalizado.'}${learnedKnowledgeBlock}${ownerRulesBlock}
 - Tom de voz desejado: ${biz.tone || 'Simpática, humana, clara e objetiva'}${clientHistoryBlock}${openOrderHintBlock}${pendingStockBlock}
 
 REGRAS OBRIGATÓRIAS DO CATÁLOGO E FOTOS:

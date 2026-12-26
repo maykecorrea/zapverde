@@ -148,6 +148,8 @@ function createDefaultWorkspace(user) {
       servicesAndPrices: 'Consultoria / Atendimento Padrão — R$ 150,00\nPacote Completo — R$ 390,00',
       faq: 'Aceitamos Pix, Dinheiro, cartão de crédito/débito e Convênio (marcar na conta).\nPara agendar, basta informar o melhor dia e horário.',
       tone: 'Simpática, acolhedora, clara e direta (como uma pessoa real no WhatsApp)',
+      doRules: '',
+      dontRules: '',
       greeting: 'Olá! Tudo bem? Eu sou a assistente virtual aqui do atendimento. Como posso te ajudar hoje?',
       ownerWhatsapp: '',
       learnedFaq: []

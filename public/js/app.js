@@ -417,6 +417,10 @@ function renderAll(waLive = null, n8nInfo = null) {
   document.getElementById('biz-services').value = biz.servicesAndPrices || '';
   document.getElementById('biz-faq').value = biz.faq || '';
   document.getElementById('biz-tone').value = biz.tone || '';
+  const doRulesEl = document.getElementById('biz-do-rules');
+  if (doRulesEl) doRulesEl.value = biz.doRules || '';
+  const dontRulesEl = document.getElementById('biz-dont-rules');
+  if (dontRulesEl) dontRulesEl.value = biz.dontRules || '';
   const ownerWaEl = document.getElementById('biz-owner-whatsapp');
   if (ownerWaEl) ownerWaEl.value = biz.ownerWhatsapp || '';
   renderBusinessConnectedWa(ws.whatsapp?.phoneNumber || '', ws.whatsapp?.status === 'connected');
@@ -1571,6 +1575,8 @@ function setupAppHandlers() {
           servicesAndPrices: document.getElementById('biz-services').value.trim(),
           faq: document.getElementById('biz-faq').value.trim(),
           tone: document.getElementById('biz-tone').value.trim(),
+          doRules: (document.getElementById('biz-do-rules')?.value || '').trim(),
+          dontRules: (document.getElementById('biz-dont-rules')?.value || '').trim(),
           ownerWhatsapp: (document.getElementById('biz-owner-whatsapp')?.value || '').trim(),
           additionalPhones: collectBusinessExtraPhones()
         })
