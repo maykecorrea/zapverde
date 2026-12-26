@@ -173,6 +173,37 @@ function buildDedupedItemAnalysisPromptBlock(itemAnalysis) {
   return lines.join('\n');
 }
 
+function isPurePriceFollowUp(raw = '') {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return false;
+  if (/\b(mais\s+barat|mais\s+car|primeir|segund|terceir|ultim|zero|normal|vidro|descartav|retornav|lata|latao|quero|manda|fecha|pedido|pix|dinheiro|cartao|convenio|marcar|\d+)\b/.test(norm)) {
+    return false;
+  }
+  return /^(?:(?:que|qual|quais|qto|qnt|quanto|me\s+passa|manda|ver|saber)\s+)*(?:(?:o|os|a|as)\s+)?(?:preco|precos|valor|valores|custa|custam|ta|esta|sai|fica)(?:\s+(?:desses|dessas|deles|delas|de\s+cada|unitario|ai|mesmo))?$/.test(norm);
+}
+
+function isPureLaughterOrEmojiOnly(raw = '') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  const hasEmoji = /[\p{Extended_Pictographic}]/u.test(trimmed);
+  const strippedEmoji = trimmed.replace(/[\p{Extended_Pictographic}\uFE0F\u200D\s.,!]+/gu, '');
+  if (!strippedEmoji) {
+    return hasEmoji;
+  }
+  const norm = normalizeSearchText(trimmed);
+  if (!norm) return false;
+  return /^(?:(?:kkk+|rs(?:rs)+|haha+(?:ha)*|hehe+(?:he)*|hue+(?:hue)*|ksks+)(?:\s+|$)){1,4}$/.test(norm);
+}
+
+function buildHonestCancelReply(customerName = 'Cliente', recentOpenOrder = null) {
+  const hi = getCustomerFirstGreeting(customerName);
+  if (recentOpenOrder) {
+    const num = String(recentOpenOrder.orderNumber || 1).padStart(3, '0');
+    return `${hi} Entendi! Anotei que você prefere cancelar o pedido #${num} — vou pedir para o responsável confirmar o cancelamento aqui rapidinho.`;
+  }
+  return `${hi} Sem problemas! Descartei essa cotação. Se precisar de algo é só chamar.`;
+}
+
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_WHISPER_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
@@ -1062,6 +1093,70 @@ async function generateAssistantReplyInner({
     };
   }
 
+  // Deterministic 0-token fast-path for pure laughter ("kkk", "rsrs") or emoji-only messages ("👍", "🙏")
+  if (
+    isPureLaughterOrEmojiOnly(incomingText) &&
+    !openOrderFollowUp &&
+    !isOwnerConfirmedItem &&
+    !isConfusionCue &&
+    !isMetaComplaint
+  ) {
+    const hi = getCustomerFirstGreeting(customerName);
+    const hasEmojiOnly = !/[a-z]/i.test(normalizeSearchText(incomingText));
+    return {
+      intentType: 'lead',
+      queryIntent,
+      isExplicitPhotoRequest: false,
+      reply: hasEmojiOnly
+        ? `${hi} Por nada! Se precisar de alguma coisa é só chamar.`
+        : `${hi} Tô por aqui se precisar de alguma coisa!`,
+      leadStatus: 'morno',
+      leadSummary: hasEmojiOnly ? 'Reação curta por emoji' : 'Risada/reação curta',
+      matchedProducts: [],
+      pendingStockCheck: null,
+      detectedOrder: null,
+      detectedAppointment: null,
+      detectedProductInterest: null,
+      model: 'deterministic_courtesy'
+    };
+  }
+
+  // Deterministic 0-token follow-up for pure price asks ("QUE PREÇO", "qual o valor") right after cards/lists (B2)
+  if (
+    retrieval.isFollowUpResolved &&
+    !retrieval.isOutOfMenu &&
+    !openOrderFollowUp &&
+    !isMetaComplaint &&
+    !isPureCancel &&
+    !isOwnerConfirmedItem &&
+    Array.isArray(retrieval.candidates) &&
+    retrieval.candidates.length > 0 &&
+    isPurePriceFollowUp(incomingText)
+  ) {
+    const detPrice = buildDeterministicCatalogReply({
+      products,
+      retrieval,
+      customerName,
+      business: biz,
+      whatsapp: workspace.whatsapp || {},
+      incomingText
+    });
+    return {
+      intentType: 'lead',
+      queryIntent: detPrice.queryIntent,
+      isExplicitPhotoRequest: false,
+      reply: detPrice.reply,
+      leadStatus: detPrice.leadStatus || 'morno',
+      leadSummary: detPrice.leadSummary || 'Consulta de preços dos itens exibidos',
+      matchedProducts: [],
+      pendingStockCheck: null,
+      detectedOrder: null,
+      detectedAppointment: null,
+      detectedProductInterest: null,
+      model: 'deterministic_followup_price'
+    };
+  }
+
   // Meta-complaints: keep deterministic_meta ONLY for explicit catalog-access asks (E2) or when there is no history (E7).
   // Keep deterministic_meta_recovery when a prior catalog query went unanswered / got a bogus stock_check (E3).
   // Otherwise, let the LLM read the real conversation history (with carried-forward products) and respond directly!
@@ -1402,8 +1497,8 @@ ${biz.faq || 'Atendimento rápido e personalizado.'}${learnedKnowledgeBlock}${ow
 
 INTELIGÊNCIA CONVERSACIONAL:
 - Confusão ("que", "que?", "oq", "o que", "?", "hein", "como assim", "não entendi"): o cliente não entendeu sua msg anterior. Peça desculpa rápida e reformule o ponto-chave/escolha em 1 frase curta e clara (ex.: "Desculpa, fiquei confuso! Só preciso saber se você quer a Coca 1L de Vidro (R$ 6,50) ou Descartável (R$ 8,75) para fechar."). NUNCA despeje categorias nem abra stock_check.
-- Reclamação/meta com histórico ("eu te fiz uma pergunta", "vc não respondeu", "para de repetir", "isso n foi oq eu pedi"): leia o histórico real e responda exatamente o que ficou pendente, com humildade e clareza.
-- Gírias, typos e falas curtas ("qto", "coquinha", "convenho", "piks", "na vdd bota só 2", "troca por", "tira", "esquece", "deixa quieto"): interprete a intenção humana naturalmente. Ao corrigir item/qtd/pagamento de pedido aberto, use "intentType":"order" com "isUpdateToOpenOrder":true; ao cancelar ("esquece"/"deixa quieto"/"mudei de ideia"), confirme com educação sem abrir stock_check.
+- Reclamação/meta com histórico ("eu te fiz uma pergunta", "vc não respondeu", "para de repetir", "isso n foi oq eu pedi"): NÃO comece com "Oi!" nem mande ficha ("Seguem os detalhes"). Peça desculpa curta, resuma TODOS os itens/contexto do pedido pendente e repita a pergunta ou escolha em aberto (ex.: "Desculpa! Para fechar seus 3x Aquavita 20L (R$ 15,00) e 2x Coca 1L, só falta: Vidro (R$ 6,50) ou Descartável (R$ 8,75)?"), com "matchedProductIds":[].
+- Gírias, typos e falas curtas ("qto", "coquinha", "convenho", "piks", "na vdd bota só 2", "troca por", "tira", "esquece", "deixa quieto"): interprete a intenção humana naturalmente. Ao corrigir item/qtd/pagamento de pedido aberto, use "intentType":"order" com "isUpdateToOpenOrder":true; ao cancelar ("esquece"/"deixa quieto"/"mudei de ideia"), nunca diga que já cancelou pedido no sistema (se houver pedido aberto, diga que anotou e o responsável vai confirmar), sem abrir stock_check.
 - Respostas curtas a opções já oferecidas ("vidro", "descartável", "lata", "zero", "normal", "pode ser", "essa", "a primeira", "a segunda"): resolva pelo histórico, sem stock_check/ask_owner.
 - Várias perguntas na mesma msg: responda cada uma de forma curta e em ordem.
 - SKUs iguais (mesma marca + volume + preço): trate como opção única; NUNCA pergunte "qual das duas?".
@@ -1761,6 +1856,13 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       }
     }
 
+    // Post-LLM guard (E2): never falsely promise that an order was cancelled in the system when no cancel mutation exists
+    const normReplyForCancel = normalizeSearchText(replyText);
+    const claimedCancelledOrder = /\b(pedido\s+(?:foi\s+)?cancelado|cancelei\s+(?:o\s+)?(?:seu\s+)?pedido|tudo\s+cancelado|deixei\s+(?:tudo\s+)?cancelado|cancelamento\s+(?:concluido|efetuado|realizado))\b/.test(normReplyForCancel);
+    if (!detectedOrder && !pendingStockCheckOut && (claimedCancelledOrder || (isPureCancel && recentOpenOrder && !/\b(responsavel|confirmar\s+(?:o\s+)?cancelamento|anotei)\b/.test(normReplyForCancel)))) {
+      replyText = buildHonestCancelReply(customerName, recentOpenOrder);
+    }
+
     // Strip stray store hours/address leaks outside store_info
     replyText = stripStrayStoreHours(replyText, biz, finalIntentType);
     if (!replyText) {
@@ -1775,8 +1877,9 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       replyText = safeDet.reply;
     }
 
-    // Strict post-LLM matchedProducts validation (drops wrong brands, Zero on normal queries, broad list spam, non-lead intents, and unsolicited order_candidate cards)
-    const suppressOrderCandidateCards = queryIntent === 'order_candidate' && !isExplicitPhotoRequest;
+    // Strict post-LLM matchedProducts validation (drops wrong brands, Zero on normal queries, broad list spam, non-lead intents, and unsolicited order_candidate/meta_complaint cards)
+    const suppressOrderCandidateCards = (queryIntent === 'order_candidate' && !isExplicitPhotoRequest) ||
+      (isMetaComplaint && !isExplicitPhotoRequest);
     let matchedProducts = suppressOrderCandidateCards
       ? []
       : validateMatchedProductsForReply({
@@ -1825,8 +1928,8 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       }
     }
 
-    // Guarantee organized card details ONLY for specific single-product lead queries (do NOT overwrite broad Option-A or structured multi-item replies!)
-    if (!detectedOrder && finalIntentType === 'lead' && matchedProducts.length > 0 && !isBroadListQuery && !hasMultiCatalogHits) {
+    // Guarantee organized card details ONLY for specific single-product lead queries (do NOT overwrite broad Option-A, meta/confusion/cancel, or structured multi-item replies!)
+    if (!detectedOrder && finalIntentType === 'lead' && matchedProducts.length > 0 && !isBroadListQuery && !hasMultiCatalogHits && !isMetaComplaint && !isConfusionCue && !isPureCancel) {
       const missingDetails = matchedProducts.some(p => {
         const hasDesc = Boolean(p.description && p.description.trim().length > 3 && !isInternalCodeOnlyDesc(p.description));
         const normReply = normalizeSearchText(replyText);
@@ -1945,7 +2048,7 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
     if (isConfusionCue || isBareOptionFollowUp || isPureCancel) {
       const hi = getCustomerFirstGreeting(customerName);
       const reply = isPureCancel
-        ? `${hi} Sem problemas, deixei tudo cancelado por aqui. Se precisar de alguma coisa depois é só chamar!`
+        ? buildHonestCancelReply(customerName, recentOpenOrder)
         : (promptProducts.length > 0 && promptProducts.length <= 3
           ? `${hi} Desculpa, não fui claro! Estamos falando de ${promptProducts.map(p => `*${p.name}*${p.price ? ` (R$ ${p.price})` : ''}`).join(' ou ')} — qual você prefere?`
           : `${hi} Desculpa, não fui claro na mensagem anterior! Pode me confirmar qual opção ou produto você quer?`);

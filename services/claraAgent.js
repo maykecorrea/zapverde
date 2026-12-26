@@ -320,6 +320,74 @@ function findTopicMatchInConv(conv, ordersForConv = [], topicTokens = []) {
   return matchedSnippets[0] || '';
 }
 
+function extractVagueTargetTopicFromOwnerMessage(ownerMessage = '') {
+  const n = normalizeSearchText(ownerMessage);
+  if (!n) return '';
+  const m = n.match(/\b(?:(?:o|a|pro|pra|para\s+o|para\s+a|ao)\s+)?(?:cara|cliente|pessoa|moca|moco|rapaz|homem|mulher|senhor|senhora|quem)\s+(?:(?:da|do|de|das|dos)\s+([a-z0-9\s]{3,32})|(?:que\s+(?:pediu|quer|queria|mandou|falou|perguntou|comprou|chamou|ta\s+pedindo|esta\s+pedindo|perguntou\s+sobre))\s+([a-z0-9\s]{3,32}))/);
+  if (!m) return '';
+  const tail = String(m[1] || m[2] || '')
+    .replace(/\b(?:avisando|dizendo|falando|que|sobre|q|pra|pro|para|se|ja|chegou|tem|nao|ta|esta|ainda|qndo|quando)\b.*$/i, '')
+    .trim();
+  const toks = extractTopicTokens(tail);
+  return toks.join(' ');
+}
+
+function isTargetMentionedInOwnerMessage(ownerMessage = '', ws = null, { targetConvId = '', targetQuery = '', topicPhrase = '' } = {}) {
+  const ownerNorm = normalizeSearchText(ownerMessage);
+  if (!ownerNorm) return false;
+  const ownerWords = ownerNorm.split(/\s+/).filter(Boolean);
+  const ownerDigits = String(ownerMessage || '').replace(/\D/g, '');
+  const topicWordSet = new Set(extractTopicTokens(topicPhrase || ''));
+  const namesToCheck = [];
+  const phonesToCheck = [];
+  if (targetConvId && Array.isArray(ws?.conversations)) {
+    const conv = ws.conversations.find(c => c && c.id === targetConvId);
+    if (conv) {
+      if (conv.customerName) namesToCheck.push(conv.customerName);
+      if (conv.customerPhone) phonesToCheck.push(conv.customerPhone);
+    }
+  } else if (targetQuery) {
+    namesToCheck.push(targetQuery);
+    const qDigits = String(targetQuery).replace(/\D/g, '');
+    if (qDigits.length >= 4) phonesToCheck.push(qDigits);
+  }
+  if (ownerDigits.length >= 4 && phonesToCheck.some(ph => phoneMatchesQueryDigits(ph, ownerDigits))) {
+    return true;
+  }
+  for (const rawName of namesToCheck) {
+    const words = normalizeSearchText(rawName)
+      .split(/\s+/)
+      .filter(w => w.length >= 3 && !TARGET_FILLER_STOPWORDS.has(w) && !topicWordSet.has(w));
+    if (words.some(w => ownerWords.some(ow => ow === w || (w.length >= 4 && phoneticKey(ow) === phoneticKey(w)) || isTokenFuzzyMatch(ow, w)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findTopicConversationCandidates(ws, topicPhrase = '') {
+  const convs = Array.isArray(ws?.conversations) ? ws.conversations : [];
+  const orders = Array.isArray(ws?.orders) ? ws.orders : [];
+  const topicTokens = extractTopicTokens(topicPhrase);
+  if (topicTokens.length === 0) return { candidates: [], totalCount: 0 };
+  const allMatches = [];
+  const seenKeys = new Set();
+  for (const c of convs) {
+    if (!c) continue;
+    const ordersForConv = orders.filter(o => o && c.customerPhone && o.customerPhone && phonesMatchBR(o.customerPhone, c.customerPhone));
+    const snippet = findTopicMatchInConv(c, ordersForConv, topicTokens);
+    if (snippet === null) continue;
+    const cand = formatConvCandidate(c, 'conversation_topic', { matchType: 'topic', topicSnippet: snippet });
+    const brKey = getCanonicalBrPhoneKey(cand.phone || cand.jid || '');
+    const key = cand.convId || brKey || normalizeSearchText(cand.name);
+    if (!key || seenKeys.has(key) || (brKey && brKey.length >= 10 && seenKeys.has(brKey))) continue;
+    if (brKey && brKey.length >= 10) seenKeys.add(brKey);
+    seenKeys.add(key);
+    allMatches.push(cand);
+  }
+  return { candidates: allMatches.slice(0, 8), totalCount: allMatches.length };
+}
+
 function isCancelDraftCue(text = '') {
   const n = normalizeSearchText(text);
   if (!n) return false;
@@ -1145,9 +1213,17 @@ function buildWorkspaceSnapshot(ws, userId, activeChatId = '') {
     items: (o.items || []).map(it => `${it.qty || 1}x ${String(it.product || '').slice(0, 35)}`).join(', ').slice(0, 90)
   }));
 
+  const botPaused = Boolean(ws?.botPaused);
+  const aiAttendantEnabled = ws?.aiAttendant?.enabled !== false;
+  const botStatusLabel = botPaused
+    ? 'GLOBAL_PAUSADO'
+    : (aiAttendantEnabled ? 'GLOBAL_ATIVO' : 'ATENDENTE_IA_DESATIVADO');
+
   return {
     businessName: ws?.business?.name || 'seu negócio',
-    botPaused: Boolean(ws?.botPaused),
+    botPaused,
+    aiAttendantEnabled,
+    botStatusLabel,
     wa,
     productsCount: activeProducts.length,
     productsSummary: {
@@ -1187,7 +1263,7 @@ function buildLiveStatusReport(ws, userId, targetCandidates = [], productCandida
   const snap = buildWorkspaceSnapshot(ws, userId);
   const lines = [
     `WhatsApp: ${snap.wa.ready ? `conectado (${snap.wa.qrConnected ? 'QR Code' : 'Meta API'}${snap.wa.phoneNumber ? ` • +${snap.wa.phoneNumber}` : ''})` : 'desconectado'}.`,
-    `Bot global: ${snap.botPaused ? 'PAUSADO' : 'ATIVO'}.`,
+    `Bot global: ${snap.botPaused ? 'PAUSADO' : (snap.aiAttendantEnabled ? 'ATIVO' : 'ATENDENTE IA DESATIVADO')}.`,
     `Catálogo: ${snap.productsSummary.activeCount} ativo(s), ${snap.productsSummary.inactiveCount} pausado(s), ${snap.productsSummary.unpricedCount} sem preço${snap.productsSummary.soldOutCount ? `, ${snap.productsSummary.soldOutCount} esgotado(s)` : ''}.`,
     `Clientes/Convênio: ${snap.clientsSummary.total} cliente(s) (${snap.clientsSummary.convenioActiveCount} ativos, ${snap.clientsSummary.convenioInactiveCount} inativos)${snap.clientsSummary.totalDebt > 0 ? ` • R$ ${formatBrMoneyShort(snap.clientsSummary.totalDebt)} em aberto` : ''}.`,
     `Pedidos: ${snap.ordersCount} | Memória aprendida: ${snap.learnedFaqCount} | Ignorados: ${snap.ignoredPhonesCount} | Pendências (<12h): ${pendingChecks.length}.`
@@ -1238,17 +1314,60 @@ async function runBotReviewAndExecute({
     pendingState?.confirmedTargetQuery &&
     isAffirmativeConfirmation(ownerMessage)
   ) ? String(pendingState.confirmedTargetQuery).trim() : '';
-  const effectiveTargetQuery = explicitTargetQuery || confirmedTargetFallback;
-  const effectiveTargetConvId = explicitTargetQuery
-    ? explicitTargetConvId
-    : (explicitTargetConvId || (inheritsPendingTarget ? (pendingState?.targetConvId || '') : ''));
 
-  const targetCandidates = findTargetCandidates(ws, {
-    targetConvId: effectiveTargetConvId,
-    targetQuery: effectiveTargetQuery,
-    useActiveChat,
-    activeChatId
-  });
+  // F1 safety guard: if owner used a vague descriptor ("cara da agua", "quem pediu cerveja")
+  // and did NOT actually mention the chosen contact's name or phone, ignore any LLM-guessed
+  // targetConvId / useActiveChat / contact name and scan ALL conversations by topic instead!
+  const targetActions = new Set(['send_message', 'send_product', 'toggle_chat_ai', 'resolve_pending']);
+  const ownerTopicPhrase = targetActions.has(action)
+    ? extractVagueTargetTopicFromOwnerMessage(ownerMessage)
+    : '';
+  const convIdGroundedForTopic = Boolean(
+    ownerTopicPhrase &&
+    (explicitTargetConvId || (useActiveChat ? activeChatId : '')) &&
+    isTargetMentionedInOwnerMessage(ownerMessage, ws, {
+      targetConvId: explicitTargetConvId || activeChatId,
+      topicPhrase: ownerTopicPhrase
+    })
+  );
+  const queryGroundedForTopic = Boolean(
+    ownerTopicPhrase &&
+    !explicitTargetConvId &&
+    !useActiveChat &&
+    explicitTargetQuery &&
+    isTargetMentionedInOwnerMessage(ownerMessage, ws, {
+      targetQuery: explicitTargetQuery,
+      topicPhrase: ownerTopicPhrase
+    })
+  );
+  const forceTopicSearch = Boolean(ownerTopicPhrase && !convIdGroundedForTopic && !queryGroundedForTopic);
+
+  const effectiveTargetQuery = forceTopicSearch
+    ? ownerTopicPhrase
+    : (explicitTargetQuery || confirmedTargetFallback);
+  const effectiveTargetConvId = forceTopicSearch
+    ? ''
+    : (explicitTargetQuery
+      ? explicitTargetConvId
+      : (explicitTargetConvId || (inheritsPendingTarget ? (pendingState?.targetConvId || '') : '')));
+
+  let totalTopicCount = 0;
+  let targetCandidates = [];
+  if (forceTopicSearch) {
+    const topicRes = findTopicConversationCandidates(ws, ownerTopicPhrase);
+    targetCandidates = topicRes.candidates;
+    totalTopicCount = topicRes.totalCount;
+  } else {
+    targetCandidates = findTargetCandidates(ws, {
+      targetConvId: effectiveTargetConvId,
+      targetQuery: effectiveTargetQuery,
+      useActiveChat,
+      activeChatId
+    });
+    if (targetCandidates.length > 0 && targetCandidates.every(t => t.matchType === 'topic')) {
+      totalTopicCount = findTopicConversationCandidates(ws, effectiveTargetQuery).totalCount || targetCandidates.length;
+    }
+  }
   const productQuery = String(directive?.productQuery || '').trim();
   const explicitProdId = String(directive?.productId || '').trim();
   // Search productQuery FIRST so an LLM-guessed productId never hides sibling SKUs (e.g. Heineken lata 269/350/00)
@@ -1381,10 +1500,10 @@ async function runBotReviewAndExecute({
     : [];
 
   const getSafeTarget = () => resolveUnambiguousTarget(targetCandidates, {
-    explicitConvId: explicitTargetConvId,
+    explicitConvId: forceTopicSearch ? '' : explicitTargetConvId,
     explicitQuery: effectiveTargetQuery,
     ownerMessage,
-    inheritsPendingTarget: effectiveInherits
+    inheritsPendingTarget: forceTopicSearch ? false : effectiveInherits
   });
 
   const draftFallbackState = (extra = {}) => ({
@@ -1406,7 +1525,9 @@ async function runBotReviewAndExecute({
   });
 
   const buildTargetClarification = (verb = 'enviar') => {
-    const queryLabel = explicitTargetQuery || effectiveTargetQuery || 'esse contato';
+    const queryLabel = forceTopicSearch
+      ? ownerTopicPhrase
+      : (explicitTargetQuery || effectiveTargetQuery || 'esse contato');
     if (targetCandidates.length === 1) {
       const only = targetCandidates[0];
       const reason = only.matchType === 'topic'
@@ -1425,13 +1546,15 @@ async function runBotReviewAndExecute({
     }
     if (targetCandidates.length > 1) {
       const isTopic = targetCandidates.every(t => t.matchType === 'topic');
-      const list = targetCandidates.slice(0, 6).map(t => (
+      const shown = targetCandidates.slice(0, 6);
+      const count = isTopic ? Math.max(totalTopicCount, targetCandidates.length) : targetCandidates.length;
+      const list = shown.map(t => (
         `${t.name} (${t.phone || 'sem tel'}${t.topicSnippet ? ` — "${t.topicSnippet.slice(0, 45)}"` : ''})`
       )).join(', ');
       return {
         reply: isTopic
-          ? `Não encontrei um contato chamado "${queryLabel}", mas essas conversas recentes falaram sobre isso: ${list}. Para qual delas devo ${verb}?`
-          : `Encontrei ${targetCandidates.length} contatos parecidos: ${list}. Para qual deles devo ${verb}?`,
+          ? `Não encontrei um contato chamado "${queryLabel}", mas achei ${count} conversas recentes sobre "${queryLabel}"${count > shown.length ? ` (mostrando ${shown.length})` : ''}: ${list}. Para qual delas devo ${verb}?`
+          : `Encontrei ${count} contatos parecidos: ${list}. Para qual deles devo ${verb}?`,
         pending: draftFallbackState({
           targetConvId: '',
           draftMessage: String(directive?.messageText || (inheritsPendingTarget ? pendingState?.draftMessage : '') || '').trim()
@@ -1592,11 +1715,16 @@ async function runBotReviewAndExecute({
     compactDirective[k] = v;
   }
 
+  const botGlobalStatus = ws.botPaused
+    ? 'PAUSADO'
+    : (ws.aiAttendant?.enabled === false ? 'IA_DESATIVADA' : 'ATIVO');
+
   const botSystemPrompt = `Você é o Bot Executor ("${ws.business?.name || 'Loja'}") falando com a Clara (operadora do dono).
 Retorne "decision":"execute" só se 100% claro, seguro e sem ambiguidade; senão "discuss" com as opções reais. Nunca invente IDs, telefones, pedidos ou preços.
-ESTADO: WA=${wa.ready ? `SIM(${wa.qrConnected ? 'QR' : 'Meta'})` : 'NÃO'} | BotPausado=${ws.botPaused ? 'SIM' : 'NÃO'} | Ação="${action}"
+ESTADO: WA=${wa.ready ? `SIM(${wa.qrConnected ? 'QR' : 'Meta'})` : 'NÃO'} | BotGlobal=${botGlobalStatus} | Ação="${action}"
+(send_message/send_product funcionam mesmo com BotGlobal=PAUSADO ou IA_CHAT_PAUSADA; nunca diga que o bot está pausado se BotGlobal=ATIVO.)
 Clara: "${claraMessageToBot}" | Diretiva: ${JSON.stringify(compactDirective)}
-Contatos(${targetCandidates.length}): ${targetCandidates.length ? targetCandidates.map((t, i) => `${i + 1}.[${t.convId || 'sem_conv'}] ${t.name}|${t.phone || '-'}${t.matchType && t.matchType !== 'exact' && t.matchType !== 'word' ? `|match:${t.matchType}` : ''}${t.aiPaused ? '|IA_PAUSADA' : ''}${t.pendingStockCheck ? `|PEND:#${t.pendingStockCheck.code}"${t.pendingStockCheck.itemName}"` : ''}${t.lastMessages.length ? ` (${t.lastMessages.slice(-2).join(' / ')})` : ''}`).join(' ; ') : 'nenhum'}
+Contatos(${targetCandidates.length}): ${targetCandidates.length ? targetCandidates.map((t, i) => `${i + 1}.[${t.convId || 'sem_conv'}] ${t.name}|${t.phone || '-'}${t.matchType && t.matchType !== 'exact' && t.matchType !== 'word' ? `|match:${t.matchType}` : ''}${t.aiPaused ? '|IA_CHAT_PAUSADA' : ''}${t.pendingStockCheck ? `|PEND:#${t.pendingStockCheck.code}"${t.pendingStockCheck.itemName}"` : ''}${t.lastMessages.length ? ` (${t.lastMessages.slice(-2).join(' / ')})` : ''}`).join(' ; ') : 'nenhum'}
 Produtos(${productCandidates.length}): ${productCandidates.length ? productCandidates.map((p, i) => `${i + 1}.[${p.id}] ${p.name}|R$${p.price || '?'}${p.pixPrice ? `|Pix:${p.pixPrice}` : ''}${p.active === false ? '|PAUSADO' : ''}`).join(' ; ') : 'nenhum'}
 Pendências<12h(${pendingChecks.length}): ${pendingChecks.length ? pendingChecks.map(pc => `#${pc.code}[${pc.convId}] ${pc.customerName}:"${pc.itemName}"`).join(' ; ') : 'nenhuma'}${orderCandidates.length ? `\nPedidos(${orderCandidates.length}): ${orderCandidates.map(o => `[${o.id}] #${String(o.orderNumber || 1).padStart(3, '0')} ${o.customerName} R$${formatBrMoneyShort(o.total)} ${o.status}`).join(' ; ')}` : ''}${clientCandidates.length ? `\nClientes(${clientCandidates.length}): ${clientCandidates.map(c => `[${c.id}] ${c.names?.[0] || 'Cliente'} ${c.phones?.[0] || '-'} Conv:${isClientConvenioActive(c) ? 'ATIVO' : 'INATIVO'} Deb:R$${formatBrMoneyShort(c.debtBalance)}`).join(' ; ')}` : ''}${memoryCandidates.length ? `\nMemórias(${memoryCandidates.length}): ${memoryCandidates.map(m => `#${m.index}[${m.entry.id || ''}] ${m.entry.itemName || m.entry.q}`).join(' ; ')}` : ''}
 REGRAS: send_message(1 contato, finalMessage, WA on); send_product(1 contato, 1 resolvedProductId, WA on); resolve_pending(1 pendência<12h, pendingDecision=available|unavailable|faq_answer); toggle_bot_pause(botPaused bool); toggle_chat_ai(1 conv, chatAiPaused bool); teach_memory(learned); forget_memory(1 memoryIndex/memoryId); update_order_status(1 pedido, orderStatus=novo|preparando|saiu_entrega|concluido|cancelado); toggle_client_convenio(1 clientId, convenioActive bool); update_product_price(1 resolvedProductId, newPrice/newPixPrice>0).
@@ -2442,18 +2570,18 @@ AÇÕES ("botDirective.action"):
 REGRAS CRÍTICAS:
 - Novo nome/telefone ≠ contexto pendente: preencha "targetQuery" e deixe "targetConvId":"" (NUNCA reaproveite targetConvId antigo!).
 - Entenda erros/abreviações do dono ("convenho"=convênio, "piks"=pix, "msg"/"zap"=mensagem, "heinekn", "skoll", "brama", "giovana", "eli").
-- Se houver ambiguidade (ex.: "joao" com >1 contato, "heineken lata" com várias versões, "cara da agua"), NÃO escolha um ID: mande só "targetQuery"/"productQuery" e deixe IDs vazios para o Bot perguntar!
+- Se houver ambiguidade ou descrição vaga (ex.: "joao" com >1 contato, "heineken lata" com várias versões, "cara da agua", "quem pediu cerveja"), deixe "targetConvId":"", "useActiveChat":false e IDs vazios; ponha só o termo em "targetQuery"/"productQuery" para o Bot confirmar!
 - "cancela aquilo"/"esquece"/"deixa quieto": se houver CONTEXTO PENDENTE use "cancel_pending" (ou "clearPending":true); senão pergunte qual pedido (#). Nunca chute o último pedido!
 - "pausa tudo"/"para tudo": esclareça o escopo (se é só pausar o bot global no WhatsApp) antes de agir; "pausa o bot" pode pausar direto.
 - Português do Brasil natural, curto e honesto. Nunca invente dados.
 
-ESTADO: WA=${snapshot.wa.ready ? `ON(${snapshot.wa.qrConnected ? 'QR' : 'Meta'}${snapshot.wa.phoneNumber ? ` +${snapshot.wa.phoneNumber}` : ''})` : 'OFF'} | Bot=${snapshot.botPaused ? 'PAUSADO' : 'ATIVO'}
+ESTADO: WA=${snapshot.wa.ready ? `ON(${snapshot.wa.qrConnected ? 'QR' : 'Meta'}${snapshot.wa.phoneNumber ? ` +${snapshot.wa.phoneNumber}` : ''})` : 'OFF'} | BotGlobal=${snapshot.botPaused ? 'PAUSADO' : (snapshot.aiAttendantEnabled ? 'ATIVO' : 'IA_DESATIVADA')} (send_message funciona mesmo pausado)
 Produtos: ${snapshot.productsSummary.activeCount} ativos, ${snapshot.productsSummary.inactiveCount} paus., ${snapshot.productsSummary.unpricedCount} s/preço, ${snapshot.productsSummary.soldOutCount} esgot.${snapshot.productsSummary.sample.length ? ` | Ex: ${snapshot.productsSummary.sample.slice(0, 6).map(p => `${p.name}(R$${p.price || '?'})`).join(', ')}` : ''}
 Clientes/Convênio: ${snapshot.clientsSummary.total}(${snapshot.clientsSummary.convenioActiveCount} at., ${snapshot.clientsSummary.convenioInactiveCount} inat.) | Dív:R$${formatBrMoneyShort(snapshot.clientsSummary.totalDebt)}${snapshot.clientsSummary.topDebtors.length ? ` | Top: ${snapshot.clientsSummary.topDebtors.slice(0, 4).map(d => `${d.name}(R$${formatBrMoneyShort(d.debtBalance)}${d.convenioActive ? '' : ',INAT'})`).join(', ')}` : ''}
 Memória(${snapshot.learnedFaqCount}): ${snapshot.learnedFaq.length ? snapshot.learnedFaq.slice(-15).map(m => `#${m.index} ${m.label}->${m.value}`).join(' | ') : '(vazia)'}
 Ignorados(${snapshot.ignoredPhonesCount}): ${snapshot.ignoredPhones.length ? snapshot.ignoredPhones.slice(0, 10).map(i => `${i.phone}${i.label ? `(${i.label})` : ''}`).join(', ') : '(nenhum)'}
 Pendências<12h(${snapshot.pendingChecks.length}): ${snapshot.pendingChecks.length ? snapshot.pendingChecks.map(p => `#${p.code}[${p.convId}] ${p.customerName}(${p.customerPhone}):"${p.itemName}"`).join(' | ') : '(nenhuma)'}
-Conversas(${snapshot.conversations.length}): ${snapshot.conversations.length ? snapshot.conversations.slice(0, 10).map(c => `[${c.id}]${c.isOpenInScreen ? '[ABERTA]' : ''} ${c.name}(${c.phone}) ${c.leadStatus}${c.aiPaused ? '[IA_OFF]' : ''}${c.unreadCount ? `[${c.unreadCount}nl]` : ''}${c.hasPending ? `[PEND:${c.pendingItem}]` : ''}`).join(' ; ') : '(nenhuma)'}
+Conversas(${snapshot.conversations.length}): ${snapshot.conversations.length ? snapshot.conversations.slice(0, 10).map(c => `[${c.id}]${c.isOpenInScreen ? '[ABERTA]' : ''} ${c.name}(${c.phone}) ${c.leadStatus}${c.aiPaused ? '[IA_CHAT_OFF]' : ''}${c.unreadCount ? `[${c.unreadCount}nl]` : ''}${c.hasPending ? `[PEND:${c.pendingItem}]` : ''}`).join(' ; ') : '(nenhuma)'}
 Pedidos(${snapshot.ordersCount}): ${snapshot.recentOrders.length ? snapshot.recentOrders.slice(0, 6).map(o => `#${String(o.num || 1).padStart(3, '0')} ${o.customer} R$${formatBrMoneyShort(o.total)}(${o.payment})[${o.status}]`).join(' ; ') : '(nenhum)'}${compactPending ? `\nPENDENTE: ${JSON.stringify(compactPending)}` : ''}
 
 JSON EXATO:
