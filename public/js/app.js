@@ -417,10 +417,24 @@ function renderAll(waLive = null, n8nInfo = null) {
   document.getElementById('biz-services').value = biz.servicesAndPrices || '';
   document.getElementById('biz-faq').value = biz.faq || '';
   document.getElementById('biz-tone').value = biz.tone || '';
+  const DEFAULT_DO_RULES_UI = [
+    '- Responder com educação, clareza e rapidez, como uma pessoa real no WhatsApp.',
+    '- Confirmar todos os detalhes do pedido ou agendamento (item, quantidade, endereço ou horário) antes de finalizar.',
+    '- Informar sempre as formas de pagamento aceitas antes de concluir.',
+    '- Quando não tiver certeza de uma informação, avisar que vai confirmar com o responsável e retornar.',
+    '- Agradecer o contato e se colocar à disposição ao final do atendimento.'
+  ].join('\n');
+  const DEFAULT_DONT_RULES_UI = [
+    '- Nunca inventar preços, prazos, disponibilidade de estoque ou informações que não estejam cadastradas.',
+    '- Nunca conceder descontos, brindes ou condições especiais sem autorização do responsável.',
+    '- Nunca falar mal de concorrentes ou de outras marcas.',
+    '- Nunca dizer "não temos" para um item sem antes confirmar com o responsável.',
+    '- Nunca discutir com o cliente ou enviar mensagens confusas ou longas demais.'
+  ].join('\n');
   const doRulesEl = document.getElementById('biz-do-rules');
-  if (doRulesEl) doRulesEl.value = biz.doRules || '';
+  if (doRulesEl) doRulesEl.value = biz.doRules !== undefined ? biz.doRules : DEFAULT_DO_RULES_UI;
   const dontRulesEl = document.getElementById('biz-dont-rules');
-  if (dontRulesEl) dontRulesEl.value = biz.dontRules || '';
+  if (dontRulesEl) dontRulesEl.value = biz.dontRules !== undefined ? biz.dontRules : DEFAULT_DONT_RULES_UI;
   const ownerWaEl = document.getElementById('biz-owner-whatsapp');
   if (ownerWaEl) ownerWaEl.value = biz.ownerWhatsapp || '';
   renderBusinessConnectedWa(ws.whatsapp?.phoneNumber || '', ws.whatsapp?.status === 'connected');

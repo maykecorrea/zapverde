@@ -129,6 +129,22 @@ function saveDB(db) {
   scheduleSupabaseSync();
 }
 
+const DEFAULT_DO_RULES = [
+  '- Responder com educação, clareza e rapidez, como uma pessoa real no WhatsApp.',
+  '- Confirmar todos os detalhes do pedido ou agendamento (item, quantidade, endereço ou horário) antes de finalizar.',
+  '- Informar sempre as formas de pagamento aceitas antes de concluir.',
+  '- Quando não tiver certeza de uma informação, avisar que vai confirmar com o responsável e retornar.',
+  '- Agradecer o contato e se colocar à disposição ao final do atendimento.'
+].join('\n');
+
+const DEFAULT_DONT_RULES = [
+  '- Nunca inventar preços, prazos, disponibilidade de estoque ou informações que não estejam cadastradas.',
+  '- Nunca conceder descontos, brindes ou condições especiais sem autorização do responsável.',
+  '- Nunca falar mal de concorrentes ou de outras marcas.',
+  '- Nunca dizer "não temos" para um item sem antes confirmar com o responsável.',
+  '- Nunca discutir com o cliente ou enviar mensagens confusas ou longas demais.'
+].join('\n');
+
 function createDefaultWorkspace(user) {
   const secretToken = crypto.randomBytes(12).toString('hex');
   return {
@@ -148,8 +164,8 @@ function createDefaultWorkspace(user) {
       servicesAndPrices: 'Consultoria / Atendimento Padrão — R$ 150,00\nPacote Completo — R$ 390,00',
       faq: 'Aceitamos Pix, Dinheiro, cartão de crédito/débito e Convênio (marcar na conta).\nPara agendar, basta informar o melhor dia e horário.',
       tone: 'Simpática, acolhedora, clara e direta (como uma pessoa real no WhatsApp)',
-      doRules: '',
-      dontRules: '',
+      doRules: DEFAULT_DO_RULES,
+      dontRules: DEFAULT_DONT_RULES,
       greeting: 'Olá! Tudo bem? Eu sou a assistente virtual aqui do atendimento. Como posso te ajudar hoje?',
       ownerWhatsapp: '',
       learnedFaq: []
@@ -264,6 +280,14 @@ function getOrCreateWorkspace(db, user) {
       db.workspaces[user.id].business.learnedFaq = [];
       dirty = true;
     }
+    if (db.workspaces[user.id].business.doRules === undefined) {
+      db.workspaces[user.id].business.doRules = DEFAULT_DO_RULES;
+      dirty = true;
+    }
+    if (db.workspaces[user.id].business.dontRules === undefined) {
+      db.workspaces[user.id].business.dontRules = DEFAULT_DONT_RULES;
+      dirty = true;
+    }
     if (ensureBetaTrialFields(db.workspaces[user.id], user)) {
       dirty = true;
     }
@@ -369,6 +393,8 @@ module.exports = {
   SUPPLIER_UPLOADS_DIR,
   MAX_ACTIVE_CONV_MESSAGES,
   MAX_LEARNED_FAQ,
+  DEFAULT_DO_RULES,
+  DEFAULT_DONT_RULES,
   isConversationActivelyNeeded,
   compactMessageForStorage,
   pruneEphemeralData,
