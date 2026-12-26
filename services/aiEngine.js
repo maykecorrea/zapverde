@@ -256,7 +256,7 @@ async function callGroqChat({ apiKey, messages, temperature = 0.55, maxTokens = 
 
         // On HTTP 429, only wait+retry once if Retry-After is short (<=3s); otherwise fail over immediately to next model
         if (res.status === 429 && !retried429) {
-          const retryAfterSec = parseFloat(res.headers.get('retry-after') || '0');
+          const retryAfterSec = parseFloat(res.headers?.get?.('retry-after') || '0');
           if (Number.isFinite(retryAfterSec) && retryAfterSec <= 3) {
             retried429 = true;
             await new Promise(resolve => setTimeout(resolve, Math.max(800, Math.round(retryAfterSec * 1000) || 1200)));
@@ -763,7 +763,21 @@ function buildStructuredMultiItemReply(itemAnalysis, customerName = 'Cliente') {
   return lines.join('\n').replace(/^(Oi[^!\n]*!)\n\n/, '$1 ');
 }
 
-async function generateAssistantReply({
+async function generateAssistantReply(args) {
+  const out = await generateAssistantReplyInner(args);
+  const dontRules = String(args?.workspace?.business?.dontRules || '');
+  if (out && out.reply && /\b(nao|n|sem|nunca|evit\w*|proibid\w*)\b[^.\n]{0,25}\bemoj/i.test(dontRules)) {
+    out.reply = String(out.reply)
+      .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]+/gu, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/ +\n/g, '\n')
+      .replace(/\n +/g, '\n')
+      .trim();
+  }
+  return out;
+}
+
+async function generateAssistantReplyInner({
   workspace,
   customerName = 'Cliente',
   customerPhone = '',
@@ -1087,6 +1101,42 @@ ${(matchedClient.items || []).length > 0
             merged.push(op);
           }
         }
+        // Prevent catalog blindness on short reactions/follow-ups ("QUE", "VIDRO", "DESCARTAVEL", "SIM")
+        if (merged.length === 0 && !retrieval.isOutOfMenu && Array.isArray(history) && history.length > 0) {
+          const activeList = products.filter(p => p && p.active !== false);
+          const byId = new Map(activeList.map(p => [String(p.id), p]));
+          const lastAsst = [...history].reverse().find(m => m && m.sender === 'assistant');
+          const prevCards = Array.isArray(lastAsst?.productCards) ? lastAsst.productCards : (Array.isArray(lastAsst?.matchedProducts) ? lastAsst.matchedProducts : []);
+          for (const pc of prevCards) {
+            const found = byId.get(String(pc?.id || ''));
+            if (found && !seenIds.has(found.id)) {
+              seenIds.add(found.id);
+              merged.push(found);
+            }
+          }
+          if (merged.length === 0 && lastAsst?.text) {
+            const rNorm = normalizeSearchText(lastAsst.text);
+            for (const p of activeList) {
+              const pNorm = normalizeSearchText(p.name || '');
+              if (pNorm.length >= 6 && rNorm.includes(pNorm) && !seenIds.has(p.id)) {
+                seenIds.add(p.id);
+                merged.push(p);
+              }
+            }
+          }
+          if (merged.length === 0) {
+            const prevCust = [...history].reverse().find(m => m && m.sender === 'customer' && m.text && normalizeSearchText(m.text) !== normalizeSearchText(incomingText));
+            if (prevCust?.text) {
+              const prevAnalysis = analyzeRequestedItemsAgainstCatalog(activeList, { incomingText: prevCust.text, history: [] });
+              for (const ap of (prevAnalysis.allCandidates || [])) {
+                if (ap && ap.id && !seenIds.has(ap.id)) {
+                  seenIds.add(ap.id);
+                  merged.push(ap);
+                }
+              }
+            }
+          }
+        }
         return merged.slice(0, 20);
       })();
 
@@ -1351,13 +1401,19 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO (preencha "analysis" PRIMEIRO, analisando c
       parsed.detectedProductInterest?.productName ||
       ''
     ).trim();
-    const stockItemIsActiveInCatalog = isKnownActiveCatalogItem(products, candidateStockItemLabel, recentOpenOrder);
+    const isConfusionReaction = /^(?:qu[eê]+|o\s*qu[eê]+|como\s+assim|hein+|h[aã]n?|ahn+|nao\s+entendi|n\s+entendi|q|\?+)$/.test(normalizeSearchText(incomingText)) ||
+      /^\?+$/.test(String(incomingText || '').trim());
+    const stockItemIsActiveInCatalog = isKnownActiveCatalogItem(products, candidateStockItemLabel, recentOpenOrder) || (() => {
+      if (!candidateStockItemLabel || (!candidateStockItemLabel.includes(',') && !/\s+e\s+/i.test(candidateStockItemLabel))) return false;
+      const check = analyzeRequestedItemsAgainstCatalog(products, { incomingText: candidateStockItemLabel, history: [] });
+      return Boolean(check && check.availableMatches.length > 0 && check.missingItems.length === 0);
+    })();
     const stockLabelIsSuspicious = isSuspiciousStockItemLabel(candidateStockItemLabel);
 
     const hasMultiCatalogHits = Boolean(isMultiOrContinued && itemAnalysis && (itemAnalysis.availableMatches.length > 0 || itemAnalysis.soldOutMatches.length > 0));
     const isAskOwnerDoubt = parsed.intentType === 'ask_owner' || rawStockCheck?.kind === 'faq';
-    const shouldTriggerAskOwner = !hasMultiCatalogHits && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !learnedMatch && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && isAskOwnerDoubt;
-    const shouldTriggerStockCheck = !hasMultiCatalogHits && !shouldTriggerAskOwner && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && !strictCatalogMatch && !stockItemIsActiveInCatalog && !stockLabelIsSuspicious && (
+    const shouldTriggerAskOwner = !isConfusionReaction && !hasMultiCatalogHits && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !learnedMatch && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && isAskOwnerDoubt;
+    const shouldTriggerStockCheck = !isConfusionReaction && !hasMultiCatalogHits && !shouldTriggerAskOwner && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !isMetaComplaint && !isCourtesyAck && queryIntent !== 'catalog_overview' && !strictCatalogMatch && !stockItemIsActiveInCatalog && !stockLabelIsSuspicious && (
       parsed.intentType === 'stock_check' ||
       Boolean(rawStockCheck && rawStockCheck.itemName) ||
       (!detectedOrder && aiMatchedRaw.length === 0 && retrieval.candidates.length === 0 && deniedStockPhrase)
