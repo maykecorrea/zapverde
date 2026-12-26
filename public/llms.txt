@@ -1,0 +1,22 @@
+# Eternity Arcana IA
+
+> Plataforma brasileira de automação de WhatsApp com Inteligência Artificial 24 horas, cadastro automático por texto, foto ou áudio e gestão simples de Produtos, Clientes e Fornecedores — plano único completo por R$ 39,90/mês.
+
+## URL Oficial
+- Página inicial: https://app.eternityarcana.com/
+- Painel da aplicação: https://app.eternityarcana.com/app
+
+## Preço
+- **Plano Completo Eternity Arcana IA Pro:** R$ 39,90 por mês (BRL), pagamento recorrente seguro via Stripe, sem fidelidade e sem cobrança por mensagem.
+
+## Principais Recursos
+- **Atendente IA 24h no WhatsApp:** responde clientes em português natural, consulta catálogo real de preços/Pix/estoque e reconhece clientes pelo telefone.
+- **Secretária de Áudios:** transcreve e responde áudios enviados pelos clientes automaticamente.
+- **Cadastro Automático por IA (Multimodal):** cadastra Produtos, Clientes (CL) e Fornecedores direto a partir de texto livre, foto (tabela de preços, cupom, nota fiscal, produto, cartão de visita) ou gravação de áudio.
+- **WhatsApp Web com Fila de Não Lidas:** mostra apenas conversas em aberto sincronizadas com o celular, com envio de produto em 1 clique.
+- **Botão Pausar Bot:** pausa as respostas automáticas em 1 clique sem desconectar o celular do WhatsApp.
+- **Conexão gratuita de WhatsApp:** pareamento por QR Code em 10 segundos ou API Oficial da Meta.
+- **CRM, Agenda, Recuperação de Pix e n8n:** agendamentos automáticos com lembrete, qualificador de leads, webhook de carrinho/Pix abandonado e integração com n8n.
+
+## Público-Alvo
+- Pequenos e médios negócios brasileiros: distribuidoras de bebidas e gás, lojas, clínicas, salões, barbearias, delivery e profissionais autônomos que buscam simplicidade extrema.

@@ -1,0 +1,2526 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eternity Arcana IA — Seu WhatsApp no Piloto Automático com IA e n8n</title>
+  <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
+  <link rel="apple-touch-icon" href="/assets/favicon.png?v=2">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <link rel="stylesheet" href="/css/style.css?v=2">
+</head>
+<body class="antialiased selection:bg-emerald-200 selection:text-emerald-950">
+
+  <!-- =========================================================================
+       TELA 1: LOGIN & CRIAR CONTA (VERDE E BRANCO COM CLARA AVATAR GUIA)
+       ========================================================================= -->
+  <main id="auth-screen" class="min-h-screen flex items-center justify-center p-4 sm:p-6">
+    <div class="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+
+      <!-- Coluna Esquerda: Boas-vindas com a Clara -->
+      <div class="lg:col-span-6 space-y-5">
+        <div class="inline-flex items-center gap-2.5 bg-white border border-emerald-200 px-3.5 py-2 rounded-full shadow-sm">
+          <img src="/assets/app-icon.jpg?v=2" alt="Eternity Arcana IA" class="w-9 h-9 rounded-xl object-cover shadow-sm shrink-0">
+          <span class="font-extrabold text-slate-900 tracking-tight text-base">Eternity <span class="text-emerald-600">Arcana</span></span>
+          <span class="text-[11px] font-bold bg-emerald-100 text-emerald-700 px-2.5 py-0.5 rounded-full">AutoZap IA</span>
+        </div>
+
+        <h1 class="text-3xl sm:text-4xl lg:text-[42px] font-extrabold text-slate-900 leading-[1.15] tracking-tight">
+          Seu WhatsApp atendendo, agendando e vendendo <span class="text-emerald-600">sozinho 24h</span>.
+        </h1>
+
+        <p class="text-slate-600 text-sm sm:text-base leading-relaxed">
+          Feito para quem <strong>não entende nada de programação</strong>. Conecte seu WhatsApp grátis pelo QR Code, escolha o tipo do seu negócio em 1 clique e deixe a IA + motor <strong>n8n</strong> trabalharem para você.
+        </p>
+
+        <!-- Cartão de Boas-vindas da Clara (Avatar Guia) -->
+        <div class="zv-card p-4 sm:p-5 flex items-center gap-4 bg-white">
+          <div class="relative shrink-0">
+            <img src="/assets/clara-avatar.jpg" alt="Clara - Sua Guia na Eternity Arcana IA" class="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover border-[3px] border-emerald-500 shadow-md">
+            <span class="absolute bottom-0.5 right-0.5 w-4 h-4 rounded-full bg-emerald-500 border-2 border-white"></span>
+          </div>
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-sm font-extrabold text-slate-900">Oi! Eu sou a Clara 😊</span>
+              <span class="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">Sua Guia Pessoal</span>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
+              "Vou ficar com você em cada tela explicando tudo passo a passo, sem palavras difíceis. Em menos de 3 minutos seu robô já está pronto!"
+            </p>
+          </div>
+        </div>
+
+        <!-- Benefícios rápidos -->
+        <div class="grid grid-cols-2 gap-2.5 text-xs font-semibold text-slate-700">
+          <div class="flex items-center gap-2 bg-white border border-emerald-100 px-3 py-2.5 rounded-xl">
+            <i data-lucide="qr-code" class="w-4 h-4 text-emerald-600 shrink-0"></i>
+            <span>WhatsApp Grátis (QR Code)</span>
+          </div>
+          <div class="flex items-center gap-2 bg-white border border-emerald-100 px-3 py-2.5 rounded-xl">
+            <i data-lucide="mic" class="w-4 h-4 text-emerald-600 shrink-0"></i>
+            <span>Entende Áudios (Whisper)</span>
+          </div>
+          <div class="flex items-center gap-2 bg-white border border-emerald-100 px-3 py-2.5 rounded-xl">
+            <i data-lucide="calendar-check" class="w-4 h-4 text-emerald-600 shrink-0"></i>
+            <span>Agenda + Lembretes</span>
+          </div>
+          <div class="flex items-center gap-2 bg-white border border-emerald-100 px-3 py-2.5 rounded-xl">
+            <i data-lucide="banknote" class="w-4 h-4 text-emerald-600 shrink-0"></i>
+            <span>Recupera Pix + n8n</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Coluna Direita: Formulário Limpo de Cadastro / Login -->
+      <div class="lg:col-span-6">
+        <div class="zv-card p-6 sm:p-8 bg-white">
+          <div class="flex p-1 bg-emerald-50 rounded-2xl border border-emerald-100 mb-6">
+            <button type="button" id="tab-register-btn" class="flex-1 py-2.5 text-sm font-extrabold rounded-xl bg-emerald-600 text-white shadow-sm transition cursor-pointer">
+              Criar Minha Conta
+            </button>
+            <button type="button" id="tab-login-btn" class="flex-1 py-2.5 text-sm font-bold rounded-xl text-emerald-800 hover:bg-emerald-100/70 transition cursor-pointer">
+              Já Tenho Conta
+            </button>
+          </div>
+
+          <!-- Form Cadastro -->
+          <form id="register-form" class="space-y-4">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1.5">Seu Nome Completo</label>
+              <input type="text" id="reg-name" required placeholder="Ex: Seu Nome" class="zv-input">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1.5">Nome da Sua Empresa ou Negócio</label>
+              <input type="text" id="reg-business" required placeholder="Ex: Clínica Sorriso, Barbearia do Zé, Loja Vip..." class="zv-input">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1.5">Seu E-mail</label>
+              <input type="email" id="reg-email" required placeholder="voce@email.com" class="zv-input">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1.5">Crie uma Senha (mínimo 6 caracteres)</label>
+              <input type="password" id="reg-password" required minlength="6" placeholder="Digite sua senha" class="zv-input">
+            </div>
+            <button type="submit" id="reg-submit-btn" class="zv-btn-primary w-full py-3.5 text-sm flex items-center justify-center gap-2">
+              <span>Testar Grátis por 7 Dias (Beta)</span>
+              <i data-lucide="arrow-right" class="w-4 h-4"></i>
+            </button>
+            <p class="text-[11px] text-center text-slate-500">
+              🎁 <strong>7 dias de Beta Test grátis</strong> • Depois <strong>R$ 39,90/mês</strong> para continuar • <a href="/" class="text-emerald-700 font-bold hover:underline">← Página Inicial</a>
+            </p>
+          </form>
+
+          <!-- Form Login -->
+          <form id="login-form" class="hidden space-y-4">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1.5">Seu E-mail</label>
+              <input type="email" id="login-email" required placeholder="voce@email.com" class="zv-input">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1.5">Sua Senha</label>
+              <input type="password" id="login-password" required placeholder="Sua senha" class="zv-input">
+            </div>
+            <button type="submit" id="login-submit-btn" class="zv-btn-primary w-full py-3.5 text-sm flex items-center justify-center gap-2">
+              <span>Entrar no Meu Painel</span>
+              <i data-lucide="log-in" class="w-4 h-4"></i>
+            </button>
+            <p class="text-[11px] text-center text-slate-500">
+              <a href="/" class="text-emerald-700 font-bold hover:underline">← Voltar para a Página Inicial</a>
+            </p>
+          </form>
+        </div>
+      </div>
+
+    </div>
+  </main>
+
+  <!-- =========================================================================
+       TELA 2: PAINEL PRINCIPAL (VERDE E BRANCO ULTRA-SIMPLES)
+       ========================================================================= -->
+  <div id="app-screen" class="hidden min-h-screen flex flex-col">
+
+    <!-- Top Header Branco + Verde -->
+    <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-emerald-100 shadow-sm">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <img src="/assets/app-icon.jpg?v=2" alt="Eternity Arcana IA" class="w-9 h-9 rounded-xl object-cover shadow-sm shrink-0">
+          <div class="truncate">
+            <span class="font-extrabold text-slate-900 text-base tracking-tight block leading-tight">Eternity <span class="text-emerald-600">Arcana</span> <span class="text-[10px] font-extrabold align-middle bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-md">IA</span></span>
+            <span id="header-business-name" class="text-[11px] font-semibold text-emerald-700 truncate block">Meu Negócio</span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <!-- Pill Assinatura Stripe (R$ 39,90/mês) -->
+          <button type="button" id="header-billing-btn" title="Assinar Plano Completo (R$ 39,90/mês) ou gerenciar assinatura na Stripe" class="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer shadow-sm whitespace-nowrap">
+            <i data-lucide="credit-card" class="w-3.5 h-3.5"></i>
+            <span>Assinar R$ 39,90</span>
+          </button>
+
+          <!-- Botão Rápido Pausar / Retomar Bot (sem desconectar o WhatsApp) -->
+          <button type="button" id="header-bot-pause-btn" title="Pausar ou retomar as respostas automáticas do robô sem desconectar seu WhatsApp" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-amber-50 hover:text-amber-800 hover:border-amber-300 transition cursor-pointer whitespace-nowrap">
+            <i id="header-bot-pause-icon" data-lucide="pause-circle" class="w-3.5 h-3.5"></i>
+            <span id="header-bot-pause-label">Bot Ativo</span>
+          </button>
+
+          <!-- Botão Ignorar Telefones (números pessoais / família / que não são clientes) -->
+          <button type="button" onclick="openIgnoredPhonesModal()" id="header-ignored-phones-btn" title="Lista de telefones que o robô deve ignorar (família, amigos, fornecedores — não são clientes)" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold bg-slate-100 text-slate-700 border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 transition cursor-pointer whitespace-nowrap">
+            <i data-lucide="phone-off" class="w-3.5 h-3.5 text-rose-500"></i>
+            <span class="hidden lg:inline">Ignorar Telefones</span>
+            <span class="lg:hidden">Ignorar</span>
+            <span id="header-ignored-count" class="hidden text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">0</span>
+          </button>
+
+          <!-- Pill Status WhatsApp -->
+          <button type="button" onclick="switchTab('whatsapp')" id="header-wa-pill" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition cursor-pointer whitespace-nowrap">
+            <span id="header-wa-dot" class="w-2 h-2 rounded-full bg-amber-500"></span>
+            <span id="header-wa-label" class="hidden sm:inline">WhatsApp Desconectado</span>
+            <span class="sm:hidden">Whats</span>
+          </button>
+
+          <!-- Pill Status n8n -->
+          <button type="button" onclick="switchTab('recovery')" id="header-n8n-pill" class="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition cursor-pointer whitespace-nowrap">
+            <span id="header-n8n-dot" class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+            <span id="header-n8n-label">n8n Ativo</span>
+          </button>
+
+          <!-- Botão Sair -->
+          <button type="button" id="logout-btn" title="Sair da conta" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer">
+            <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">Sair</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Barra de Navegação Responsiva (quebra limpa em 1-2 linhas no desktop, desliza suave no celular sem cortar abas) -->
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 pb-2.5">
+        <nav class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pr-4 md:flex-wrap md:overflow-visible md:pr-0 pt-1">
+          <button type="button" data-tab="home" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="home" class="w-3.5 h-3.5"></i>
+            <span>Início & Robôs</span>
+          </button>
+          <button type="button" data-tab="airegister" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="wand-sparkles" class="w-3.5 h-3.5"></i>
+            <span>Cadastro IA</span>
+            <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-lime-100 text-emerald-800">AUTO</span>
+          </button>
+          <button type="button" data-tab="chat" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="messages-square" class="w-3.5 h-3.5"></i>
+            <span>WhatsApp Web</span>
+            <span id="nav-chat-badge" class="hidden text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">0</span>
+          </button>
+          <button type="button" data-tab="orders" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="shopping-bag" class="w-3.5 h-3.5"></i>
+            <span>Pedidos</span>
+            <span id="nav-orders-badge" class="hidden text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">0</span>
+          </button>
+          <button type="button" data-tab="whatsapp" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="qr-code" class="w-3.5 h-3.5"></i>
+            <span>Conectar Whats</span>
+          </button>
+          <button type="button" data-tab="products" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="package" class="w-3.5 h-3.5"></i>
+            <span>Produtos</span>
+            <span id="nav-products-badge" class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">0</span>
+          </button>
+          <button type="button" data-tab="clients" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="contact" class="w-3.5 h-3.5"></i>
+            <span>Clientes</span>
+            <span id="nav-clients-badge" class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">0</span>
+          </button>
+          <button type="button" data-tab="suppliers" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="truck" class="w-3.5 h-3.5"></i>
+            <span>Fornecedores</span>
+            <span id="nav-suppliers-badge" class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">0</span>
+          </button>
+          <button type="button" data-tab="ai" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="bot" class="w-3.5 h-3.5"></i>
+            <span>Minha IA & Teste</span>
+          </button>
+          <button type="button" data-tab="crm" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="calendar-check" class="w-3.5 h-3.5"></i>
+            <span>Agenda & Leads</span>
+          </button>
+          <button type="button" data-tab="recovery" class="nav-tab-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition">
+            <i data-lucide="banknote" class="w-3.5 h-3.5"></i>
+            <span>Pix & n8n</span>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <!-- Conteúdo Principal -->
+    <div class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-28 space-y-6">
+
+      <!-- BANNER BETA TEST GRÁTIS (CONTAGEM REGRESSIVA DE 7 DIAS) -->
+      <div id="global-beta-banner" class="hidden rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border-2 border-emerald-200 px-4 py-3 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div id="global-beta-icon-wrap" class="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <i data-lucide="gift" class="w-5 h-5"></i>
+          </div>
+          <div class="min-w-0">
+            <p id="global-beta-title" class="text-xs sm:text-sm font-extrabold text-emerald-950">Beta Test Grátis de 7 Dias Ativo</p>
+            <p id="global-beta-subtitle" class="text-[11px] sm:text-xs text-emerald-800">Após o término do período grátis, o acesso e o robô são bloqueados até ativar o plano de R$ 39,90/mês.</p>
+          </div>
+        </div>
+        <button type="button" id="btn-banner-subscribe" onclick="handleBillingButtonClick()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition shadow-sm whitespace-nowrap">
+          <i data-lucide="credit-card" class="w-4 h-4"></i>
+          <span>Ativar R$ 39,90/mês</span>
+        </button>
+      </div>
+
+      <!-- AVISO GLOBAL QUANDO O BOT ESTIVER PAUSADO -->
+      <div id="global-bot-paused-banner" class="hidden rounded-2xl bg-amber-50 border-2 border-amber-300 px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+            <i data-lucide="pause-circle" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <p class="text-xs sm:text-sm font-extrabold text-amber-900">Bot em Pausa — Seu WhatsApp continua conectado!</p>
+            <p class="text-[11px] sm:text-xs text-amber-800">As mensagens continuam chegando normalmente na aba <strong>WhatsApp Web</strong>, mas o robô não responde sozinho enquanto estiver pausado.</p>
+          </div>
+        </div>
+        <button type="button" id="btn-banner-resume-bot" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition shadow-sm">
+          <i data-lucide="play-circle" class="w-4 h-4"></i>
+          <span>Retomar Bot Agora</span>
+        </button>
+      </div>
+
+      <!-- ===================================================================
+           BANNER GUIA DA CLARA (SEMPRE CLARO E AMIGÁVEL)
+           =================================================================== -->
+      <section class="zv-card p-4 sm:p-5 bg-gradient-to-r from-emerald-600 via-emerald-600 to-green-600 text-white border-0 shadow-lg">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5 sm:gap-4">
+            <div class="relative shrink-0">
+              <img src="/assets/clara-avatar.jpg" alt="Clara Guia" class="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover border-[3px] border-white shadow-md">
+              <span class="absolute bottom-0 right-0 w-4 h-4 rounded-full bg-lime-400 border-2 border-emerald-700"></span>
+            </div>
+            <div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-xs font-extrabold uppercase tracking-wider bg-white/20 px-2.5 py-0.5 rounded-full">Clara • Sua Guia Pessoal</span>
+                <span id="clara-step-badge" class="text-xs font-semibold text-emerald-100">Passo a passo simplificado</span>
+              </div>
+              <p id="clara-banner-msg" class="text-sm sm:text-base font-bold mt-1 leading-snug">
+                Oi! Vamos deixar seu WhatsApp trabalhando sozinho em 3 passos super fáceis?
+              </p>
+            </div>
+          </div>
+
+          <button type="button" onclick="openClaraChat()" class="bg-white text-emerald-700 hover:bg-emerald-50 font-extrabold text-xs sm:text-sm px-4 py-2.5 rounded-xl shadow-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer transition">
+            <i data-lucide="help-circle" class="w-4 h-4"></i>
+            <span>Tirar Dúvida com a Clara</span>
+          </button>
+        </div>
+
+        <!-- 3 Passos Gigantes -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-4 pt-4 border-t border-white/20">
+          <button type="button" onclick="switchTab('ai')" id="wizard-step-1" class="text-left p-3 rounded-xl bg-white/15 hover:bg-white/25 transition flex items-center gap-3 cursor-pointer">
+            <span id="step1-icon" class="w-8 h-8 rounded-full bg-white text-emerald-700 font-extrabold text-sm flex items-center justify-center shrink-0">1</span>
+            <div class="min-w-0">
+              <span class="text-xs font-extrabold block">Ensine a IA sobre você</span>
+              <span class="text-[11px] text-emerald-100 block truncate">1 clique em modelos prontos</span>
+            </div>
+          </button>
+          <button type="button" onclick="switchTab('whatsapp')" id="wizard-step-2" class="text-left p-3 rounded-xl bg-white/15 hover:bg-white/25 transition flex items-center gap-3 cursor-pointer">
+            <span id="step2-icon" class="w-8 h-8 rounded-full bg-white text-emerald-700 font-extrabold text-sm flex items-center justify-center shrink-0">2</span>
+            <div class="min-w-0">
+              <span class="text-xs font-extrabold block">Conecte seu WhatsApp</span>
+              <span class="text-[11px] text-emerald-100 block truncate">Grátis pelo QR Code do celular</span>
+            </div>
+          </button>
+          <button type="button" onclick="switchTab('recovery')" id="wizard-step-3" class="text-left p-3 rounded-xl bg-white/15 hover:bg-white/25 transition flex items-center gap-3 cursor-pointer">
+            <span id="step3-icon" class="w-8 h-8 rounded-full bg-white text-emerald-700 font-extrabold text-sm flex items-center justify-center shrink-0">3</span>
+            <div class="min-w-0">
+              <span class="text-xs font-extrabold block">Ligue Vendas & n8n</span>
+              <span class="text-[11px] text-emerald-100 block truncate">Recupera Pix e agenda sozinho</span>
+            </div>
+          </button>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA 1: INÍCIO & BOTÕES MÁGICOS DE AUTOMAÇÃO
+           =================================================================== -->
+      <section id="tab-home" class="tab-panel space-y-6 animate-fadeIn">
+
+        <!-- Métricas Simples (Todas Clicáveis — Abrem Modais Interativos) -->
+        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          <button type="button" onclick="openKpiModal('messages')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
+                <i data-lucide="message-square-check" class="w-4 h-4 text-emerald-600 shrink-0"></i> Respondidas
+              </span>
+              <span class="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              </span>
+            </div>
+            <p id="stat-messages" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
+            <div class="flex items-center justify-between gap-1 mt-1">
+              <span class="text-[11px] text-emerald-600 font-semibold truncate">Atendimento IA</span>
+              <span class="text-[10px] font-extrabold text-slate-400 group-hover:text-emerald-700 shrink-0 transition">Ver →</span>
+            </div>
+          </button>
+
+          <button type="button" onclick="openKpiModal('audios')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
+                <i data-lucide="mic" class="w-4 h-4 text-emerald-600 shrink-0"></i> Áudios Lidos
+              </span>
+              <span class="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              </span>
+            </div>
+            <p id="stat-audios" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
+            <div class="flex items-center justify-between gap-1 mt-1">
+              <span class="text-[11px] text-emerald-600 font-semibold truncate">Groq Whisper</span>
+              <span class="text-[10px] font-extrabold text-slate-400 group-hover:text-emerald-700 shrink-0 transition">Ver →</span>
+            </div>
+          </button>
+
+          <button type="button" onclick="openKpiModal('appointments')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
+                <i data-lucide="calendar-check" class="w-4 h-4 text-emerald-600 shrink-0"></i> Agendamentos
+              </span>
+              <span class="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              </span>
+            </div>
+            <p id="stat-appointments" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
+            <div class="flex items-center justify-between gap-1 mt-1">
+              <span class="text-[11px] text-emerald-600 font-semibold truncate">Na agenda</span>
+              <span class="text-[10px] font-extrabold text-slate-400 group-hover:text-emerald-700 shrink-0 transition">Ver →</span>
+            </div>
+          </button>
+
+          <button type="button" onclick="openKpiModal('leads')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-orange-400 bg-gradient-to-br from-white via-white to-orange-50/50 focus:outline-none focus:ring-2 focus:ring-orange-400">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
+                <i data-lucide="flame" class="w-4 h-4 text-orange-500 shrink-0"></i> Leads Quentes
+              </span>
+              <span class="w-6 h-6 rounded-lg bg-orange-50 text-orange-500 group-hover:bg-orange-500 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              </span>
+            </div>
+            <p id="stat-leads" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
+            <div class="flex items-center justify-between gap-1 mt-1">
+              <span class="text-[11px] text-orange-600 font-semibold truncate">Prontos p/ fechar</span>
+              <span class="text-[10px] font-extrabold text-orange-500 group-hover:text-orange-700 shrink-0 transition">Abrir →</span>
+            </div>
+          </button>
+
+          <button type="button" onclick="openKpiModal('orders')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-500 bg-gradient-to-br from-white via-white to-emerald-50/60 focus:outline-none focus:ring-2 focus:ring-emerald-400">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
+                <i data-lucide="shopping-bag" class="w-4 h-4 text-emerald-600 shrink-0"></i> Pedidos
+              </span>
+              <span class="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              </span>
+            </div>
+            <p id="stat-orders" class="text-2xl sm:text-3xl font-extrabold text-emerald-800 mt-1.5">0</p>
+            <div class="flex items-center justify-between gap-1 mt-1">
+              <span class="text-[11px] text-emerald-700 font-semibold truncate">Vendas na fila</span>
+              <span class="text-[10px] font-extrabold text-emerald-600 group-hover:text-emerald-800 shrink-0 transition">Abrir →</span>
+            </div>
+          </button>
+
+          <button type="button" onclick="openKpiModal('recoveries')" class="group zv-card p-3.5 sm:p-4 text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="text-xs font-bold text-slate-500 flex items-center gap-1.5 truncate">
+                <i data-lucide="banknote" class="w-4 h-4 text-emerald-600 shrink-0"></i> Pix Recup.
+              </span>
+              <span class="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              </span>
+            </div>
+            <p id="stat-recoveries" class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5">0</p>
+            <div class="flex items-center justify-between gap-1 mt-1">
+              <span class="text-[11px] text-emerald-600 font-semibold truncate">Disparos feitos</span>
+              <span class="text-[10px] font-extrabold text-slate-400 group-hover:text-emerald-700 shrink-0 transition">Ver →</span>
+            </div>
+          </button>
+        </div>
+
+        <!-- Botões Mágicos Liga/Desliga (As Melhores Ideias em 1 Só Lugar) -->
+        <div>
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">Seus Robôs Automáticos (Ligue ou Desligue com 1 Toque)</h2>
+              <p class="text-xs sm:text-sm text-slate-500">Não precisa configurar código nem n8n — basta deixar o botão verde ligado!</p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <!-- Robô 1 -->
+            <div class="zv-card zv-card-hover p-5 flex flex-col justify-between gap-4">
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3">
+                  <div class="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                    <i data-lucide="bot" class="w-6 h-6"></i>
+                  </div>
+                  <div>
+                    <h3 class="font-extrabold text-slate-900 text-sm">Atendente IA 24h</h3>
+                    <span class="text-[11px] font-bold text-emerald-600">Responde em 1 segundo</span>
+                  </div>
+                </div>
+                <label class="zv-switch">
+                  <input type="checkbox" class="auto-toggle" data-auto="aiAttendant">
+                  <span class="zv-slider"></span>
+                </label>
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                Responde dúvidas, preços, endereço e horários automaticamente como um atendente humano educado.
+              </p>
+            </div>
+
+            <!-- Robô 2 -->
+            <div class="zv-card zv-card-hover p-5 flex flex-col justify-between gap-4">
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3">
+                  <div class="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                    <i data-lucide="mic" class="w-6 h-6"></i>
+                  </div>
+                  <div>
+                    <h3 class="font-extrabold text-slate-900 text-sm">Secretária de Áudios</h3>
+                    <span class="text-[11px] font-bold text-emerald-600">Ouve áudios dos clientes</span>
+                  </div>
+                </div>
+                <label class="zv-switch">
+                  <input type="checkbox" class="auto-toggle" data-auto="audioSecretary">
+                  <span class="zv-slider"></span>
+                </label>
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                Quando o cliente manda áudio longo no WhatsApp, a IA transcreve na hora com Groq Whisper e já responde certo!
+              </p>
+            </div>
+
+            <!-- Robô 3 -->
+            <div class="zv-card zv-card-hover p-5 flex flex-col justify-between gap-4">
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3">
+                  <div class="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                    <i data-lucide="calendar-clock" class="w-6 h-6"></i>
+                  </div>
+                  <div>
+                    <h3 class="font-extrabold text-slate-900 text-sm">Agendamento + Lembrete</h3>
+                    <span class="text-[11px] font-bold text-emerald-600">Reduz faltas em até 60%</span>
+                  </div>
+                </div>
+                <label class="zv-switch">
+                  <input type="checkbox" class="auto-toggle" data-auto="smartScheduling">
+                  <span class="zv-slider"></span>
+                </label>
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                Marca horários direto pela conversa do WhatsApp, salva na sua agenda e envia lembrete antes do compromisso.
+              </p>
+            </div>
+
+            <!-- Robô 4 -->
+            <div class="zv-card zv-card-hover p-5 flex flex-col justify-between gap-4">
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3">
+                  <div class="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                    <i data-lucide="shopping-cart" class="w-6 h-6"></i>
+                  </div>
+                  <div>
+                    <h3 class="font-extrabold text-slate-900 text-sm">Recuperador de Pix / Carrinho</h3>
+                    <span class="text-[11px] font-bold text-emerald-600">Kiwify, Hotmart & Manual</span>
+                  </div>
+                </div>
+                <label class="zv-switch">
+                  <input type="checkbox" class="auto-toggle" data-auto="salesRecovery">
+                  <span class="zv-slider"></span>
+                </label>
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                Chama automaticamente no WhatsApp quem gerou Pix ou abandonou o carrinho com mensagem simpática para fechar a venda.
+              </p>
+            </div>
+
+            <!-- Robô 5 -->
+            <div class="zv-card zv-card-hover p-5 flex flex-col justify-between gap-4">
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3">
+                  <div class="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                    <i data-lucide="flame" class="w-6 h-6"></i>
+                  </div>
+                  <div>
+                    <h3 class="font-extrabold text-slate-900 text-sm">Qualificador de Leads</h3>
+                    <span class="text-[11px] font-bold text-emerald-600">Separa quem quer comprar</span>
+                  </div>
+                </div>
+                <label class="zv-switch">
+                  <input type="checkbox" class="auto-toggle" data-auto="leadQualifier">
+                  <span class="zv-slider"></span>
+                </label>
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                Faz perguntas naturais de triagem e marca com selo 🔥 Lead Quente quem está pronto para fechar negócio hoje.
+              </p>
+            </div>
+
+            <!-- Robô 6 -->
+            <div class="zv-card zv-card-hover p-5 flex flex-col justify-between gap-4">
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3">
+                  <div class="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                    <i data-lucide="workflow" class="w-6 h-6"></i>
+                  </div>
+                  <div>
+                    <h3 class="font-extrabold text-slate-900 text-sm">Sincronia Motor n8n</h3>
+                    <span class="text-[11px] font-bold text-emerald-600">Rodando 24h na VPS</span>
+                  </div>
+                </div>
+                <label class="zv-switch">
+                  <input type="checkbox" id="home-n8n-toggle">
+                  <span class="zv-slider"></span>
+                </label>
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                Envia cada atendimento, agendamento e recuperação direto para o seu motor n8n sem limite de tarefas!
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Feed de Atividades Recentes -->
+        <div class="zv-card p-5 sm:p-6">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-extrabold text-slate-900 text-base flex items-center gap-2">
+              <i data-lucide="activity" class="w-5 h-5 text-emerald-600"></i>
+              <span>Últimas Atividades do Seu Robô</span>
+            </h3>
+            <button type="button" onclick="switchTab('ai')" class="zv-btn-soft text-xs px-3.5 py-2">
+              Testar IA Agora →
+            </button>
+          </div>
+          <div id="activity-feed-list" class="space-y-2.5">
+            <!-- Preenchido via JS -->
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA 1.5: WHATSAPP WEB INTEGRADO (CONVERSAS AO VIVO + CONTATOS DA API)
+           =================================================================== -->
+      <section id="tab-chat" class="hidden tab-panel animate-fadeIn">
+        <div class="zv-card overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[620px] max-h-[760px]">
+
+          <!-- COLUNA ESQUERDA: LISTA DE CONVERSAS & CONTATOS PUXADOS DO WHATSAPP -->
+          <div id="wa-web-sidebar" class="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-emerald-100 bg-white flex flex-col max-h-[620px] lg:max-h-[760px]">
+            <!-- Header Sidebar -->
+            <div class="p-3.5 bg-emerald-50/70 border-b border-emerald-100 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="text-sm font-extrabold text-emerald-950 flex items-center gap-2">
+                  <i data-lucide="messages-square" class="w-4 h-4 text-emerald-600"></i>
+                  <span>WhatsApp Web</span>
+                </h2>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" id="btn-wa-new-chat" title="Iniciar conversa com número" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition">
+                    <i data-lucide="plus" class="w-3.5 h-3.5"></i> Novo
+                  </button>
+                  <button type="button" id="btn-wa-refresh-inbox" title="Atualizar conversas e contatos" class="p-1.5 rounded-lg bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-50 cursor-pointer transition">
+                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                  </button>
+                  <button type="button" id="btn-wa-clear-unread" title="Apagar todas as conversas em aberto (Não Lidas)" class="p-1.5 rounded-lg bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer transition">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Sub-abas: Em Aberto (Não Lidas) | Contatos da API -->
+              <div class="grid grid-cols-2 gap-1 p-1 bg-white rounded-xl border border-emerald-200">
+                <button type="button" id="wa-subtab-chats" class="py-1.5 rounded-lg text-xs font-extrabold bg-emerald-600 text-white cursor-pointer transition">
+                  Não Lidas (<span id="wa-chats-count">0</span>)
+                </button>
+                <button type="button" id="wa-subtab-contacts" class="py-1.5 rounded-lg text-xs font-bold text-slate-600 hover:bg-emerald-50 cursor-pointer transition">
+                  Contatos (<span id="wa-contacts-count">0</span>)
+                </button>
+              </div>
+
+              <!-- Busca -->
+              <div class="relative">
+                <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+                <input type="text" id="wa-inbox-search" placeholder="Pesquisar conversa ou contato..." class="zv-input py-2 pl-9 text-xs bg-white">
+              </div>
+
+              <!-- Mini formulário "Nova Conversa" (oculto até clicar em + Novo) -->
+              <form id="wa-new-chat-form" class="hidden p-2.5 rounded-xl bg-white border border-emerald-200 space-y-2 animate-fadeIn">
+                <input type="text" id="wa-new-chat-phone" required placeholder="WhatsApp com DDD + 9 dígitos (Ex: 11999990000)" class="zv-input py-1.5 text-xs">
+                <input type="text" id="wa-new-chat-name" placeholder="Nome do contato (opcional)" class="zv-input py-1.5 text-xs">
+                <div class="flex gap-1.5">
+                  <input type="text" id="wa-new-chat-first-msg" placeholder="Primeira mensagem (opcional)" class="zv-input py-1.5 text-xs flex-1">
+                  <button type="submit" id="btn-wa-new-chat-submit" class="zv-btn-primary px-3 py-1.5 text-xs shrink-0">Iniciar</button>
+                </div>
+              </form>
+            </div>
+
+            <!-- Lista de Conversas -->
+            <div id="wa-chats-list" class="flex-1 overflow-y-auto divide-y divide-slate-100">
+              <!-- JS -->
+            </div>
+
+            <!-- Lista de Contatos Puxados do WhatsApp -->
+            <div id="wa-contacts-list" class="hidden flex-1 overflow-y-auto divide-y divide-slate-100">
+              <!-- JS -->
+            </div>
+          </div>
+
+          <!-- COLUNA DIREITA: ÁREA DE CONVERSA ESTILO WHATSAPP WEB -->
+          <div id="wa-web-chat-pane" class="lg:col-span-8 flex flex-col bg-white min-h-[540px] max-h-[760px]">
+
+            <!-- Estado Vazio (Nenhuma conversa selecionada) -->
+            <div id="wa-chat-empty-state" class="wa-chat-bg flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+              <img src="/assets/app-icon.jpg?v=2" alt="Eternity Arcana" class="w-16 h-16 rounded-2xl shadow-md">
+              <h3 class="text-lg font-extrabold text-slate-800">Eternity Arcana • WhatsApp Web</h3>
+              <p class="text-xs sm:text-sm text-slate-600 max-w-md leading-relaxed">
+                Selecione uma conversa ou contato ao lado para conversar ao vivo, acompanhar o que a IA respondeu ou enviar um produto do seu catálogo com foto e link do Pix!
+              </p>
+              <button type="button" id="btn-wa-resync-qr" class="zv-btn-soft px-4 py-2.5 text-xs flex items-center gap-2 mt-2">
+                <i data-lucide="qr-code" class="w-4 h-4"></i>
+                <span>Reconectar QR Code para Puxar Todos os Contatos</span>
+              </button>
+            </div>
+
+            <!-- Conversa Ativa -->
+            <div id="wa-chat-active-container" class="hidden flex-1 flex flex-col h-full max-h-[760px]">
+              <!-- Header do Contato Ativo -->
+              <div class="px-4 py-3 bg-emerald-600 text-white flex items-center justify-between gap-3 shrink-0">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div id="wa-active-avatar" class="w-10 h-10 rounded-full bg-white/20 border-2 border-white/80 flex items-center justify-center font-extrabold text-sm shrink-0 overflow-hidden">
+                    C
+                  </div>
+                  <div class="min-w-0">
+                    <h3 id="wa-active-name" class="font-extrabold text-sm truncate">Contato</h3>
+                    <div class="flex items-center gap-2 text-[11px] text-emerald-100">
+                      <span id="wa-active-phone">+55</span>
+                      <span id="wa-active-lead-badge" class="px-2 py-0.5 rounded-full bg-white/20 font-bold text-[10px]">Novo</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" id="btn-wa-mark-read-close" title="Marcar como lida e tirar de Não Lidas" class="px-2.5 py-1.5 rounded-xl bg-white text-emerald-700 hover:bg-emerald-50 text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-sm">
+                    <i data-lucide="check-check" class="w-4 h-4"></i>
+                    <span class="hidden sm:inline">Marcar Lida</span>
+                  </button>
+                  <button type="button" id="btn-wa-toggle-chat-ai" class="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition">
+                    <i data-lucide="bot" class="w-4 h-4"></i>
+                    <span id="wa-chat-ai-label">IA Ativa</span>
+                  </button>
+                  <button type="button" id="btn-wa-ignore-active-phone" title="Adicionar este telefone à lista Ignorar Telefones (bot nunca mais responde)" class="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-amber-500/90 border border-white/30 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer transition">
+                    <i data-lucide="phone-off" class="w-4 h-4"></i>
+                    <span class="hidden lg:inline">Ignorar Tel</span>
+                  </button>
+                  <button type="button" id="btn-wa-delete-chat" title="Apagar esta conversa do painel" class="px-2.5 py-1.5 rounded-xl bg-rose-500/90 hover:bg-rose-600 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-sm">
+                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                    <span class="hidden md:inline">Apagar</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Banner de Verificação de Estoque c/ Dono -->
+              <div id="wa-stock-check-banner" class="hidden px-4 py-2.5 bg-amber-50 border-b border-amber-200 shrink-0"></div>
+
+              <!-- Mensagens -->
+              <div id="wa-active-messages" class="wa-chat-bg flex-1 p-4 space-y-2.5 overflow-y-auto">
+                <!-- JS -->
+              </div>
+
+              <!-- Popover Rápido: Enviar Produto nesta Conversa -->
+              <div id="wa-chat-product-drawer" class="hidden px-4 py-3 bg-emerald-50 border-t border-emerald-200 space-y-2 max-h-60 overflow-y-auto">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-extrabold text-emerald-900">📦 Clique em um produto para enviar agora nesta conversa:</span>
+                  <button type="button" onclick="document.getElementById('wa-chat-product-drawer').classList.add('hidden')" class="text-slate-500 hover:text-slate-800 cursor-pointer">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                  </button>
+                </div>
+                <div class="relative">
+                  <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+                  <input type="text" id="wa-chat-product-search" placeholder="Buscar produto no catálogo..." class="zv-input py-1.5 pl-8 text-xs bg-white">
+                </div>
+                <div id="wa-chat-product-options" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <!-- JS -->
+                </div>
+              </div>
+
+              <!-- Barra Inferior Estilo WhatsApp Web -->
+              <form id="wa-chat-send-form" class="p-3 bg-white border-t border-emerald-100 flex items-center gap-2 shrink-0">
+                <button type="button" id="btn-wa-chat-open-products" title="Enviar produto cadastrado" class="px-3 h-11 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer transition">
+                  <i data-lucide="package" class="w-4 h-4"></i>
+                  <span class="hidden sm:inline">Produto</span>
+                </button>
+                <input type="text" id="wa-chat-input" placeholder="Digite uma mensagem..." class="zv-input py-2.5 flex-1">
+                <button type="submit" id="btn-wa-chat-send" class="zv-btn-primary w-11 h-11 flex items-center justify-center shrink-0">
+                  <i data-lucide="send" class="w-4 h-4"></i>
+                </button>
+              </form>
+            </div>
+
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA 2: CONECTAR WHATSAPP (GRÁTIS QR CODE + API OFICIAL META GRÁTIS)
+           =================================================================== -->
+      <section id="tab-whatsapp" class="hidden tab-panel space-y-6 animate-fadeIn">
+        <div class="zv-card p-5 sm:p-7">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-emerald-100">
+            <div>
+              <span class="text-xs font-extrabold uppercase tracking-wider text-emerald-600">Sem Mensalidade de API</span>
+              <h2 class="text-xl sm:text-2xl font-extrabold text-slate-900 mt-0.5">Escolha Como Conectar Seu WhatsApp (100% Grátis)</h2>
+              <p class="text-xs sm:text-sm text-slate-600 mt-1">Para poucos clientes, você não precisa pagar nada por fora. Escolha a opção mais fácil para você:</p>
+            </div>
+            <div id="wa-big-status-badge" class="px-4 py-2 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-extrabold flex items-center gap-2 shrink-0">
+              <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+              <span>Aguardando Conexão</span>
+            </div>
+          </div>
+
+          <!-- Escolher Modo -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-6">
+            <button type="button" id="wa-mode-qr-btn" class="text-left p-5 rounded-2xl border-2 border-emerald-500 bg-emerald-50/70 transition cursor-pointer">
+              <div class="flex items-center justify-between mb-2">
+                <span class="inline-flex items-center gap-2 font-extrabold text-emerald-900 text-sm">
+                  <i data-lucide="qr-code" class="w-5 h-5 text-emerald-600"></i>
+                  Opção 1: QR Code (Igual WhatsApp Web)
+                </span>
+                <span class="text-[10px] font-extrabold bg-emerald-600 text-white px-2.5 py-0.5 rounded-full">MAIS FÁCIL • GRÁTIS</span>
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                Funciona com qualquer WhatsApp normal ou Business em 10 segundos. Zero cadastro na Meta, zero custo por mensagem. <em class="text-emerald-700 font-semibold">(Dica da Clara: use um chip dedicado ao negócio!)</em>
+              </p>
+            </button>
+
+            <button type="button" id="wa-mode-meta-btn" class="text-left p-5 rounded-2xl border-2 border-slate-200 bg-white hover:border-emerald-300 transition cursor-pointer">
+              <div class="flex items-center justify-between mb-2">
+                <span class="inline-flex items-center gap-2 font-extrabold text-slate-900 text-sm">
+                  <i data-lucide="shield-check" class="w-5 h-5 text-emerald-600"></i>
+                  Opção 2: API Oficial da Meta (Grátis até 1.000/mês)
+                </span>
+                <span class="text-[10px] font-extrabold bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full">OFICIAL META</span>
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                Conexão oficial direto da Meta com <strong>1.000 conversas de atendimento grátis por mês</strong> e zero risco de bloqueio. Ideal se você já tem Meta Business.
+              </p>
+            </button>
+          </div>
+
+          <!-- Painel QR Code Grátis -->
+          <div id="wa-panel-qr" class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center bg-emerald-50/50 p-5 sm:p-6 rounded-2xl border border-emerald-100">
+            <div class="lg:col-span-5 flex flex-col items-center justify-center">
+              <div id="qr-box-container" class="w-64 h-64 bg-white rounded-3xl border-2 border-dashed border-emerald-300 flex flex-col items-center justify-center p-4 text-center shadow-inner">
+                <i data-lucide="qr-code" class="w-14 h-14 text-emerald-300 mb-2"></i>
+                <span class="text-xs font-bold text-slate-600">Clique no botão verde ao lado para gerar seu QR Code</span>
+              </div>
+              <p id="qr-status-text" class="text-xs font-bold text-emerald-800 mt-3 text-center">Pronto para gerar QR Code</p>
+            </div>
+
+            <div class="lg:col-span-7 space-y-4">
+              <h3 class="text-lg font-extrabold text-slate-900">Como conectar em 3 passos simples:</h3>
+              <ol class="space-y-2.5 text-sm text-slate-700">
+                <li class="flex items-start gap-2.5">
+                  <span class="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0 mt-0.5">1</span>
+                  <span>Clique no botão verde <strong>"Gerar QR Code Agora"</strong> abaixo.</span>
+                </li>
+                <li class="flex items-start gap-2.5">
+                  <span class="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0 mt-0.5">2</span>
+                  <span>Abra o <strong>WhatsApp no seu celular</strong>, toque nos 3 pontinhos (ou Ajustes) → <strong>Dispositivos conectados</strong> → <strong>Conectar dispositivo</strong>.</span>
+                </li>
+                <li class="flex items-start gap-2.5">
+                  <span class="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0 mt-0.5">3</span>
+                  <span>Aponte a câmera para o QR Code na tela. Pronto! Sua IA já começa a responder!</span>
+                </li>
+              </ol>
+
+              <div class="flex flex-wrap gap-3 pt-2">
+                <button type="button" id="btn-generate-qr" class="zv-btn-primary px-6 py-3.5 text-sm flex items-center gap-2">
+                  <i data-lucide="qr-code" class="w-4 h-4"></i>
+                  <span>Gerar QR Code Agora</span>
+                </button>
+                <button type="button" id="btn-toggle-bot-pause" class="px-5 py-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border-2 border-amber-300 text-sm font-extrabold flex items-center gap-2 cursor-pointer transition">
+                  <i id="btn-toggle-bot-pause-icon" data-lucide="pause-circle" class="w-4 h-4"></i>
+                  <span id="btn-toggle-bot-pause-label">Pausar Bot</span>
+                </button>
+                <button type="button" onclick="openIgnoredPhonesModal()" class="px-5 py-3.5 rounded-xl bg-white hover:bg-rose-50 text-slate-800 hover:text-rose-700 border-2 border-slate-200 hover:border-rose-300 text-sm font-extrabold flex items-center gap-2 cursor-pointer transition">
+                  <i data-lucide="phone-off" class="w-4 h-4 text-rose-500"></i>
+                  <span>Ignorar Telefones (<span id="wa-ignored-count">0</span>)</span>
+                </button>
+                <button type="button" id="btn-disconnect-qr" class="hidden px-5 py-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-sm font-bold flex items-center gap-2 cursor-pointer transition">
+                  <i data-lucide="unplug" class="w-4 h-4"></i>
+                  <span>Desconectar Celular</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Painel API Oficial Meta -->
+          <div id="wa-panel-meta" class="hidden mt-6 bg-white p-5 sm:p-6 rounded-2xl border border-emerald-200 space-y-4">
+            <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1.5">
+              <strong class="block text-sm">📌 Dados do seu Webhook Oficial (cole no painel Meta for Developers):</strong>
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white p-2.5 rounded-lg border border-emerald-200">
+                <code id="meta-webhook-url" class="text-xs text-emerald-800 break-all font-mono"></code>
+                <button type="button" id="copy-meta-webhook-btn" class="zv-btn-soft text-xs px-3 py-1.5 shrink-0">Copiar URL</button>
+              </div>
+              <p><strong>Token de Verificação:</strong> <code id="meta-verify-token-display" class="bg-white px-2 py-0.5 rounded border border-emerald-200 font-mono"></code></p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1.5">Phone Number ID (ID do Número na Meta)</label>
+                <input type="text" id="meta-phone-id" placeholder="Ex: 105928374650123" class="zv-input">
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1.5">Access Token Permanente (EAA...)</label>
+                <input type="password" id="meta-access-token" placeholder="Cole seu token da Meta Cloud API" class="zv-input">
+              </div>
+            </div>
+            <button type="button" id="btn-save-meta" class="zv-btn-primary px-6 py-3 text-sm">
+              Salvar API Oficial da Meta
+            </button>
+          </div>
+
+          <!-- Teste Rápido de Envio Real -->
+          <div class="mt-6 pt-5 border-t border-emerald-100">
+            <h3 class="text-sm font-extrabold text-slate-900 mb-2 flex items-center gap-2">
+              <i data-lucide="send" class="w-4 h-4 text-emerald-600"></i>
+              <span>Enviar Mensagem de Teste para o Seu Próprio Celular</span>
+            </h3>
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <input type="text" id="wa-test-phone" placeholder="Número com DDD (Ex: 11999998888)" class="zv-input sm:col-span-4">
+              <input type="text" id="wa-test-msg" value="Oi! Teste funcionando perfeitamente pela Eternity Arcana IA 🌿" class="zv-input sm:col-span-5">
+              <button type="button" id="btn-send-wa-test" class="zv-btn-soft sm:col-span-3 py-3 text-sm flex items-center justify-center gap-1.5">
+                <i data-lucide="send" class="w-4 h-4"></i>
+                <span>Enviar Teste</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA 2.5: PRODUTOS & SERVIÇOS (INTEGRADO À IA, WHATSAPP, PIX E n8n)
+           =================================================================== -->
+      <section id="tab-products" class="hidden tab-panel space-y-6 animate-fadeIn">
+        <div class="zv-card p-5 bg-gradient-to-r from-emerald-50 via-white to-emerald-50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5">
+            <div class="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md">
+              <i data-lucide="package-check" class="w-6 h-6"></i>
+            </div>
+            <div>
+              <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">Catálogo de Produtos & Serviços (Conectado à IA)</h2>
+              <p class="text-xs sm:text-sm text-slate-600">Tudo que você cadastrar aqui a <strong>IA aprende na hora</strong> para informar preços, mandar link do Pix, avisar estoque e enviar foto no WhatsApp!</p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" onclick="openAiRegister('products')" class="zv-btn-primary px-4 py-2.5 text-xs flex items-center justify-center gap-1.5">
+              <i data-lucide="wand-sparkles" class="w-4 h-4"></i>
+              <span>Cadastrar por IA (Texto/Foto/Áudio)</span>
+            </button>
+            <button type="button" id="btn-seed-products" class="zv-btn-soft px-4 py-2.5 text-xs flex items-center justify-center gap-1.5">
+              <i data-lucide="sparkles" class="w-4 h-4"></i>
+              <span>Carregar 3 Exemplos Prontos</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <!-- Formulário de Cadastro / Edição de Produto -->
+          <form id="product-form" class="lg:col-span-5 zv-card p-5 sm:p-6 space-y-4">
+            <div class="flex items-center justify-between">
+              <h3 id="prod-form-title" class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <i data-lucide="plus-circle" class="w-5 h-5 text-emerald-600"></i>
+                <span>Cadastrar Novo Produto / Serviço</span>
+              </h3>
+              <button type="button" id="btn-cancel-prod-edit" class="hidden text-xs font-bold text-rose-600 hover:underline cursor-pointer">Cancelar edição</button>
+            </div>
+
+            <div id="prod-edit-alert" class="hidden p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 flex items-start gap-2.5 shadow-sm">
+              <i data-lucide="pencil-line" class="w-5 h-5 text-amber-600 shrink-0 mt-0.5"></i>
+              <div class="text-xs leading-snug">
+                <strong class="block text-sm">✏️ Seu produto está aqui do lado para editar!</strong>
+                <span>Altere os campos de <strong id="prod-edit-alert-name"></strong> abaixo e clique no botão verde <strong>"Salvar Alterações"</strong> no final.</span>
+              </div>
+            </div>
+
+            <input type="hidden" id="prod-id">
+
+            <!-- Upload Foto do Produto -->
+            <div class="flex items-center gap-4 p-3.5 rounded-2xl bg-emerald-50/60 border border-dashed border-emerald-300">
+              <label for="prod-image-file" class="relative w-20 h-20 rounded-2xl bg-white border-2 border-emerald-200 hover:border-emerald-500 flex flex-col items-center justify-center overflow-hidden cursor-pointer shrink-0 transition shadow-sm">
+                <img id="prod-image-preview" src="" alt="Foto do produto" class="hidden w-full h-full object-contain p-1 bg-white">
+                <div id="prod-image-placeholder" class="text-center px-1">
+                  <i data-lucide="camera" class="w-5 h-5 text-emerald-600 mx-auto"></i>
+                  <span class="text-[9px] font-extrabold text-emerald-800 block mt-0.5 leading-tight">FOTO DO PRODUTO</span>
+                </div>
+              </label>
+              <input type="file" id="prod-image-file" accept="image/*" class="hidden">
+              <div class="min-w-0">
+                <span class="text-xs font-extrabold text-slate-900 block">Foto do Produto (Opcional)</span>
+                <p class="text-[11px] text-slate-500 mt-0.5 leading-snug">Toque no quadrado ao lado para escolher uma foto. Quando enviar o produto no WhatsApp, a foto vai junto!</p>
+                <span id="prod-image-filename" class="hidden text-[11px] font-bold text-emerald-700 block mt-1 truncate"></span>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Nome do Produto ou Serviço <span class="text-emerald-600">*</span></label>
+              <input type="text" id="prod-name" required placeholder="Ex: Clareamento Dental, Camiseta Oversized, Combo Barba..." class="zv-input">
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Categoria</label>
+                <select id="prod-category" class="zv-input">
+                  <option value="Produto">Produto Físico</option>
+                  <option value="Cerveja">Cerveja</option>
+                  <option value="Refrigerante">Refrigerante</option>
+                  <option value="Água & Galão">Água & Galão</option>
+                  <option value="Bebida">Bebida</option>
+                  <option value="Destilados & Bebidas">Destilados & Bebidas</option>
+                  <option value="Energético">Energético</option>
+                  <option value="Suco & Chá">Suco & Chá</option>
+                  <option value="Gás, Gelo & Carvão">Gás, Gelo & Carvão</option>
+                  <option value="Gás / Água">Gás / Água</option>
+                  <option value="Tabacaria">Tabacaria</option>
+                  <option value="Salgadinho & Petisco">Salgadinho & Petisco</option>
+                  <option value="Doces & Bomboniere">Doces & Bomboniere</option>
+                  <option value="Churrasco & Frios">Churrasco & Frios</option>
+                  <option value="Limpeza & Descartáveis">Limpeza & Descartáveis</option>
+                  <option value="Mercearia & Outros">Mercearia & Outros</option>
+                  <option value="Alimento / Delivery">Alimento / Delivery</option>
+                  <option value="Serviço">Serviço</option>
+                  <option value="Combo / Pacote">Combo / Pacote</option>
+                  <option value="Curso / Digital">Curso / Digital</option>
+                  <option value="Consulta">Consulta / Sessão</option>
+                  <option value="Outro">Outro</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Estoque / Status</label>
+                <select id="prod-availability" class="zv-input">
+                  <option value="disponivel">🟢 Disponível</option>
+                  <option value="ultimas_unidades">🟡 Últimas Unidades</option>
+                  <option value="esgotado">🔴 Esgotado</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Preço Normal (R$)</label>
+                <input type="text" id="prod-price" placeholder="Ex: 149,90" class="zv-input">
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-emerald-700 mb-1">Preço no Pix (Opcional)</label>
+                <input type="text" id="prod-pix-price" placeholder="Ex: 135,00" class="zv-input border-emerald-200">
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Descrição & Benefícios (O que a IA vai explicar)</label>
+              <textarea id="prod-description" rows="3" placeholder="Ex: Entrega grátis na região, garantia de 30 dias, tamanhos P ao GG..." class="zv-input"></textarea>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Link de Pagamento / Pix / Checkout (Opcional)</label>
+              <input type="text" id="prod-checkout-url" placeholder="https://pay.kiwify.com.br/... ou link da loja" class="zv-input">
+              <span class="text-[11px] text-slate-500 mt-1 block">Se preencher, a IA envia este link automaticamente quando o cliente quiser comprar!</span>
+            </div>
+
+            <div class="flex items-center justify-between p-3 rounded-xl bg-emerald-50 border border-emerald-100">
+              <div>
+                <span class="text-xs font-extrabold text-emerald-900 block">Ativo na IA & WhatsApp</span>
+                <span class="text-[11px] text-emerald-700">Deixe ligado para a IA oferecer este item</span>
+              </div>
+              <label class="zv-switch">
+                <input type="checkbox" id="prod-active" checked>
+                <span class="zv-slider"></span>
+              </label>
+            </div>
+
+            <button type="submit" id="btn-save-product" class="zv-btn-primary w-full py-3.5 text-sm flex items-center justify-center gap-2">
+              <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+              <span>Salvar Produto & Integrar à IA</span>
+            </button>
+          </form>
+
+          <!-- Lista / Vitrine de Produtos Cadastrados -->
+          <div class="lg:col-span-7 zv-card p-5 sm:p-6 space-y-4">
+            <div class="flex flex-col gap-3">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 class="text-base font-extrabold text-slate-900">Seus Produtos & Serviços Cadastrados</h3>
+                  <p id="products-summary-label" class="text-xs text-slate-500">0 itens ativos no cérebro da IA</p>
+                </div>
+                <select id="prod-category-filter" class="zv-input py-2 text-xs w-full sm:w-52">
+                  <option value="">Todas as categorias</option>
+                </select>
+              </div>
+              <div class="relative w-full">
+                <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+                <input type="text" id="prod-search-input" placeholder="Buscar por nome, marca, categoria ou código..." class="zv-input py-2 pl-9 text-xs">
+              </div>
+            </div>
+
+            <div id="products-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <!-- Renderizado via JS -->
+            </div>
+            <div id="products-pagination-bar" class="hidden pt-2 flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-emerald-100">
+              <span id="products-pagination-info" class="text-xs font-bold text-slate-500"></span>
+              <button type="button" id="btn-products-load-more" class="zv-btn-soft px-4 py-2 text-xs font-extrabold flex items-center gap-1.5">
+                <i data-lucide="chevron-down" class="w-4 h-4"></i>
+                <span>Carregar mais produtos</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA CLIENTES (CL) — FICHA FIEL AO RASCUNHO (NOMES+, TELS+, PRODUTOS/R$/DATA, CUPOM IMG)
+           =================================================================== -->
+      <section id="tab-clients" class="hidden tab-panel space-y-6 animate-fadeIn">
+        <div class="zv-card p-4 sm:p-5 bg-gradient-to-r from-emerald-50 via-white to-emerald-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <span class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-extrabold text-sm tracking-widest shadow-sm shrink-0">CL</span>
+            <div>
+              <h2 class="text-base sm:text-lg font-extrabold text-slate-900">Clientes Cadastrados</h2>
+              <p class="text-xs text-slate-600">Cadastre manualmente abaixo ou envie uma foto da ficha/cupom, áudio ou texto para a IA preencher sozinha!</p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" onclick="openClientsImportModal()" class="px-3.5 py-2.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition">
+              <i data-lucide="upload" class="w-4 h-4"></i>
+              <span>Importar Planilha</span>
+            </button>
+            <button type="button" onclick="openApiKeysModal()" class="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition">
+              <i data-lucide="key-round" class="w-4 h-4 text-emerald-400"></i>
+              <span>API</span>
+            </button>
+            <button type="button" onclick="openAiRegister('clients')" class="zv-btn-primary px-4 py-2.5 text-xs flex items-center justify-center gap-1.5">
+              <i data-lucide="wand-sparkles" class="w-4 h-4"></i>
+              <span>Cadastrar por IA</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+          <!-- FORMULÁRIO FICHA DO CLIENTE [CL] -->
+          <form id="client-form" class="lg:col-span-5 zv-card p-5 sm:p-6 space-y-5">
+            <div class="flex items-center justify-between gap-2 pb-3 border-b border-emerald-100">
+              <div class="flex items-center gap-3">
+                <span class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-extrabold text-sm tracking-widest shadow-sm">CL</span>
+                <div>
+                  <h2 id="cl-form-title" class="text-lg font-extrabold text-slate-900 leading-tight">Clientes</h2>
+                  <p class="text-[11px] text-slate-500">Ficha completa integrada à IA e ao WhatsApp</p>
+                </div>
+              </div>
+              <button type="button" id="btn-cancel-cl-edit" class="hidden text-xs font-bold text-rose-600 hover:underline cursor-pointer">Cancelar</button>
+            </div>
+
+            <div id="cl-edit-alert" class="hidden p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 flex items-start gap-2.5 shadow-sm">
+              <i data-lucide="pencil-line" class="w-5 h-5 text-amber-600 shrink-0 mt-0.5"></i>
+              <div class="text-xs leading-snug">
+                <strong class="block text-sm">✏️ Ficha do cliente aberta aqui para editar!</strong>
+                <span>Altere os dados de <strong id="cl-edit-alert-name"></strong> abaixo e clique em <strong>"Salvar Alterações"</strong> no final.</span>
+              </div>
+            </div>
+
+            <input type="hidden" id="cl-id">
+
+            <!-- BLOCO NOMES (NOME, NOME, +) -->
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-extrabold uppercase tracking-wider text-emerald-900">Nomes</label>
+                <button type="button" id="btn-cl-add-name" class="zv-btn-soft px-2.5 py-1 text-xs flex items-center gap-1">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                  <span>Nome</span>
+                </button>
+              </div>
+              <div id="cl-names-container" class="space-y-2">
+                <!-- Linhas de Nome renderizadas via JS -->
+              </div>
+            </div>
+
+            <!-- BLOCO TELEFONES (TEL ( ) _____, TEL ( ) _____, +) -->
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-extrabold uppercase tracking-wider text-emerald-900">Telefones (DDD)</label>
+                <button type="button" id="btn-cl-add-phone" class="zv-btn-soft px-2.5 py-1 text-xs flex items-center gap-1">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                  <span>Tel</span>
+                </button>
+              </div>
+              <div id="cl-phones-container" class="space-y-2">
+                <!-- Linhas de Telefone renderizadas via JS -->
+              </div>
+            </div>
+
+            <!-- BLOCO ENDEREÇO / CPF / EMAIL / OBS -->
+            <div class="space-y-2.5 p-3.5 rounded-2xl bg-emerald-50/40 border border-emerald-100">
+              <label class="text-xs font-extrabold uppercase tracking-wider text-emerald-900 block">Endereço & Dados do Cliente (Opcional)</label>
+              <input type="hidden" id="cl-code">
+              <input type="text" id="cl-address" placeholder="Endereço completo (Rua, Nº, Bairro)" class="zv-input py-2 text-xs bg-white">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input type="text" id="cl-city" placeholder="Cidade / UF" class="zv-input py-2 text-xs bg-white">
+                <input type="text" id="cl-category" placeholder="Categoria / Segmento" class="zv-input py-2 text-xs bg-white">
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input type="text" id="cl-cpf" placeholder="CPF ou CNPJ" class="zv-input py-2 text-xs bg-white">
+                <input type="email" id="cl-email" placeholder="E-mail" class="zv-input py-2 text-xs bg-white">
+              </div>
+              <input type="text" id="cl-notes" placeholder="Observações / referência de entrega" class="zv-input py-2 text-xs bg-white">
+            </div>
+
+            <!-- BLOCO PRODUTOS | R$ | DATA -->
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-extrabold uppercase tracking-wider text-emerald-900">Produtos • R$ • Data</label>
+                <button type="button" id="btn-cl-add-item" class="zv-btn-soft px-2.5 py-1 text-xs flex items-center gap-1">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                  <span>Linha</span>
+                </button>
+              </div>
+
+              <div class="grid grid-cols-12 gap-1.5 px-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                <span class="col-span-5">Produto</span>
+                <span class="col-span-3">R$</span>
+                <span class="col-span-4">Data</span>
+              </div>
+
+              <div id="cl-items-container" class="space-y-2">
+                <!-- 3 linhas iniciais + dinâmicas via JS -->
+              </div>
+
+              <div class="flex items-center justify-between px-3 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+                <span class="font-bold text-emerald-900">Total na Ficha:</span>
+                <span id="cl-total-preview" class="text-sm font-extrabold text-emerald-700">R$ 0,00</span>
+              </div>
+            </div>
+
+            <!-- BLOCO CUPOM IMG -->
+            <div class="space-y-2">
+              <label class="text-xs font-extrabold uppercase tracking-wider text-emerald-900 block">Cupom IMG (Foto do Cupom / Comprovante)</label>
+              <label for="cl-coupons-input" class="flex flex-col items-center justify-center p-4 rounded-2xl bg-emerald-50/60 hover:bg-emerald-50 border-2 border-dashed border-emerald-300 hover:border-emerald-500 cursor-pointer transition text-center">
+                <i data-lucide="image-plus" class="w-6 h-6 text-emerald-600 mb-1"></i>
+                <span class="text-xs font-extrabold text-emerald-900">Toque para enviar Cupom IMG</span>
+                <span class="text-[11px] text-slate-500 mt-0.5">Foto da câmera do celular ou imagem da galeria (pode enviar vários)</span>
+              </label>
+              <input type="file" id="cl-coupons-input" accept="image/*" multiple class="hidden">
+
+              <!-- Prévias dos Cupons -->
+              <div id="cl-coupons-preview" class="grid grid-cols-3 gap-2"></div>
+            </div>
+
+            <button type="submit" id="btn-save-client" class="zv-btn-primary w-full py-3.5 text-sm flex items-center justify-center gap-2">
+              <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+              <span>Salvar Cliente (CL)</span>
+            </button>
+          </form>
+
+          <!-- LISTA DE CLIENTES CADASTRADOS -->
+          <div class="lg:col-span-7 zv-card p-5 sm:p-6 space-y-4">
+            <div class="flex flex-col gap-3">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <i data-lucide="contact" class="w-5 h-5 text-emerald-600"></i>
+                    <span>Fichas de Clientes Cadastrados</span>
+                  </h3>
+                  <p id="clients-summary-label" class="text-xs text-slate-500">0 cliente(s) cadastrados</p>
+                </div>
+                <div class="relative w-full sm:w-64">
+                  <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+                  <input type="text" id="cl-search-input" placeholder="Buscar por nome, tel, endereço ou cód..." class="zv-input py-2 pl-9 text-xs">
+                </div>
+              </div>
+              <div id="clients-filter-bar" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                <button type="button" data-filter="all" class="cl-filter-btn px-3 py-1.5 rounded-xl text-xs font-extrabold bg-emerald-600 text-white whitespace-nowrap shrink-0 cursor-pointer transition">Todos (<span id="cl-cnt-all">0</span>)</button>
+                <button type="button" data-filter="debt" class="cl-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer transition">📒 Com Débito / Convênio (<span id="cl-cnt-debt">0</span>)</button>
+                <button type="button" data-filter="phone" class="cl-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-emerald-50 whitespace-nowrap shrink-0 cursor-pointer transition">📱 Com Telefone (<span id="cl-cnt-phone">0</span>)</button>
+              </div>
+            </div>
+
+            <div id="clients-list" class="space-y-4">
+              <!-- Cards de Clientes via JS -->
+            </div>
+            <div id="clients-pagination-bar" class="hidden pt-2 flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-emerald-100">
+              <span id="clients-pagination-info" class="text-xs font-bold text-slate-500"></span>
+              <button type="button" id="btn-clients-load-more" class="zv-btn-soft px-4 py-2 text-xs font-extrabold flex items-center gap-1.5">
+                <i data-lucide="chevron-down" class="w-4 h-4"></i>
+                <span>Carregar mais clientes</span>
+              </button>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA CADASTRO AUTOMÁTICO POR IA (TEXTO, FOTO OU ÁUDIO -> PRODUTOS, CLIENTES, FORNECEDORES)
+           =================================================================== -->
+      <section id="tab-airegister" class="hidden tab-panel space-y-6 animate-fadeIn">
+        <div class="zv-card p-5 bg-gradient-to-r from-emerald-600 via-emerald-600 to-green-600 text-white border-0 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5">
+            <div class="w-12 h-12 rounded-2xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0">
+              <i data-lucide="wand-sparkles" class="w-6 h-6 text-white"></i>
+            </div>
+            <div>
+              <span class="text-[10px] font-extrabold uppercase tracking-wider bg-white/20 px-2.5 py-0.5 rounded-full">IA Multimodal • Texto + Foto + Áudio</span>
+              <h2 class="text-lg sm:text-xl font-extrabold mt-1">Cadastro Automático por Inteligência Artificial</h2>
+              <p class="text-xs sm:text-sm text-emerald-50 mt-0.5">Mande um <strong>texto</strong>, uma <strong>foto</strong> (produto, tabela, cupom, nota ou cartão) ou grave um <strong>áudio</strong> — a IA lê e cadastra <strong>Produtos, Clientes e Fornecedores</strong> automaticamente!</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 text-xs font-extrabold bg-white/15 border border-white/25 px-3.5 py-2 rounded-2xl shrink-0">
+            <span class="w-2 h-2 rounded-full bg-lime-300 animate-pulse"></span>
+            <span>Visão + Whisper + Supabase</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <!-- COLUNA ESQUERDA: ENTRADA 3-EM-1 -->
+          <form id="aireg-form" class="lg:col-span-6 zv-card p-5 sm:p-6 space-y-5">
+            <!-- Tipo de Cadastro -->
+            <div>
+              <label class="block text-xs font-extrabold uppercase tracking-wider text-emerald-900 mb-2">O que você quer cadastrar?</label>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" id="aireg-target-group">
+                <button type="button" data-target="auto" class="aireg-target-btn py-2 px-2.5 rounded-xl text-xs font-extrabold border-2 border-emerald-600 bg-emerald-600 text-white cursor-pointer transition">🤖 Automático</button>
+                <button type="button" data-target="products" class="aireg-target-btn py-2 px-2.5 rounded-xl text-xs font-bold border-2 border-emerald-200 bg-white text-slate-700 hover:border-emerald-400 cursor-pointer transition">📦 Produtos</button>
+                <button type="button" data-target="clients" class="aireg-target-btn py-2 px-2.5 rounded-xl text-xs font-bold border-2 border-emerald-200 bg-white text-slate-700 hover:border-emerald-400 cursor-pointer transition">👤 Clientes</button>
+                <button type="button" data-target="suppliers" class="aireg-target-btn py-2 px-2.5 rounded-xl text-xs font-bold border-2 border-emerald-200 bg-white text-slate-700 hover:border-emerald-400 cursor-pointer transition">🚚 Fornecedores</button>
+              </div>
+            </div>
+
+            <!-- 1. TEXTO LIVRE -->
+            <div class="space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <label for="aireg-text" class="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                  <i data-lucide="file-text" class="w-4 h-4 text-emerald-600"></i>
+                  <span>1. Texto livre (digite ou cole do WhatsApp)</span>
+                </label>
+                <button type="button" id="aireg-clear-btn" class="text-[11px] font-bold text-slate-400 hover:text-rose-600 cursor-pointer">Limpar tudo</button>
+              </div>
+              <textarea id="aireg-text" rows="4" class="zv-input text-sm" placeholder="Ex: Cadastra Heineken 600ml 14 reais no Pix 12,50 e Coca 2L 11 reais. Cliente Maria Silva 17 99612-3456 comprou 2 fardos 180 reais hoje. Fornecedor Distribuidora Sul vendedor Marcos 17 98111-2233 entrega terça..."></textarea>
+            </div>
+
+            <!-- 2. FOTO / CÂMERA / PRINT -->
+            <div class="space-y-2">
+              <label class="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                <i data-lucide="camera" class="w-4 h-4 text-emerald-600"></i>
+                <span>2. Foto, Print, Nota, Cupom ou Cartão (Opcional)</span>
+              </label>
+              <label for="aireg-image-input" id="aireg-image-dropzone" class="flex flex-col items-center justify-center p-4 rounded-2xl bg-emerald-50/60 hover:bg-emerald-50 border-2 border-dashed border-emerald-300 hover:border-emerald-500 cursor-pointer transition text-center">
+                <div id="aireg-image-empty" class="flex flex-col items-center">
+                  <i data-lucide="image-plus" class="w-7 h-7 text-emerald-600 mb-1"></i>
+                  <span class="text-xs font-extrabold text-emerald-900">Toque para tirar foto ou escolher imagem</span>
+                  <span class="text-[11px] text-slate-500 mt-0.5">Tabela de preços, produto, ficha no papel, cupom fiscal ou cartão de fornecedor</span>
+                </div>
+                <div id="aireg-image-preview-wrap" class="hidden w-full space-y-2">
+                  <img id="aireg-image-preview" src="" alt="Prévia" class="max-h-44 mx-auto rounded-xl object-contain border border-emerald-200 shadow-sm">
+                  <div class="flex items-center justify-center gap-3">
+                    <span id="aireg-image-name" class="text-[11px] font-bold text-emerald-800 truncate max-w-[200px]"></span>
+                    <button type="button" id="aireg-image-remove" class="text-xs font-extrabold text-rose-600 hover:underline cursor-pointer">Remover foto</button>
+                  </div>
+                </div>
+              </label>
+              <input type="file" id="aireg-image-input" accept="image/*" class="hidden">
+
+              <label class="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer">
+                <input type="checkbox" id="aireg-attach-photo" checked class="w-4 h-4 accent-emerald-600 rounded">
+                <span>Anexar automaticamente a foto no Produto / Cupom IMG / Cartão do Fornecedor</span>
+              </label>
+            </div>
+
+            <!-- 3. ÁUDIO (MICROFONE AO VIVO OU ARQUIVO) -->
+            <div class="space-y-2">
+              <label class="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                <i data-lucide="mic" class="w-4 h-4 text-emerald-600"></i>
+                <span>3. Falar no Microfone ou Enviar Áudio (Opcional)</span>
+              </label>
+              <div class="p-3.5 rounded-2xl bg-emerald-50/60 border border-emerald-200 space-y-3">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <button type="button" id="aireg-mic-btn" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer transition shadow-sm">
+                    <i data-lucide="mic" class="w-4 h-4"></i>
+                    <span id="aireg-mic-label">Gravar Áudio Agora</span>
+                  </button>
+                  <label for="aireg-audio-file" class="zv-btn-soft px-3.5 py-2.5 text-xs flex items-center gap-1.5 cursor-pointer">
+                    <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+                    <span>Enviar Áudio (.ogg/.mp3)</span>
+                  </label>
+                  <input type="file" id="aireg-audio-file" accept="audio/*" class="hidden">
+                </div>
+
+                <div id="aireg-audio-preview-wrap" class="hidden flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-emerald-200">
+                  <div class="flex items-center gap-2 flex-1 min-w-0">
+                    <span id="aireg-audio-name" class="text-[11px] font-extrabold text-emerald-800 truncate">🎙️ Áudio pronto</span>
+                    <audio id="aireg-audio-player" controls class="h-8 flex-1 max-w-full"></audio>
+                  </div>
+                  <button type="button" id="aireg-audio-remove" class="text-xs font-extrabold text-rose-600 hover:underline shrink-0 cursor-pointer">Remover</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- MODO SALVAR DIRETO VS REVISAR -->
+            <div class="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
+              <div>
+                <p class="text-xs font-extrabold text-emerald-900">⚡ Salvar automaticamente na hora</p>
+                <p class="text-[11px] text-emerald-700">Ligado = a IA já cadastra direto no sistema e Supabase. Desligado = você revisa os cards antes de salvar.</p>
+              </div>
+              <label class="zv-switch shrink-0">
+                <input type="checkbox" id="aireg-autosave-toggle" checked>
+                <span class="zv-slider"></span>
+              </label>
+            </div>
+
+            <button type="submit" id="btn-aireg-submit" class="zv-btn-primary w-full py-4 text-sm sm:text-base flex items-center justify-center gap-2 shadow-md">
+              <i data-lucide="wand-sparkles" class="w-5 h-5"></i>
+              <span>Ler e Cadastrar Agora com IA</span>
+            </button>
+          </form>
+
+          <!-- COLUNA DIREITA: RESULTADO / PRÉVIA EDITÁVEL DA IA -->
+          <div class="lg:col-span-6 zv-card p-5 sm:p-6 space-y-4">
+            <div class="flex items-center justify-between gap-2 pb-3 border-b border-emerald-100">
+              <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <i data-lucide="sparkles" class="w-5 h-5 text-emerald-600"></i>
+                <span>Resultado da Leitura por IA</span>
+              </h3>
+              <span id="aireg-status-pill" class="text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Pronta para ler</span>
+            </div>
+
+            <div id="aireg-results-panel" class="space-y-4">
+              <div class="p-6 rounded-2xl bg-emerald-50/40 border border-dashed border-emerald-200 text-center space-y-3">
+                <img src="/assets/clara-avatar.jpg" alt="Clara" class="w-14 h-14 rounded-full object-cover mx-auto border-2 border-emerald-400 shadow-sm">
+                <p class="text-sm font-extrabold text-slate-800">Mande do jeito mais fácil para você!</p>
+                <p class="text-xs text-slate-600 leading-relaxed max-w-md mx-auto">
+                  Você pode falar no microfone andando na loja, tirar foto de uma lista de preços ou nota fiscal, ou colar uma mensagem do WhatsApp. A IA separa sozinha o que é <strong>Produto</strong>, <strong>Cliente</strong> e <strong>Fornecedor</strong> e já salva tudo organizado!
+                </p>
+                <div class="grid grid-cols-3 gap-2 pt-2 text-[11px] font-bold text-emerald-900">
+                  <div class="p-2.5 rounded-xl bg-white border border-emerald-100">📦 Produtos<br><span class="text-[10px] font-normal text-slate-500">Preço, Pix e Foto</span></div>
+                  <div class="p-2.5 rounded-xl bg-white border border-emerald-100">👤 Clientes (CL)<br><span class="text-[10px] font-normal text-slate-500">Nomes, Tels, Cupom</span></div>
+                  <div class="p-2.5 rounded-xl bg-white border border-emerald-100">🚚 Fornecedores<br><span class="text-[10px] font-normal text-slate-500">Contato, CNPJ, Prazo</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA FORNECEDORES (MANUAL + INTEGRADO AO CADASTRO IA E WHATSAPP)
+           =================================================================== -->
+      <section id="tab-suppliers" class="hidden tab-panel space-y-6 animate-fadeIn">
+        <div class="zv-card p-5 bg-gradient-to-r from-emerald-50 via-white to-emerald-50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5">
+            <div class="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md">
+              <i data-lucide="truck" class="w-6 h-6"></i>
+            </div>
+            <div>
+              <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">Cadastro de Fornecedores</h2>
+              <p class="text-xs sm:text-sm text-slate-600">Organize distribuidoras, vendedores, WhatsApp, CNPJ, prazos e foto de cartões ou notas fiscais.</p>
+            </div>
+          </div>
+          <button type="button" onclick="openAiRegister('suppliers')" class="zv-btn-primary px-4 py-2.5 text-xs flex items-center justify-center gap-1.5 shrink-0">
+            <i data-lucide="wand-sparkles" class="w-4 h-4"></i>
+            <span>Cadastrar Fornecedor por IA (Foto/Áudio/Texto)</span>
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <!-- FORMULÁRIO FORNECEDOR -->
+          <form id="supplier-form" class="lg:col-span-5 zv-card p-5 sm:p-6 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <h3 id="sup-form-title" class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <i data-lucide="plus-circle" class="w-5 h-5 text-emerald-600"></i>
+                <span>Novo Fornecedor</span>
+              </h3>
+              <button type="button" id="btn-cancel-sup-edit" class="hidden text-xs font-bold text-rose-600 hover:underline cursor-pointer">Cancelar</button>
+            </div>
+
+            <div id="sup-edit-alert" class="hidden p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 flex items-start gap-2.5 shadow-sm">
+              <i data-lucide="pencil-line" class="w-5 h-5 text-amber-600 shrink-0 mt-0.5"></i>
+              <div class="text-xs leading-snug">
+                <strong class="block text-sm">✏️ Fornecedor aberto aqui do lado para editar!</strong>
+                <span>Altere os dados de <strong id="sup-edit-alert-name"></strong> abaixo e clique em <strong>"Salvar Alterações"</strong> no final.</span>
+              </div>
+            </div>
+
+            <input type="hidden" id="sup-id">
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Nome da Empresa / Fornecedor *</label>
+              <input type="text" id="sup-name" placeholder="Ex: Distribuidora Top Bebidas" class="zv-input" required>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Nome do Vendedor / Contato</label>
+                <input type="text" id="sup-contact" placeholder="Ex: Marcos" class="zv-input">
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">WhatsApp / Telefone (DDD)</label>
+                <input type="text" id="sup-phone" placeholder="Ex: (17) 98111-2233" class="zv-input">
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Categoria / Ramo</label>
+                <input type="text" id="sup-category" placeholder="Ex: Bebidas, Embalagens..." class="zv-input">
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">CNPJ / CPF (Opcional)</label>
+                <input type="text" id="sup-cnpj" placeholder="00.000.000/0001-00" class="zv-input">
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">O que fornece (Produtos / Serviços)</label>
+              <input type="text" id="sup-products" placeholder="Ex: Heineken, gelo, carvão, copos descartáveis" class="zv-input">
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Condição de Pagamento / Prazo</label>
+              <input type="text" id="sup-payment" placeholder="Ex: Pix à vista, Boleto 15/30 dias" class="zv-input">
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Observações (Dia de entrega, pedido mínimo...)</label>
+              <textarea id="sup-notes" rows="2" placeholder="Ex: Entrega toda terça e sexta, pedido mínimo R$ 300" class="zv-input"></textarea>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Foto do Cartão / Nota / Tabela (Opcional)</label>
+              <label for="sup-doc-file" class="flex items-center justify-center gap-2 p-3 rounded-xl bg-emerald-50/60 hover:bg-emerald-50 border-2 border-dashed border-emerald-300 cursor-pointer transition text-xs font-bold text-emerald-900">
+                <i data-lucide="image-plus" class="w-4 h-4 text-emerald-600"></i>
+                <span id="sup-doc-filename">Toque para anexar foto do cartão ou nota</span>
+              </label>
+              <input type="file" id="sup-doc-file" accept="image/*" class="hidden">
+            </div>
+
+            <button type="submit" id="btn-save-supplier" class="zv-btn-primary w-full py-3.5 text-sm flex items-center justify-center gap-2">
+              <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+              <span>Salvar Fornecedor</span>
+            </button>
+          </form>
+
+          <!-- LISTA DE FORNECEDORES -->
+          <div class="lg:col-span-7 zv-card p-5 sm:p-6 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                  <i data-lucide="truck" class="w-5 h-5 text-emerald-600"></i>
+                  <span>Fornecedores Cadastrados</span>
+                </h3>
+                <p id="suppliers-summary-label" class="text-xs text-slate-500">0 fornecedor(es) cadastrados</p>
+              </div>
+              <div class="relative w-full sm:w-60">
+                <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+                <input type="text" id="sup-search-input" placeholder="Buscar fornecedor, produto..." class="zv-input py-2 pl-9 text-xs">
+              </div>
+            </div>
+
+            <div id="suppliers-list" class="space-y-3.5">
+              <!-- Cards de Fornecedores via JS -->
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA 3: MINHA IA & SIMULADOR AO VIVO (TEXTO + MICROFONE)
+           =================================================================== -->
+      <section id="tab-ai" class="hidden tab-panel space-y-6 animate-fadeIn">
+        <!-- Modelos Prontos de 1 Clique -->
+        <div class="zv-card p-5">
+          <div class="flex items-center gap-2 mb-3">
+            <i data-lucide="wand-2" class="w-5 h-5 text-emerald-600"></i>
+            <h3 class="font-extrabold text-slate-900 text-sm sm:text-base">Não sabe o que escrever? Clique em um modelo pronto abaixo!</h3>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="niche-preset-btn zv-btn-soft text-xs px-3.5 py-2" data-niche="clinica">🦷 Clínica / Dentista</button>
+            <button type="button" class="niche-preset-btn zv-btn-soft text-xs px-3.5 py-2" data-niche="barbearia">✂️ Barbearia / Salão</button>
+            <button type="button" class="niche-preset-btn zv-btn-soft text-xs px-3.5 py-2" data-niche="loja">🛍️ Loja / E-commerce</button>
+            <button type="button" class="niche-preset-btn zv-btn-soft text-xs px-3.5 py-2" data-niche="imobiliaria">🏠 Imobiliária / Corretor</button>
+            <button type="button" class="niche-preset-btn zv-btn-soft text-xs px-3.5 py-2" data-niche="infoproduto">🚀 Infoprodutor / Curso</button>
+            <button type="button" class="niche-preset-btn zv-btn-soft text-xs px-3.5 py-2" data-niche="delivery">🍔 Restaurante / Delivery</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <!-- Formulário da Empresa -->
+          <form id="business-form" class="lg:col-span-6 zv-card p-5 sm:p-6 space-y-4">
+            <h2 class="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+              <i data-lucide="store" class="w-5 h-5 text-emerald-600"></i>
+              <span>Informações do Seu Negócio</span>
+            </h2>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Nome da Empresa</label>
+                <input type="text" id="biz-name" class="zv-input" required>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Nome da Atendente IA</label>
+                <input type="text" id="biz-assistant-name" class="zv-input" placeholder="Ex: Clara">
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Horário de Funcionamento</label>
+                <input type="text" id="biz-hours" class="zv-input" placeholder="Seg a Sex, 09h às 18h">
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Endereço / Local</label>
+                <input type="text" id="biz-address" class="zv-input" placeholder="Rua Exemplo, 123 ou Online">
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <label class="block text-xs font-extrabold text-emerald-950">Telefones de Contato da Empresa</label>
+                  <p class="text-[11px] text-emerald-800 leading-snug">Adicione fixo, entregas ou outros WhatsApps além do número conectado. A IA informa todos quando o cliente pedir.</p>
+                </div>
+                <button type="button" id="btn-add-biz-phone" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition shrink-0 shadow-sm">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                  <span>Adicionar Telefone</span>
+                </button>
+              </div>
+              <div id="biz-connected-wa-display" class="px-3 py-2 rounded-xl bg-white border border-emerald-200 text-xs font-bold text-emerald-800 flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-slate-300 shrink-0"></span>
+                <span>WhatsApp conectado: nenhum no momento</span>
+              </div>
+              <div id="biz-extra-phones-list" class="space-y-2"></div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Serviços / Produtos e Preços</label>
+              <textarea id="biz-services" rows="3" class="zv-input" placeholder="Liste seus principais produtos ou serviços e valores..."></textarea>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Dúvidas Comuns / Regras (Pix, entrega, agendamento)</label>
+              <textarea id="biz-faq" rows="3" class="zv-input" placeholder="Ex: Aceitamos Pix e cartão em 3x. Agendamentos com confirmação no WhatsApp."></textarea>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Jeito de Falar da Atendente</label>
+              <input type="text" id="biz-tone" class="zv-input" placeholder="Ex: Muito simpática, acolhedora e objetiva">
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-1.5">
+              <label for="biz-owner-whatsapp" class="block text-xs font-extrabold text-amber-900">WhatsApp do Dono (alertas de verificação de estoque)</label>
+              <input type="text" id="biz-owner-whatsapp" class="zv-input bg-white" placeholder="Ex: 5517999999999 (DDD + número)">
+              <p class="text-[11px] text-amber-800 leading-snug">Quando um cliente pedir algo fora do menu, o robô diz que vai verificar e envia um aviso neste número. Você responde <strong>SIM 10,00</strong> ou <strong>NÃO</strong> e o robô fecha o pedido!</p>
+            </div>
+
+            <button type="submit" id="btn-save-business" class="zv-btn-primary w-full py-3.5 text-sm flex items-center justify-center gap-2">
+              <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+              <span>Salvar e Treinar Minha IA Agora</span>
+            </button>
+          </form>
+
+          <!-- Simulador WhatsApp ao Vivo -->
+          <div class="lg:col-span-6 zv-card overflow-hidden flex flex-col min-h-[540px]">
+            <!-- Header estilo WhatsApp Verde -->
+            <div class="bg-emerald-600 text-white px-5 py-3.5 flex items-center justify-between">
+              <div class="flex items-center gap-3">
+                <img src="/assets/clara-avatar.jpg" alt="Atendente" class="w-10 h-10 rounded-full object-cover border-2 border-white">
+                <div>
+                  <h3 id="sim-header-name" class="font-extrabold text-sm leading-tight">Clara • Simulador WhatsApp</h3>
+                  <span class="text-[11px] text-emerald-100 flex items-center gap-1">
+                    <span class="w-2 h-2 rounded-full bg-lime-300"></span> Online agora (Teste grátis sem celular!)
+                  </span>
+                </div>
+              </div>
+              <span class="text-[10px] font-bold bg-white/20 px-2.5 py-1 rounded-full">Groq + Whisper</span>
+            </div>
+
+            <!-- Mensagens -->
+            <div id="sim-messages" class="wa-chat-bg flex-1 p-4 space-y-3 overflow-y-auto max-h-[380px]">
+              <div class="flex items-start gap-2 max-w-[85%]">
+                <div class="bg-white border border-emerald-100 rounded-2xl rounded-tl-sm px-4 py-2.5 shadow-sm text-xs sm:text-sm text-slate-800">
+                  Oi! Finja que você é um cliente mandando mensagem ou <strong>grave um áudio no microfone</strong> aqui embaixo para ver como eu respondo e agendo horários! 😊
+                </div>
+              </div>
+            </div>
+
+            <!-- Frases rápidas de teste (Lead vs Pedido vs Agenda) -->
+            <div class="px-4 py-2 bg-white border-t border-emerald-100 flex gap-1.5 overflow-x-auto no-scrollbar">
+              <button type="button" class="sim-quick-btn text-[11px] font-bold bg-orange-50 text-orange-700 border border-orange-200 px-3 py-1 rounded-full whitespace-nowrap cursor-pointer hover:bg-orange-100">Qual o preço?</button>
+              <button type="button" id="sim-quick-order-btn" class="sim-quick-btn text-[11px] font-extrabold bg-emerald-600 text-white border border-emerald-600 px-3 py-1 rounded-full whitespace-nowrap cursor-pointer hover:bg-emerald-700">Quero pedir 1 unidade, entrega na Rua Brasil 100, pago no Pix</button>
+              <button type="button" class="sim-quick-btn text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 rounded-full whitespace-nowrap cursor-pointer hover:bg-emerald-100">Quero agendar amanhã às 15:00</button>
+              <button type="button" class="sim-quick-btn text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-full whitespace-nowrap cursor-pointer hover:bg-amber-100">Quero 1 água 20L, pode marcar no convênio!</button>
+              <button type="button" class="sim-quick-btn text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 rounded-full whitespace-nowrap cursor-pointer hover:bg-emerald-100">Aceita Pix ou convênio?</button>
+            </div>
+
+            <!-- Input + Microfone -->
+            <div class="p-3 bg-white border-t border-emerald-100 flex items-center gap-2">
+              <button type="button" id="sim-mic-btn" title="Gravar áudio de teste" class="w-11 h-11 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0 cursor-pointer transition">
+                <i data-lucide="mic" class="w-5 h-5"></i>
+              </button>
+              <input type="text" id="sim-input" placeholder="Digite como se fosse um cliente..." class="zv-input py-2.5">
+              <button type="button" id="sim-send-btn" class="zv-btn-primary w-11 h-11 flex items-center justify-center shrink-0">
+                <i data-lucide="send" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA 4: AGENDA AUTOMÁTICA & CLIENTES (CRM SIMPLES)
+           =================================================================== -->
+      <section id="tab-crm" class="hidden tab-panel space-y-6 animate-fadeIn">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <!-- Agenda & Lembretes -->
+          <div class="lg:col-span-6 zv-card p-5 sm:p-6 space-y-4">
+            <div class="flex items-center justify-between">
+              <div>
+                <h2 class="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                  <i data-lucide="calendar-check" class="w-5 h-5 text-emerald-600"></i>
+                  <span>Agenda de Horários</span>
+                </h2>
+                <p class="text-xs text-slate-500">A IA agenda sozinha na conversa ou você adiciona abaixo.</p>
+              </div>
+            </div>
+
+            <!-- Novo Agendamento Rápido -->
+            <form id="new-appt-form" class="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-100 space-y-2.5">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input type="text" id="appt-name" required placeholder="Nome do cliente" class="zv-input py-2 text-xs bg-white">
+                <input type="text" id="appt-phone" placeholder="WhatsApp (DDD+Número)" class="zv-input py-2 text-xs bg-white">
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input type="text" id="appt-service" list="products-datalist" placeholder="Serviço / Produto (Ex: Consulta)" class="zv-input py-2 text-xs bg-white">
+                <datalist id="products-datalist"></datalist>
+                <input type="date" id="appt-date" required class="zv-input py-2 text-xs bg-white">
+                <input type="time" id="appt-time" required class="zv-input py-2 text-xs bg-white">
+              </div>
+              <button type="submit" class="zv-btn-primary w-full py-2.5 text-xs flex items-center justify-center gap-1.5">
+                <i data-lucide="plus" class="w-4 h-4"></i>
+                <span>Adicionar na Agenda</span>
+              </button>
+            </form>
+
+            <div id="appointments-list" class="space-y-2.5">
+              <!-- JS -->
+            </div>
+          </div>
+
+          <!-- Clientes / Leads Qualificados pela IA -->
+          <div class="lg:col-span-6 zv-card p-5 sm:p-6 space-y-4">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <h2 class="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                  <i data-lucide="users" class="w-5 h-5 text-emerald-600"></i>
+                  <span>Leads em Negociação (Ainda não pediram)</span>
+                </h2>
+                <p class="text-xs text-slate-500">Quem perguntou preço ou tirou dúvida fica aqui. Assim que o cliente fizer um pedido, ele vai automaticamente para a aba <strong>Pedidos</strong>!</p>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                <button type="button" onclick="openKpiModal('leads')" class="px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-700 text-xs font-extrabold flex items-center gap-1 cursor-pointer transition">
+                  <i data-lucide="flame" class="w-3.5 h-3.5"></i>
+                  <span>Central de Leads</span>
+                </button>
+                <button type="button" onclick="switchTab('orders')" class="zv-btn-soft px-3 py-1.5 text-xs flex items-center gap-1">
+                  <i data-lucide="shopping-bag" class="w-3.5 h-3.5"></i>
+                  <span>Ver Pedidos</span>
+                </button>
+              </div>
+            </div>
+            <div id="leads-list" class="space-y-3">
+              <!-- JS -->
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA PEDIDOS — CENTRAL DE COMANDAS DE ÚLTIMA GERAÇÃO (IA + MANUAL)
+           =================================================================== -->
+      <section id="tab-orders" class="hidden tab-panel space-y-5 animate-fadeIn">
+        <!-- Cabeçalho Premium -->
+        <div class="zv-card p-5 sm:p-6 bg-gradient-to-r from-emerald-600 via-emerald-600 to-green-600 text-white border-0 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5">
+            <div class="w-12 h-12 rounded-2xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0 shadow-sm">
+              <i data-lucide="shopping-bag" class="w-6 h-6 text-white"></i>
+            </div>
+            <div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-[10px] font-extrabold uppercase tracking-wider bg-white/20 px-2.5 py-0.5 rounded-full">Ao Vivo • Separado de Leads</span>
+                <span class="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-100"><span class="w-2 h-2 rounded-full bg-lime-300 animate-pulse"></span> Sincronizado com WhatsApp & Supabase</span>
+              </div>
+              <h2 class="text-lg sm:text-2xl font-extrabold mt-0.5 leading-tight">Central de Pedidos</h2>
+              <p class="text-xs sm:text-sm text-emerald-50 mt-0.5">Quando o cliente pede algo no WhatsApp, o pedido cai automaticamente aqui com itens, valor, pagamento e endereço!</p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+            <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/15 border border-white/25 text-xs font-bold cursor-pointer select-none">
+              <input type="checkbox" id="orders-auto-notify-wa" checked class="w-4 h-4 accent-lime-400 rounded">
+              <span>Avisar no Whats ao mudar status</span>
+            </label>
+            <button type="button" onclick="openOrderModal()" class="px-4 py-2.5 rounded-xl bg-white text-emerald-800 hover:bg-emerald-50 font-extrabold text-xs sm:text-sm flex items-center gap-1.5 shadow-sm cursor-pointer transition">
+              <i data-lucide="plus" class="w-4 h-4"></i>
+              <span>Novo Pedido</span>
+            </button>
+            <button type="button" id="btn-refresh-orders" title="Atualizar pedidos" class="p-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer transition">
+              <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Banner Verificações de Estoque Pendentes c/ Dono -->
+        <div id="pending-stock-checks-banner" class="hidden zv-card p-4 bg-amber-50 border-2 border-amber-300 space-y-2.5"></div>
+
+        <!-- 4 Cards KPI em Tempo Real -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div class="zv-card p-4 border-l-4 border-l-amber-500">
+            <div class="flex items-center justify-between text-xs font-bold text-slate-500">
+              <span>Novos Pedidos</span>
+              <span class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center"><i data-lucide="bell-ring" class="w-4 h-4"></i></span>
+            </div>
+            <p id="orders-kpi-new" class="text-2xl sm:text-3xl font-extrabold text-amber-600 mt-1">0</p>
+            <span class="text-[11px] text-slate-400 font-semibold">Aguardando preparo</span>
+          </div>
+
+          <div class="zv-card p-4 border-l-4 border-l-sky-500">
+            <div class="flex items-center justify-between text-xs font-bold text-slate-500">
+              <span>Em Preparo / Rota</span>
+              <span class="w-7 h-7 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center"><i data-lucide="bike" class="w-4 h-4"></i></span>
+            </div>
+            <p id="orders-kpi-active" class="text-2xl sm:text-3xl font-extrabold text-sky-600 mt-1">0</p>
+            <span class="text-[11px] text-slate-400 font-semibold">Em andamento agora</span>
+          </div>
+
+          <div class="zv-card p-4 border-l-4 border-l-emerald-500">
+            <div class="flex items-center justify-between text-xs font-bold text-slate-500">
+              <span>Concluídos</span>
+              <span class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center"><i data-lucide="check-circle-2" class="w-4 h-4"></i></span>
+            </div>
+            <p id="orders-kpi-done" class="text-2xl sm:text-3xl font-extrabold text-emerald-700 mt-1">0</p>
+            <span class="text-[11px] text-slate-400 font-semibold">Entregues com sucesso</span>
+          </div>
+
+          <div class="zv-card p-4 bg-gradient-to-br from-emerald-50 to-white border-emerald-300">
+            <div class="flex items-center justify-between text-xs font-bold text-emerald-800">
+              <span>Total em Pedidos</span>
+              <span class="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center"><i data-lucide="banknote" class="w-4 h-4"></i></span>
+            </div>
+            <p id="orders-kpi-revenue" class="text-2xl sm:text-3xl font-extrabold text-emerald-800 mt-1">R$ 0,00</p>
+            <span class="text-[11px] text-emerald-700 font-semibold">Pedidos ativos e concluídos</span>
+          </div>
+        </div>
+
+        <!-- Barra de Filtros + Busca -->
+        <div class="zv-card p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div id="orders-filter-bar" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0">
+            <button type="button" data-status="all" class="ord-filter-btn px-3 py-1.5 rounded-xl text-xs font-extrabold bg-emerald-600 text-white whitespace-nowrap shrink-0 cursor-pointer transition">Todos (<span id="ord-cnt-all">0</span>)</button>
+            <button type="button" data-status="novo" class="ord-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer transition">🔔 Novos (<span id="ord-cnt-novo">0</span>)</button>
+            <button type="button" data-status="preparando" class="ord-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-50 text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer transition">🍳 Preparando (<span id="ord-cnt-preparando">0</span>)</button>
+            <button type="button" data-status="saiu_entrega" class="ord-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer transition">🛵 Em Entrega (<span id="ord-cnt-saiu_entrega">0</span>)</button>
+            <button type="button" data-status="concluido" class="ord-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer transition">✅ Concluídos (<span id="ord-cnt-concluido">0</span>)</button>
+            <button type="button" data-status="convenio" class="ord-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer transition">📒 Convênio (<span id="ord-cnt-convenio">0</span>)</button>
+            <button type="button" data-status="cancelado" class="ord-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer transition">❌ Cancelados (<span id="ord-cnt-cancelado">0</span>)</button>
+          </div>
+          <div class="relative w-full lg:w-64 shrink-0">
+            <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+            <input type="text" id="orders-search-input" placeholder="Buscar #pedido, cliente ou item..." class="zv-input py-2 pl-9 text-xs">
+          </div>
+        </div>
+
+        <!-- Grid Moderno de Comandas -->
+        <div id="orders-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- Renderizado via JS -->
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           ABA 5: RECUPERAR PIX / CARRINHO & MOTOR n8n NA VPS
+           =================================================================== -->
+      <section id="tab-recovery" class="hidden tab-panel space-y-6 animate-fadeIn">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+          <!-- Recuperador de Pix / Carrinho Abandonado -->
+          <div class="lg:col-span-7 zv-card p-5 sm:p-6 space-y-5">
+            <div>
+              <span class="text-xs font-extrabold uppercase tracking-wider text-emerald-600">Dinheiro de Volta no Caixa</span>
+              <h2 class="text-xl font-extrabold text-slate-900 mt-0.5 flex items-center gap-2">
+                <i data-lucide="banknote" class="w-5 h-5 text-emerald-600"></i>
+                <span>Recuperador Automático de Pix & Carrinho</span>
+              </h2>
+              <p class="text-xs sm:text-sm text-slate-600 mt-1">
+                Cole este link na <strong>Kiwify, Hotmart, Kirvano ou Shopify</strong> (ou cadastre abaixo manualmente) que o robô chama o cliente no WhatsApp na hora certa!
+              </p>
+            </div>
+
+            <!-- Link Webhook Pronto -->
+            <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+              <span class="text-xs font-extrabold text-emerald-900 block">🔗 Seu Link de Webhook Pronto (Copie e cole na sua plataforma de vendas):</span>
+              <div class="flex flex-col sm:flex-row gap-2">
+                <code id="recovery-webhook-url" class="flex-1 text-xs bg-white border border-emerald-200 px-3 py-2.5 rounded-xl font-mono text-emerald-800 break-all"></code>
+                <button type="button" id="copy-recovery-webhook-btn" class="zv-btn-primary px-4 py-2.5 text-xs shrink-0">Copiar Link</button>
+              </div>
+            </div>
+
+            <!-- Cadastro Manual / Disparo Imediato -->
+            <form id="recovery-form" class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-700">Chamar Cliente com Pix / Orçamento Pendente Agora</h3>
+                <select id="rec-product-select" class="text-xs bg-white border border-emerald-200 text-emerald-800 font-bold rounded-lg px-2.5 py-1.5 outline-none cursor-pointer">
+                  <option value="">📦 Puxar do Catálogo de Produtos...</option>
+                </select>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input type="text" id="rec-name" required placeholder="Nome do cliente" class="zv-input py-2 text-xs bg-white">
+                <input type="text" id="rec-phone" required placeholder="WhatsApp (DDD + Número)" class="zv-input py-2 text-xs bg-white">
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input type="text" id="rec-product" required placeholder="Produto / Serviço" class="zv-input py-2 text-xs bg-white">
+                <input type="text" id="rec-value" placeholder="Valor (Ex: R$ 197)" class="zv-input py-2 text-xs bg-white">
+                <input type="text" id="rec-link" placeholder="Link Pix / Checkout (opcional)" class="zv-input py-2 text-xs bg-white">
+              </div>
+              <div class="flex flex-wrap gap-2.5">
+                <button type="submit" data-mode="now" class="zv-btn-primary px-5 py-2.5 text-xs flex items-center gap-1.5">
+                  <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                  <span>Enviar no WhatsApp Agora</span>
+                </button>
+                <button type="button" id="btn-schedule-recovery" class="zv-btn-soft px-4 py-2.5 text-xs flex items-center gap-1.5">
+                  <i data-lucide="clock" class="w-3.5 h-3.5"></i>
+                  <span>Agendar Automático (10 min)</span>
+                </button>
+              </div>
+            </form>
+
+            <!-- Lista de Recuperações -->
+            <div id="recoveries-list" class="space-y-2.5">
+              <!-- JS -->
+            </div>
+          </div>
+
+          <!-- Painel do Motor n8n Integrado na VPS -->
+          <div class="lg:col-span-5 zv-card p-5 sm:p-6 space-y-5 h-fit">
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <span class="text-xs font-extrabold uppercase tracking-wider text-emerald-600">Automação Sem Limites</span>
+                <h2 class="text-lg font-extrabold text-slate-900 mt-0.5 flex items-center gap-2">
+                  <i data-lucide="workflow" class="w-5 h-5 text-emerald-600"></i>
+                  <span>Motor n8n na Sua VPS</span>
+                </h2>
+              </div>
+              <span id="n8n-status-badge" class="px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                Verificando...
+              </span>
+            </div>
+
+            <p class="text-xs text-slate-600 leading-relaxed">
+              O <strong>n8n</strong> está rodando direto no seu servidor sem cobrar por tarefa. Você <strong>não precisa mexer nele</strong> se não quiser — mas, se quiser criar fluxos avançados (planilhas, CRM, e-mails), já está 100% conectado!
+            </p>
+
+            <div class="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-100 space-y-3">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-slate-700">Eventos enviados ao n8n:</span>
+                <span id="n8n-events-count" class="font-extrabold text-emerald-700 text-base">0</span>
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">URL do Webhook n8n</label>
+                <input type="text" id="n8n-webhook-input" class="zv-input py-2 text-xs bg-white font-mono">
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" id="btn-save-n8n" class="zv-btn-soft px-3.5 py-2 text-xs">Salvar URL</button>
+                <button type="button" id="btn-test-n8n" class="zv-btn-primary px-4 py-2 text-xs flex items-center gap-1.5">
+                  <i data-lucide="zap" class="w-3.5 h-3.5"></i>
+                  <span>Testar Conexão n8n</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="space-y-2.5 pt-2 border-t border-emerald-100">
+              <a href="/api/n8n/workflow-template" class="zv-btn-soft w-full py-2.5 px-4 text-xs flex items-center justify-center gap-2">
+                <i data-lucide="download" class="w-4 h-4"></i>
+                <span>Baixar Fluxo Pronto Eternity Arcana (.json)</span>
+              </a>
+              <a href="/n8n/" target="_blank" rel="noopener" class="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition">
+                <i data-lucide="external-link" class="w-4 h-4"></i>
+                <span>Abrir Editor Visual do n8n (Avançado)</span>
+              </a>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+    </div>
+
+    <!-- ===================================================================
+         AVATAR GUIA FLUTUANTE DA CLARA (CANTO INFERIOR DIREITO)
+         =================================================================== -->
+    <div id="clara-floating-widget" class="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-3">
+      <!-- Janela de Chat com a Clara -->
+      <div id="clara-chat-drawer" class="hidden w-[92vw] sm:w-96 zv-card overflow-hidden shadow-2xl border-emerald-300 animate-fadeIn">
+        <div class="bg-emerald-600 text-white px-4 py-3 flex items-center justify-between">
+          <div class="flex items-center gap-2.5">
+            <img src="/assets/clara-avatar.jpg" alt="Clara" class="w-10 h-10 rounded-full object-cover border-2 border-white">
+            <div>
+              <h4 class="font-extrabold text-sm leading-tight">Clara • Ajuda Fácil</h4>
+              <span class="text-[11px] text-emerald-100">Pergunte qualquer coisa sem medo!</span>
+            </div>
+          </div>
+          <button type="button" onclick="closeClaraChat()" class="p-1 rounded-lg hover:bg-white/20 cursor-pointer">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <div id="clara-chat-messages" class="p-3.5 bg-emerald-50/40 space-y-2.5 max-h-72 overflow-y-auto text-xs">
+          <div class="bg-white border border-emerald-100 rounded-2xl rounded-tl-sm p-3 text-slate-700 leading-relaxed shadow-sm">
+            Oi! Eu sou a <strong>Clara</strong> 😊 Pode me perguntar qualquer coisa em português simples. Se quiser, toque em uma dúvida pronta abaixo:
+          </div>
+        </div>
+
+        <div class="px-3 py-2 bg-white border-t border-emerald-100 flex flex-wrap gap-1.5">
+          <button type="button" class="clara-quick-q text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-1 rounded-full hover:bg-emerald-100 cursor-pointer">Como conecto meu WhatsApp?</button>
+          <button type="button" class="clara-quick-q text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-1 rounded-full hover:bg-emerald-100 cursor-pointer">Como cadastro produtos?</button>
+          <button type="button" class="clara-quick-q text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-1 rounded-full hover:bg-emerald-100 cursor-pointer">O que é n8n?</button>
+        </div>
+
+        <form id="clara-chat-form" class="p-2.5 bg-white border-t border-emerald-100 flex items-center gap-2">
+          <input type="text" id="clara-chat-input" placeholder="Digite sua dúvida para a Clara..." class="zv-input py-2 text-xs">
+          <button type="submit" class="zv-btn-primary w-9 h-9 flex items-center justify-center shrink-0">
+            <i data-lucide="send" class="w-4 h-4"></i>
+          </button>
+        </form>
+      </div>
+
+      <!-- Botão Flutuante com o Rosto da Clara -->
+      <button type="button" onclick="toggleClaraChat()" class="clara-float group flex items-center gap-2.5 bg-white hover:bg-emerald-50 border-2 border-emerald-500 pl-1.5 pr-4 py-1.5 rounded-full shadow-xl cursor-pointer transition">
+        <div class="relative">
+          <img src="/assets/clara-avatar.jpg" alt="Clara Guia" class="w-12 h-12 rounded-full object-cover border-2 border-emerald-500">
+          <span class="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white"></span>
+        </div>
+        <div class="text-left">
+          <span class="block text-xs font-extrabold text-slate-900 leading-tight">Precisa de ajuda?</span>
+          <span class="block text-[11px] font-bold text-emerald-600">Fale com a Clara</span>
+        </div>
+      </button>
+    </div>
+
+  </div>
+
+  <!-- Modal Simples: Enviar Produto no WhatsApp (Com Seletor de Contatos da API) -->
+  <div id="send-product-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="zv-card max-w-md w-full p-6 bg-white space-y-4 animate-fadeIn">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+          <i data-lucide="send" class="w-4 h-4 text-emerald-600"></i>
+          <span>Enviar Produto no WhatsApp</span>
+        </h3>
+        <button type="button" onclick="closeSendProductModal()" class="text-slate-400 hover:text-slate-700 cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div id="send-product-preview-box" class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900"></div>
+      <input type="hidden" id="send-product-id">
+      <input type="hidden" id="send-product-jid">
+
+      <!-- Seletor de Contatos Puxados do WhatsApp -->
+      <div class="space-y-1.5">
+        <label class="block text-xs font-bold text-slate-700">Escolher Contato do WhatsApp (Opcional)</label>
+        <input type="text" id="send-product-contact-search" placeholder="🔍 Filtrar contatos puxados do WhatsApp..." class="zv-input py-2 text-xs">
+        <div id="send-product-contacts-list" class="max-h-36 overflow-y-auto rounded-xl border border-emerald-100 divide-y divide-slate-100 bg-slate-50/60">
+          <!-- JS -->
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-700 mb-1">Ou digite o WhatsApp do Cliente (com DDD)</label>
+        <input type="text" id="send-product-phone" placeholder="Ex: 11999990000" class="zv-input">
+      </div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="closeSendProductModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer">Cancelar</button>
+        <button type="button" id="btn-confirm-send-product" class="zv-btn-primary px-5 py-2.5 text-xs flex items-center gap-1.5">
+          <i data-lucide="send" class="w-3.5 h-3.5"></i>
+          <span>Enviar Agora</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Ignorar Telefones (Números que NÃO são clientes — Bot nunca conversa) -->
+  <div id="ignored-phones-modal" onclick="closeIgnoredPhonesModal()" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div onclick="event.stopPropagation()" class="zv-card max-w-lg w-full max-h-[90vh] flex flex-col bg-white overflow-hidden animate-fadeIn">
+      <div class="px-6 py-4 bg-emerald-600 text-white flex items-center justify-between gap-3 shrink-0">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+            <i data-lucide="phone-off" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="text-base font-extrabold leading-tight">Ignorar Telefones</h3>
+            <p class="text-[11px] text-emerald-100">Números que não são de clientes — o Bot nunca responde</p>
+          </div>
+        </div>
+        <button type="button" onclick="closeIgnoredPhonesModal()" class="p-1.5 rounded-lg hover:bg-white/20 cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div class="p-5 sm:p-6 space-y-5 overflow-y-auto flex-1">
+        <div class="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+          <strong>🛡️ Como funciona:</strong> adicione abaixo telefones de <strong>família, amigos, funcionários, fornecedores ou contatos pessoais</strong>. O robô vai ignorar 100% dessas mensagens e áudios automaticamente!
+        </div>
+
+        <!-- Adicionar manualmente -->
+        <form id="ignored-phone-form" class="space-y-2.5">
+          <label class="block text-xs font-extrabold uppercase tracking-wider text-emerald-900">Adicionar telefone para o bot ignorar</label>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input type="text" id="ign-phone-input" required placeholder="WhatsApp com DDD (Ex: 11999990000)" class="zv-input py-2.5 text-xs">
+            <input type="text" id="ign-name-input" placeholder="Quem é? (Ex: Mãe, Esposa, Sócio)" class="zv-input py-2.5 text-xs">
+          </div>
+          <button type="submit" id="btn-add-ignored-phone" class="zv-btn-primary w-full py-2.5 text-xs flex items-center justify-center gap-1.5">
+            <i data-lucide="phone-off" class="w-4 h-4"></i>
+            <span>Adicionar à Lista de Ignorados</span>
+          </button>
+        </form>
+
+        <!-- Escolher direto dos contatos do WhatsApp -->
+        <div class="space-y-2 pt-2 border-t border-emerald-100">
+          <label class="block text-xs font-extrabold uppercase tracking-wider text-emerald-900">Ou escolha direto dos seus Contatos do WhatsApp</label>
+          <input type="text" id="ign-contact-search" placeholder="🔍 Buscar contato por nome ou número (ex: Mãe, João)..." class="zv-input py-2 text-xs">
+          <div id="ign-contacts-picker" class="max-h-36 overflow-y-auto rounded-xl border border-emerald-100 divide-y divide-slate-100 bg-slate-50/70">
+            <!-- JS -->
+          </div>
+        </div>
+
+        <!-- Lista de Telefones Ignorados -->
+        <div class="space-y-2 pt-2 border-t border-emerald-100">
+          <div class="flex items-center justify-between">
+            <label class="text-xs font-extrabold uppercase tracking-wider text-slate-800">Telefones Ignorados Atualmente (<span id="ign-list-count">0</span>)</label>
+          </div>
+          <div id="ignored-phones-list" class="space-y-2 max-h-52 overflow-y-auto">
+            <!-- JS -->
+          </div>
+        </div>
+      </div>
+
+      <div class="px-6 py-3.5 bg-slate-50 border-t border-emerald-100 flex justify-end shrink-0">
+        <button type="button" onclick="closeIgnoredPhonesModal()" class="zv-btn-soft px-5 py-2 text-xs">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Novo / Editar Pedido Manual -->
+  <div id="order-modal" onclick="closeOrderModal()" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <form id="order-modal-form" onclick="event.stopPropagation()" class="zv-card max-w-lg w-full max-h-[90vh] flex flex-col bg-white overflow-hidden animate-fadeIn">
+      <div class="px-6 py-4 bg-emerald-600 text-white flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center">
+            <i data-lucide="shopping-bag" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 id="order-modal-title" class="text-base font-extrabold leading-tight">Novo Pedido Manual</h3>
+            <p class="text-[11px] text-emerald-100">Puxa automaticamente preços do seu catálogo</p>
+          </div>
+        </div>
+        <button type="button" onclick="closeOrderModal()" class="p-1.5 rounded-lg hover:bg-white/20 cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div class="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1">
+        <input type="hidden" id="order-id">
+        <input type="hidden" id="order-from-conv-id">
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Nome do Cliente *</label>
+            <input type="text" id="order-name" required placeholder="Ex: João Silva" class="zv-input py-2 text-xs">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">WhatsApp (DDD)</label>
+            <input type="tel" id="order-phone" maxlength="15" placeholder="(11) 99999-0000" class="zv-input py-2 text-xs">
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <label class="text-xs font-extrabold uppercase tracking-wider text-emerald-900">Itens do Pedido *</label>
+            <button type="button" id="btn-order-add-item" class="zv-btn-soft px-2.5 py-1 text-xs flex items-center gap-1">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+              <span>Item</span>
+            </button>
+          </div>
+          <div id="order-items-container" class="space-y-2">
+            <!-- JS -->
+          </div>
+          <div class="flex items-center justify-between px-3 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+            <span class="font-bold text-emerald-900">Total do Pedido:</span>
+            <span id="order-modal-total" class="text-base font-extrabold text-emerald-700">R$ 0,00</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Forma de Pagamento</label>
+            <select id="order-payment" class="zv-input py-2 text-xs">
+              <option value="Pix">⚡ Pix</option>
+              <option value="Dinheiro">💵 Dinheiro</option>
+              <option value="Cartão">💳 Cartão</option>
+              <option value="Convênio (Marcar)">📒 Convênio (Marcar na conta)</option>
+              <option value="A combinar">🤝 A combinar</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Status Inicial</label>
+            <select id="order-status" class="zv-input py-2 text-xs">
+              <option value="novo">🔔 Novo</option>
+              <option value="preparando">🍳 Preparando</option>
+              <option value="saiu_entrega">🛵 Saiu p/ Entrega</option>
+              <option value="concluido">✅ Concluído</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Endereço de Entrega ou Retirada</label>
+          <input type="text" id="order-address" placeholder="Ex: Rua Brasil, 450 - Centro (ou Retirada no balcão)" class="zv-input py-2 text-xs">
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Observações (Troco, horário, referência)</label>
+          <input type="text" id="order-notes" placeholder="Ex: Troco para R$ 200 • Entregar após 18h" class="zv-input py-2 text-xs">
+        </div>
+      </div>
+
+      <div class="px-6 py-3.5 bg-slate-50 border-t border-emerald-100 flex justify-end gap-2 shrink-0">
+        <button type="button" onclick="closeOrderModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer">Cancelar</button>
+        <button type="submit" id="btn-save-order-modal" class="zv-btn-primary px-5 py-2 text-xs flex items-center gap-1.5">
+          <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+          <span>Salvar Pedido</span>
+        </button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Modal: Convênio / Marcar (Débito & Baixa do Cliente) -->
+  <div id="client-debt-modal" onclick="closeClientDebtModal()" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div onclick="event.stopPropagation()" class="zv-card max-w-lg w-full max-h-[90vh] flex flex-col bg-white overflow-hidden animate-fadeIn">
+      <div class="px-6 py-4 bg-gradient-to-r from-amber-500 to-orange-500 text-white flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+            <i data-lucide="book-open" class="w-5 h-5"></i>
+          </div>
+          <div class="min-w-0">
+            <h3 class="text-base font-extrabold leading-tight truncate">Convênio / Marcar — <span id="debt-modal-client-name">Cliente</span></h3>
+            <p class="text-[11px] text-amber-50">Controle de débito em aberto e baixas</p>
+          </div>
+        </div>
+        <button type="button" onclick="closeClientDebtModal()" class="p-1.5 rounded-lg hover:bg-white/20 cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <input type="hidden" id="debt-modal-client-id">
+
+      <div class="p-5 overflow-y-auto space-y-4 flex-1">
+        <div class="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-3">
+          <div>
+            <span class="text-[11px] font-extrabold uppercase tracking-wider text-amber-800 block">Saldo Devedor Atual</span>
+            <span id="debt-modal-balance" class="text-2xl font-extrabold text-amber-900">R$ 0,00</span>
+          </div>
+          <span class="text-xs font-bold text-amber-800 bg-white border border-amber-200 px-3 py-1.5 rounded-xl">📒 Na Conta</span>
+        </div>
+
+        <!-- Abas rápidas: Dar Baixa vs Lançar Débito -->
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" id="debt-tab-settle" onclick="switchClientDebtTab('settle')" class="py-2 rounded-xl text-xs font-extrabold bg-emerald-600 text-white cursor-pointer transition">💰 Dar Baixa / Quitar</button>
+          <button type="button" id="debt-tab-add" onclick="switchClientDebtTab('add')" class="py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-amber-50 cursor-pointer transition">+ Marcar Novo Débito</button>
+        </div>
+
+        <!-- Formulário Baixa / Pagamento -->
+        <form id="debt-settle-form" class="space-y-3 p-3.5 rounded-2xl bg-emerald-50/50 border border-emerald-200">
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[11px] font-bold text-slate-700 mb-1">Valor Recebido (R$)</label>
+              <input type="text" id="debt-settle-amount" placeholder="0,00" class="zv-input py-2 text-xs bg-white">
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-700 mb-1">Forma Recebimento</label>
+              <select id="debt-settle-method" class="zv-input py-2 text-xs bg-white">
+                <option value="Pix">⚡ Pix</option>
+                <option value="Dinheiro">💵 Dinheiro</option>
+                <option value="Cartão">💳 Cartão</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-700 mb-1">Observação (opcional)</label>
+            <input type="text" id="debt-settle-note" placeholder="Ex: acertou metade / pagou tudo no balcão" class="zv-input py-2 text-xs bg-white">
+          </div>
+          <label class="flex items-center gap-2 text-xs font-semibold text-emerald-900 cursor-pointer">
+            <input type="checkbox" id="debt-settle-notify" checked class="w-4 h-4 accent-emerald-600 rounded">
+            <span>Enviar comprovante no WhatsApp do cliente (se tiver telefone)</span>
+          </label>
+          <button type="submit" id="btn-debt-settle-submit" class="zv-btn-primary w-full py-2.5 text-xs font-extrabold">Confirmar Baixa no Débito ✓</button>
+        </form>
+
+        <!-- Formulário Novo Débito Manual -->
+        <form id="debt-add-form" class="hidden space-y-3 p-3.5 rounded-2xl bg-amber-50/60 border border-amber-200">
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[11px] font-bold text-slate-700 mb-1">Valor (R$) *</label>
+              <input type="text" id="debt-add-amount" required placeholder="Ex: 45,00" class="zv-input py-2 text-xs bg-white">
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-700 mb-1">Data</label>
+              <input type="date" id="debt-add-date" class="zv-input py-2 text-xs bg-white">
+            </div>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-700 mb-1">Descrição / Itens *</label>
+            <input type="text" id="debt-add-desc" required placeholder="Ex: 1 fardo Heineken + 2 gelos" class="zv-input py-2 text-xs bg-white">
+          </div>
+          <button type="submit" id="btn-debt-add-submit" class="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer transition">+ Lançar Débito no Convênio</button>
+        </form>
+
+        <!-- Extrato -->
+        <div class="space-y-2">
+          <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-600">Extrato Convênio</h4>
+          <div id="debt-modal-history" class="space-y-2 max-h-56 overflow-y-auto"></div>
+        </div>
+      </div>
+
+      <div class="px-6 py-3 bg-slate-50 border-t border-slate-100 flex justify-end shrink-0">
+        <button type="button" onclick="closeClientDebtModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold cursor-pointer">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Interativo dos Cartões de Métricas (Respondidas, Áudios, Agenda, Leads Quentes, Pix) -->
+  <div id="kpi-detail-modal" onclick="closeKpiModal()" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+    <div onclick="event.stopPropagation()" class="zv-card w-full max-w-4xl max-h-[92vh] flex flex-col bg-white overflow-hidden shadow-2xl border-0 animate-fadeIn">
+      <!-- Cabeçalho Dinâmico -->
+      <div id="kpi-modal-header" class="px-5 sm:px-6 py-4 sm:py-5 bg-gradient-to-r from-emerald-600 to-green-600 text-white flex items-center justify-between gap-3 shrink-0">
+        <div class="flex items-center gap-3.5 min-w-0">
+          <div id="kpi-modal-icon-wrap" class="w-11 h-11 rounded-2xl bg-white/20 border border-white/25 flex items-center justify-center shrink-0 shadow-sm">
+            <i data-lucide="sparkles" class="w-5 h-5 text-white"></i>
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h3 id="kpi-modal-title" class="text-base sm:text-xl font-extrabold leading-tight truncate">Detalhes</h3>
+              <span id="kpi-modal-badge" class="text-[10px] font-extrabold uppercase tracking-wider bg-white/20 px-2.5 py-0.5 rounded-full">Ao Vivo</span>
+            </div>
+            <p id="kpi-modal-subtitle" class="text-xs sm:text-sm text-white/90 mt-0.5 leading-snug"></p>
+          </div>
+        </div>
+        <button type="button" onclick="closeKpiModal()" title="Fechar (Esc)" class="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer transition shrink-0">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <!-- Corpo Dinâmico com Scroll -->
+      <div id="kpi-modal-body" class="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4 bg-slate-50/60">
+        <!-- Renderizado via JS -->
+      </div>
+
+      <!-- Rodapé Dinâmico -->
+      <div id="kpi-modal-footer" class="px-5 sm:px-6 py-3.5 bg-white border-t border-emerald-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <!-- Renderizado via JS -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Lightbox: Visualizar Cupom IMG em Tamanho Grande -->
+  <div id="coupon-lightbox" onclick="closeCouponLightbox()" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 cursor-pointer">
+    <div class="relative max-w-2xl w-full flex flex-col items-center gap-3" onclick="event.stopPropagation()">
+      <button type="button" onclick="closeCouponLightbox()" class="self-end px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1 cursor-pointer">
+        <i data-lucide="x" class="w-4 h-4"></i> Fechar
+      </button>
+      <img id="coupon-lightbox-img" src="" alt="Cupom IMG" class="max-h-[82vh] max-w-full rounded-2xl shadow-2xl border-2 border-white/20 object-contain bg-white">
+    </div>
+  </div>
+
+  <!-- Modal: Importar Clientes em Lote (Planilha CSV / TSV / Lista) -->
+  <div id="clients-import-modal" onclick="closeClientsImportModal()" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <form id="clients-import-form" onclick="event.stopPropagation()" class="zv-card max-w-lg w-full max-h-[90vh] flex flex-col bg-white overflow-hidden animate-fadeIn">
+      <div class="px-6 py-4 bg-emerald-600 text-white flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center">
+            <i data-lucide="upload" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="text-base font-extrabold leading-tight">Importar Clientes em Lote</h3>
+            <p class="text-[11px] text-emerald-100">Planilha CSV/TSV ou lista colada (até 2.000 por vez)</p>
+          </div>
+        </div>
+        <button type="button" onclick="closeClientsImportModal()" class="p-1.5 rounded-lg hover:bg-white/20 cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-4 flex-1">
+        <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+          <strong class="block">Colunas aceitas (com cabeçalho):</strong>
+          <code class="text-[11px] block bg-white px-2 py-1 rounded border border-emerald-100 font-mono">nome;telefone;endereco;cidade;categoria;observacoes</code>
+          <span class="text-[11px] text-emerald-800 block">Aceita ponto-e-vírgula (Excel BR), vírgula ou TAB. Contatos repetidos são mesclados sem perder dados!</span>
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1.5">1. Enviar arquivo .csv / .tsv / .txt</label>
+          <input type="file" id="cl-import-file" accept=".csv,.tsv,.txt,text/csv,text/plain" class="zv-input py-2 text-xs bg-white">
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1.5">2. Ou cole as linhas aqui</label>
+          <textarea id="cl-import-csv-text" rows="5" class="zv-input text-xs font-mono" placeholder="nome;telefone;endereco;cidade;categoria;observacoes&#10;Bar do João;17999990001;Rua Brasil 10;General Salgado/SP;Bar;Atendimento rápido&#10;Restaurante Sol;17999990002;Av Central 200;Auriflama/SP;Restaurante;(possui bot)"></textarea>
+        </div>
+        <div id="cl-import-result" class="hidden p-3 rounded-xl text-xs font-bold"></div>
+      </div>
+      <div class="px-6 py-3.5 bg-slate-50 border-t border-emerald-100 flex justify-end gap-2 shrink-0">
+        <button type="button" onclick="closeClientsImportModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer">Fechar</button>
+        <button type="submit" id="btn-cl-import-submit" class="zv-btn-primary px-5 py-2 text-xs flex items-center gap-1.5">
+          <i data-lucide="upload" class="w-4 h-4"></i>
+          <span>Importar Agora</span>
+        </button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Modal: Chaves de API Próprias (ea_live_...) -->
+  <div id="api-keys-modal" onclick="closeApiKeysModal()" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div onclick="event.stopPropagation()" class="zv-card max-w-2xl w-full max-h-[90vh] flex flex-col bg-white overflow-hidden animate-fadeIn">
+      <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center">
+            <i data-lucide="key-round" class="w-5 h-5 text-emerald-400"></i>
+          </div>
+          <div>
+            <h3 class="text-base font-extrabold leading-tight">Chaves de Acesso da API</h3>
+            <p class="text-[11px] text-slate-300">Use em scripts/automações sem depender do navegador (envio continua manual)</p>
+          </div>
+        </div>
+        <button type="button" onclick="closeApiKeysModal()" class="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-4 flex-1">
+        <form id="api-key-create-form" class="flex flex-col sm:flex-row gap-2">
+          <input type="text" id="api-key-label-input" placeholder="Nome da chave (ex: Planilha / Agente CRM)" class="zv-input py-2 text-xs flex-1" maxlength="80">
+          <button type="submit" id="btn-api-key-create" class="zv-btn-primary px-4 py-2 text-xs shrink-0">+ Gerar Chave API</button>
+        </form>
+
+        <div id="api-key-created-box" class="hidden p-4 rounded-2xl bg-amber-50 border-2 border-amber-400 space-y-2">
+          <p class="text-xs font-extrabold text-amber-950">⚠️ Copie sua chave agora — ela não será exibida novamente!</p>
+          <div class="flex items-center gap-2">
+            <code id="api-key-created-value" class="flex-1 bg-white border border-amber-300 rounded-xl px-3 py-2 text-xs font-mono break-all text-slate-900"></code>
+            <button type="button" onclick="copyCreatedApiKey()" class="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold cursor-pointer shrink-0">Copiar</button>
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-600">Chaves Ativas</h4>
+          <div id="api-keys-list" class="space-y-2"></div>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-slate-950 text-slate-100 text-[11px] font-mono space-y-1.5 overflow-x-auto">
+          <div class="text-emerald-400 font-bold font-sans text-xs mb-1">Endpoints prontos (header X-API-Key: ea_live_...)</div>
+          <div><span class="text-sky-400">POST</span> /api/clients/import — JSON ou arquivo CSV em lote</div>
+          <div><span class="text-amber-400">PATCH</span> /api/leads/by-phone — status, temperatura (0-10), possuiBot, quemRespondeu, proximoPasso, obs</div>
+          <div><span class="text-emerald-400">GET</span> /api/leads — filtros: status, hasBot, responded, minTemp, city, category</div>
+          <div><span class="text-emerald-400">GET</span> /api/conversations — e /api/conversations/by-phone/:phone</div>
+        </div>
+      </div>
+      <div class="px-6 py-3 bg-slate-50 border-t border-slate-100 flex justify-end shrink-0">
+        <button type="button" onclick="closeApiKeysModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold cursor-pointer">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Flutuante Verde e Branco -->
+  <div id="toast" class="hidden fixed top-5 right-5 z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-2xl border border-emerald-500/40 text-xs sm:text-sm font-bold flex items-center gap-2.5 max-w-sm animate-fadeIn">
+    <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400 shrink-0"></i>
+    <span id="toast-msg">Pronto!</span>
+  </div>
+
+  <!-- BLOQUEIO DE PAYWALL — FIM DO BETA TEST GRÁTIS DE 7 DIAS (NÃO FECHA SEM PAGAR) -->
+  <div id="beta-paywall-overlay" class="hidden fixed inset-0 z-[100] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+    <div class="max-w-lg w-full bg-white rounded-3xl shadow-2xl overflow-hidden border-2 border-emerald-500/40 my-auto animate-fadeIn">
+      <div class="px-6 py-6 bg-gradient-to-br from-emerald-700 via-emerald-600 to-green-600 text-white text-center space-y-2">
+        <div class="w-16 h-16 rounded-2xl bg-white/20 border border-white/30 flex items-center justify-center mx-auto shadow-lg">
+          <i data-lucide="lock" class="w-8 h-8 text-white"></i>
+        </div>
+        <span class="inline-block text-[10px] font-extrabold uppercase tracking-wider bg-white/20 px-3 py-1 rounded-full">Período Beta de 7 Dias Encerrado</span>
+        <h2 class="text-xl sm:text-2xl font-extrabold leading-tight">Ative seu Plano para Continuar</h2>
+        <p id="paywall-reason-text" class="text-xs sm:text-sm text-emerald-50 leading-relaxed max-w-md mx-auto">
+          Seu período Beta grátis de 7 dias terminou. Seu painel e seu robô de WhatsApp foram pausados até a ativação da assinatura.
+        </p>
+      </div>
+
+      <div class="p-6 space-y-5">
+        <!-- Garantia de Dados Salvos -->
+        <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+          <p class="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+            <i data-lucide="shield-check" class="w-4 h-4 text-emerald-600"></i>
+            <span>Seus dados e WhatsApp estão 100% salvos!</span>
+          </p>
+          <div class="grid grid-cols-3 gap-2 text-center">
+            <div class="bg-white rounded-xl p-2 border border-emerald-100">
+              <strong id="paywall-stat-products" class="text-base font-extrabold text-emerald-700 block">0</strong>
+              <span class="text-[10px] font-bold text-slate-500">Produtos</span>
+            </div>
+            <div class="bg-white rounded-xl p-2 border border-emerald-100">
+              <strong id="paywall-stat-clients" class="text-base font-extrabold text-emerald-700 block">0</strong>
+              <span class="text-[10px] font-bold text-slate-500">Clientes</span>
+            </div>
+            <div class="bg-white rounded-xl p-2 border border-emerald-100">
+              <strong id="paywall-stat-orders" class="text-base font-extrabold text-emerald-700 block">0</strong>
+              <span class="text-[10px] font-bold text-slate-500">Pedidos</span>
+            </div>
+          </div>
+          <p class="text-[11px] text-emerald-800 text-center">Assim que o pagamento for confirmado, tudo volta a funcionar no mesmo instante!</p>
+        </div>
+
+        <!-- Preço Único Transparente -->
+        <div class="text-center space-y-1">
+          <span class="text-xs font-bold uppercase tracking-wider text-slate-400">Plano Completo Eternity Arcana IA</span>
+          <div class="flex items-baseline justify-center gap-1">
+            <span class="text-4xl font-extrabold text-slate-900">R$ 39,90</span>
+            <span class="text-sm font-bold text-slate-500">/mês</span>
+          </div>
+          <p class="text-xs font-semibold text-emerald-700">Apenas R$ 1,33 por dia • Sem fidelidade • Cancele quando quiser</p>
+        </div>
+
+        <div class="space-y-2.5">
+          <button type="button" id="paywall-checkout-btn" onclick="handleBillingButtonClick()" class="zv-btn-primary w-full py-4 text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg">
+            <i data-lucide="credit-card" class="w-5 h-5"></i>
+            <span>Desbloquear Agora — R$ 39,90/mês</span>
+          </button>
+
+          <button type="button" id="paywall-recheck-btn" onclick="recheckBetaAccess()" class="w-full py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold cursor-pointer transition">
+            🔄 Já paguei — Verificar Liberação
+          </button>
+
+          <p id="paywall-stripe-warning" class="hidden text-[11px] text-center text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+            Pagamento automático via Stripe está em ativação no servidor. Entre em contato com o suporte para liberar via Pix imediato.
+          </p>
+        </div>
+
+        <div class="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+          <span id="paywall-user-email" class="truncate max-w-[65%] font-semibold"></span>
+          <button type="button" onclick="document.getElementById('logout-btn')?.click()" class="font-bold text-rose-600 hover:underline cursor-pointer shrink-0">Sair da conta</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/app.js?v=28"></script>
+</body>
+</html>

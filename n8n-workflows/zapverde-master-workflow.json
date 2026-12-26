@@ -1,0 +1,87 @@
+{
+  "name": "Eternity Arcana IA — Fluxo Mestre (WhatsApp + IA + Agendamento + Recuperar Pix)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "zapverde-events",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "zapverde-webhook-in",
+      "name": "Webhook Eternity Arcana IA",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.event }}",
+                    "rightValue": "message.processed",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Atendimento IA"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.event }}",
+                    "rightValue": "appointment.created",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Novo Agendamento"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.event }}",
+                    "rightValue": "sale.recovery_sent",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Recuperação Pix"
+            }
+          ]
+        }
+      },
+      "id": "zapverde-router",
+      "name": "Roteador de Eventos Eternity Arcana",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [520, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Eternity Arcana IA": {
+      "main": [
+        [
+          {
+            "node": "Roteador de Eventos Eternity Arcana",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "timezone": "America/Sao_Paulo"
+  }
+}
