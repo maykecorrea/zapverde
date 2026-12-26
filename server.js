@@ -551,12 +551,25 @@ app.post('/api/workspace/business', authMiddleware, (req, res) => {
     tone: String(b.tone ?? ws.business.tone).trim(),
     greeting: String(b.greeting ?? ws.business.greeting).trim(),
     ownerWhatsapp: String(b.ownerWhatsapp ?? ws.business.ownerWhatsapp).trim(),
-    additionalPhones: nextAdditionalPhones
+    additionalPhones: nextAdditionalPhones,
+    learnedFaq: Array.isArray(ws.business.learnedFaq) ? ws.business.learnedFaq : []
   };
   ws.updatedAt = new Date().toISOString();
   addActivityLog(ws, 'sparkles', 'Dados do negócio salvos', `A IA já aprendeu tudo sobre "${ws.business.name}".`);
   saveDB(db);
   res.json({ success: true, workspace: ws });
+});
+
+app.delete('/api/workspace/learned-faq/:id', authMiddleware, (req, res) => {
+  const db = loadDB();
+  const ws = getOrCreateWorkspace(db, req.user);
+  if (!ws.business || !Array.isArray(ws.business.learnedFaq)) {
+    return res.json({ success: true, learnedFaq: [] });
+  }
+  ws.business.learnedFaq = ws.business.learnedFaq.filter(it => it && it.id !== req.params.id);
+  ws.updatedAt = new Date().toISOString();
+  saveDB(db);
+  res.json({ success: true, learnedFaq: ws.business.learnedFaq });
 });
 
 app.post('/api/workspace/automations', authMiddleware, (req, res) => {

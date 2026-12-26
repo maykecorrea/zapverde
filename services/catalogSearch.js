@@ -1638,7 +1638,7 @@ function validateMatchedProductsForReply({
   maxImages = 3
 } = {}) {
   // Never attach product photos to non-lead intents
-  if (['order', 'stock_check', 'store_info', 'greeting', 'payment_info'].includes(intentType)) {
+  if (['order', 'stock_check', 'ask_owner', 'store_info', 'greeting', 'payment_info'].includes(intentType)) {
     return [];
   }
 

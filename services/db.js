@@ -149,7 +149,8 @@ function createDefaultWorkspace(user) {
       faq: 'Aceitamos Pix, Dinheiro, cartão de crédito/débito e Convênio (marcar na conta).\nPara agendar, basta informar o melhor dia e horário.',
       tone: 'Simpática, acolhedora, clara e direta (como uma pessoa real no WhatsApp)',
       greeting: 'Olá! Tudo bem? Eu sou a assistente virtual aqui do atendimento. Como posso te ajudar hoje?',
-      ownerWhatsapp: ''
+      ownerWhatsapp: '',
+      learnedFaq: []
     },
     whatsapp: {
       mode: 'qrcode',
@@ -253,6 +254,14 @@ function getOrCreateWorkspace(db, user) {
       db.workspaces[user.id].orders = [];
       dirty = true;
     }
+    if (!db.workspaces[user.id].business || typeof db.workspaces[user.id].business !== 'object') {
+      db.workspaces[user.id].business = {};
+      dirty = true;
+    }
+    if (!Array.isArray(db.workspaces[user.id].business.learnedFaq)) {
+      db.workspaces[user.id].business.learnedFaq = [];
+      dirty = true;
+    }
     if (ensureBetaTrialFields(db.workspaces[user.id], user)) {
       dirty = true;
     }
@@ -270,9 +279,84 @@ function addActivityLog(workspace, icon, title, detail) {
     detail,
     timestamp: new Date().toISOString()
   });
-  if (workspace.activityLogs.length > 40) {
-    workspace.activityLogs = workspace.activityLogs.slice(0, 40);
+  // Near-zero operational footprint: keep only last 10 transient items in memory/local JSON (not synced to DB)
+  if (workspace.activityLogs.length > 10) {
+    workspace.activityLogs = workspace.activityLogs.slice(0, 10);
   }
+}
+
+const MAX_ACTIVE_CONV_MESSAGES = 12;
+const CONV_RETENTION_MS = 24 * 60 * 60 * 1000;
+const MAX_LEARNED_FAQ = 100;
+
+function isConversationActivelyNeeded(conv, nowMs = Date.now()) {
+  if (!conv || !conv.id) return false;
+  const scStatus = conv.crm?.pendingStockCheck?.status || '';
+  if (scStatus === 'awaiting_owner' || scStatus === 'owner_confirmed') return true;
+  if (conv.leadStatus === 'aguardando_resposta') return true;
+  if (Number(conv.unreadCount || 0) > 0) return true;
+  const lastMs = new Date(conv.lastMessageAt || 0).getTime();
+  return Number.isFinite(lastMs) && (nowMs - lastMs) <= CONV_RETENTION_MS;
+}
+
+function compactMessageForStorage(m) {
+  if (!m || typeof m !== 'object') return m;
+  const out = {
+    sender: m.sender,
+    text: String(m.text || '').slice(0, 2000),
+    timestamp: m.timestamp
+  };
+  if (m.by) out.by = m.by;
+  if (m.isAudio) out.isAudio = true;
+  if (m.waMsgId) out.waMsgId = m.waMsgId;
+  if (m.orderSummary) out.orderSummary = m.orderSummary;
+  if (m.productCard?.id || m.productCard?.name) {
+    out.productCard = { id: m.productCard.id || '', name: m.productCard.name || '', price: m.productCard.price || '' };
+  }
+  return out;
+}
+
+function pruneEphemeralData(workspace, nowMs = Date.now()) {
+  if (!workspace || typeof workspace !== 'object') return false;
+  let changed = false;
+
+  // Never keep bulk WhatsApp phonebook dumps in DB
+  if (Array.isArray(workspace.waContacts) && workspace.waContacts.length > 0) {
+    workspace.waContacts = [];
+    changed = true;
+  }
+
+  // Keep only active/recent conversations (<24h, unread, or awaiting owner) and cap to last 12 compact msgs
+  if (Array.isArray(workspace.conversations)) {
+    const beforeLen = workspace.conversations.length;
+    const kept = [];
+    for (const conv of workspace.conversations) {
+      if (!isConversationActivelyNeeded(conv, nowMs)) {
+        changed = true;
+        continue;
+      }
+      if (Array.isArray(conv.messages)) {
+        if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
+          conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
+          changed = true;
+        }
+        conv.messages = conv.messages.map(compactMessageForStorage);
+      }
+      kept.push(conv);
+    }
+    if (kept.length !== beforeLen) {
+      workspace.conversations = kept;
+      changed = true;
+    }
+  }
+
+  // Keep learned FAQ compact (max 100 entries)
+  if (workspace.business && Array.isArray(workspace.business.learnedFaq) && workspace.business.learnedFaq.length > MAX_LEARNED_FAQ) {
+    workspace.business.learnedFaq = workspace.business.learnedFaq.slice(-MAX_LEARNED_FAQ);
+    changed = true;
+  }
+
+  return changed;
 }
 
 module.exports = {
@@ -281,6 +365,11 @@ module.exports = {
   PRODUCT_UPLOADS_DIR,
   COUPON_UPLOADS_DIR,
   SUPPLIER_UPLOADS_DIR,
+  MAX_ACTIVE_CONV_MESSAGES,
+  MAX_LEARNED_FAQ,
+  isConversationActivelyNeeded,
+  compactMessageForStorage,
+  pruneEphemeralData,
   initDB,
   loadDB,
   saveDB,

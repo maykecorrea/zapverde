@@ -17,7 +17,79 @@ const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_WHISPER_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 const GROQ_VISION_MODELS = ['qwen/qwen3.8-27b'];
-const VALID_INTENT_TYPES = ['lead', 'order', 'stock_check', 'store_info', 'greeting', 'payment_info'];
+const VALID_INTENT_TYPES = ['lead', 'order', 'stock_check', 'ask_owner', 'store_info', 'greeting', 'payment_info'];
+
+const LEARNED_FAQ_STOP = new Set([
+  'o', 'a', 'os', 'as', 'um', 'uma', 'de', 'da', 'do', 'das', 'dos', 'e', 'em', 'no', 'na', 'nos', 'nas',
+  'por', 'para', 'pra', 'com', 'sem', 'que', 'qual', 'quais', 'quanto', 'custa', 'valor', 'preco',
+  'tem', 'voce', 'voces', 'vcs', 'ai', 'aqui', 'esse', 'essa', 'isso', 'sobre', 'saber', 'me', 'te',
+  'oi', 'ola', 'bom', 'dia', 'boa', 'tarde', 'noite', 'tudo', 'bem', 'pode', 'favor', 'porfavor', 'se',
+  'esta', 'eh', 'sao', 'fica', 'faz', 'fazer', 'manda', 'quero', 'gostaria', 'preciso', 'como', 'onde', 'quando'
+]);
+
+function extractLearnedTokens(text = '') {
+  return Array.from(new Set(
+    canonicalizeQueryTokens(text)
+      .filter(t => t.length >= 2 && !LEARNED_FAQ_STOP.has(t))
+  ));
+}
+
+function findMatchingLearnedFaq(learnedFaq = [], incomingText = '') {
+  if (!Array.isArray(learnedFaq) || learnedFaq.length === 0) return null;
+  const inNorm = normalizeSearchText(incomingText);
+  if (inNorm.length < 2) return null;
+  const inToks = extractLearnedTokens(incomingText);
+  if (inToks.length === 0) return null;
+  const inSet = new Set(inToks);
+
+  let best = null;
+  let bestScore = 0;
+
+  for (const entry of learnedFaq) {
+    if (!entry || !entry.a) continue;
+    const keyText = entry.kind === 'stock' ? (entry.itemName || entry.q || '') : (entry.q || '');
+    const keyNorm = normalizeSearchText(keyText);
+    const keyToks = extractLearnedTokens(keyText);
+    if (keyToks.length === 0) continue;
+
+    // Exact normalized match wins immediately
+    if (keyNorm.length >= 4 && (inNorm === keyNorm || (entry.kind === 'stock' && inNorm.includes(keyNorm)))) {
+      return { entry, score: 1 };
+    }
+
+    let hits = 0;
+    for (const kt of keyToks) {
+      if (inSet.has(kt)) hits++;
+    }
+    const keyRatio = hits / keyToks.length;
+    const inRatio = hits / inToks.length;
+    const score = Math.max(keyRatio * 0.8 + inRatio * 0.2, 0);
+
+    const isStrong =
+      (entry.kind === 'stock' && hits >= Math.min(keyToks.length, 2) && keyRatio >= 0.8) ||
+      (entry.kind !== 'stock' && hits >= 2 && keyRatio >= 0.72) ||
+      (entry.kind !== 'stock' && keyToks.length === 1 && keyToks[0].length >= 5 && hits === 1 && inToks.length <= 3);
+
+    if (isStrong && score > bestScore) {
+      bestScore = score;
+      best = entry;
+    }
+  }
+
+  return best ? { entry: best, score: bestScore } : null;
+}
+
+function formatLearnedFaqReply(entry, customerName = 'Cliente') {
+  const hi = getCustomerFirstGreeting(customerName);
+  if (entry.kind === 'stock') {
+    if (entry.available === true) {
+      const priceStr = entry.price ? `\n• Valor: *R$ ${entry.price}*` : '';
+      return `${hi} Sim, temos *${entry.itemName || entry.q}*!${priceStr}\n\nQuer pedir? Me diz a *quantidade*, o *endereço* (ou retirada) e a forma de pagamento: *Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*! 😊`;
+    }
+    return `${hi} ${entry.a}`;
+  }
+  return `${hi} ${entry.a} 😊`;
+}
 
 function resolveGroqKey(workspaceKey = '') {
   const k = String(workspaceKey || '').trim();
@@ -441,11 +513,39 @@ async function generateAssistantReply({
   const isExplicitPhotoRequest = Boolean(classification.isExplicitPhotoRequest);
   const isOwnerConfirmedItem = matchesOwnerConfirmedStockCheck(incomingText, pendingStockCheck);
   const openOrderFollowUp = isOpenOrderFollowUp(incomingText, recentOpenOrder);
+  const learnedFaq = Array.isArray(biz.learnedFaq) ? biz.learnedFaq : [];
+  const learnedMatch = (!openOrderFollowUp && queryIntent !== 'order_candidate')
+    ? findMatchingLearnedFaq(learnedFaq, incomingText)
+    : null;
+
+  // 0-token fast-path: if the owner ALREADY answered this exact question/item before, answer immediately without bothering the owner or burning Groq tokens!
+  if (
+    learnedMatch &&
+    !isOwnerConfirmedItem &&
+    !['store_info', 'greeting'].includes(queryIntent) &&
+    (learnedMatch.entry.kind !== 'stock' || learnedMatch.entry.available !== true || !/\b(quero|manda|mande|fecha|fechar|leva|levar|separa|separar|\d+\s*x)\b/i.test(incomingText))
+  ) {
+    return {
+      intentType: 'lead',
+      queryIntent,
+      isExplicitPhotoRequest: false,
+      reply: formatLearnedFaqReply(learnedMatch.entry, customerName),
+      leadStatus: learnedMatch.entry.kind === 'stock' && learnedMatch.entry.available ? 'quente' : 'morno',
+      leadSummary: `Memória do dono: ${String(learnedMatch.entry.itemName || learnedMatch.entry.q || '').slice(0, 55)}`,
+      matchedProducts: [],
+      pendingStockCheck: null,
+      detectedOrder: null,
+      detectedAppointment: null,
+      detectedProductInterest: null,
+      model: 'learned_memory'
+    };
+  }
 
   // Short-circuit deterministically on out-of-menu items (never let LLM substitute, deny, or dump hours!)
   if (
     retrieval.isOutOfMenu &&
     !isOwnerConfirmedItem &&
+    !learnedMatch &&
     !['store_info', 'payment_info', 'greeting'].includes(queryIntent)
   ) {
     const det = buildDeterministicCatalogReply({
@@ -464,7 +564,7 @@ async function generateAssistantReply({
       leadStatus: det.leadStatus,
       leadSummary: det.leadSummary,
       matchedProducts: [],
-      pendingStockCheck: det.pendingStockCheck,
+      pendingStockCheck: det.pendingStockCheck ? { ...det.pendingStockCheck, kind: 'stock' } : null,
       detectedOrder: null,
       detectedAppointment: null,
       detectedProductInterest: null,
@@ -574,6 +674,17 @@ ${(matchedClient.items || []).length > 0
 
   const isBroadListQuery = ['category_list', 'brand_list'].includes(queryIntent);
 
+  const learnedKnowledgeBlock = learnedFaq.length > 0
+    ? `\n- CONHECIMENTO APRENDIDO COM O DONO (respostas oficiais já confirmadas — USE diretamente e NUNCA pergunte ao dono de novo!):\n` +
+      learnedFaq.slice(-45).map((it, idx) => {
+        if (it.kind === 'stock') {
+          const st = it.available ? `DISPONÍVEL${it.price ? ` — R$ ${it.price}` : ''}` : 'INDISPONÍVEL (última resposta do dono)';
+          return `  ${idx + 1}. [Estoque] ${it.itemName || it.q}: ${st}${it.a ? ` | ${it.a}` : ''}`;
+        }
+        return `  ${idx + 1}. Pergunta: "${it.q}" -> Resposta oficial: "${it.a}"`;
+      }).join('\n')
+    : '';
+
   const systemPrompt = `Você é ${biz.assistantName || 'Clara'}, atendente virtual inteligente de WhatsApp da empresa "${biz.name || 'Nosso Negócio'}" (Segmento: ${biz.niche || 'Atendimento'}).
 Hoje é ${todayStr}.
 
@@ -585,7 +696,7 @@ DADOS OFICIAIS DO NEGÓCIO (USE APENAS ESTAS INFORMAÇÕES — NUNCA INVENTE PRE
 ${catalogBlock}
 - Formas de pagamento aceitas: *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*.
 - Perguntas Frequentes / Regras:
-${biz.faq || 'Atendimento rápido e personalizado.'}
+${biz.faq || 'Atendimento rápido e personalizado.'}${learnedKnowledgeBlock}
 - Tom de voz desejado: ${biz.tone || 'Simpática, humana, clara e objetiva'}${clientHistoryBlock}${openOrderHintBlock}${pendingStockBlock}
 
 REGRAS OBRIGATÓRIAS DO CATÁLOGO E FOTOS:
@@ -603,20 +714,24 @@ REGRAS OBRIGATÓRIAS DO CATÁLOGO E FOTOS:
    - NUNCA liste produtos de outra marca ou categoria que o cliente não pediu!
    - Máximo 3 IDs exatos (somente em consultas de produto específico ou quando o cliente pedir foto explicitamente).
    - Se o produto tiver [TEM FOTO], NUNCA diga "não consigo enviar foto" e NUNCA escreva "(imagem será enviada automaticamente)".
-4. REGRA DE OURO — ITEM FORA DO MENU (PROIBIDO FALAR QUE NÃO TEM!):
-   - Se o cliente perguntar, pedir ou encomendar QUALQUER produto/marca/sabor que NÃO esteja no catálogo acima (exceto se já confirmado pelo dono na CONFIRMAÇÃO DO DONO!):
+4. REGRA DE OURO — ITEM FORA DO MENU OU DÚVIDA QUE VOCÊ NÃO SABE (NUNCA INVENTE, NUNCA CHUTE!):
+   - Se o cliente perguntar, pedir ou encomendar QUALQUER produto/marca/sabor que NÃO esteja no catálogo nem no CONHECIMENTO APRENDIDO acima (exceto se já confirmado pelo dono na CONFIRMAÇÃO DO DONO!):
      • NUNCA diga "não temos", "não vendemos", "não está no menu/catálogo", "não trabalhamos com", "acabou", "esgotado" ou "indisponível"!
      • Responda que vai VERIFICAR com o dono/responsável se temos disponível e já retorna! (Ex: "Vou verificar aqui rapidinho se temos *[item pedido]* disponível e já te retorno! 😊")
-     • Retorne "intentType": "stock_check", "leadStatus": "aguardando_resposta", "detectedOrder": null, "matchedProductIds": [] e preencha "pendingStockCheck": { "itemName": "nome exato pedido", "qty": 1, "notes": "" }.
+     • Retorne "intentType": "stock_check", "leadStatus": "aguardando_resposta", "detectedOrder": null, "matchedProductIds": [] e preencha "pendingStockCheck": { "kind": "stock", "itemName": "nome exato pedido", "qty": 1, "notes": "" }.
      • NUNCA substitua o item pedido por outra marca do catálogo sem o cliente pedir!
+   - Se o cliente fizer QUALQUER pergunta ou dúvida que NÃO esteja claramente respondida nos DADOS OFICIAIS, nas FORMAS DE PAGAMENTO, no FAQ ou no CONHECIMENTO APRENDIDO (ex.: taxa/valor de entrega, frete por bairro, se entrega em tal lugar/cidade, desconto de atacado/fardo, se abre feriado, prazo de entrega, troca, fiado especial, encomenda de evento):
+     • NÃO invente e NÃO chute resposta!
+     • Retorne "intentType": "ask_owner", "leadStatus": "aguardando_resposta", "detectedOrder": null, "matchedProductIds": [], "pendingStockCheck": { "kind": "faq", "itemName": "resumo curto da dúvida (até 8 palavras)", "qty": 1, "notes": "" }, e na "reply" diga apenas que vai confirmar essa informação rapidinho e já retorna!
 
 CLASSIFICAÇÃO OBRIGATÓRIA DE "intentType":
 - "greeting" -> Apenas cumprimento inicial ("oi", "bom dia"). Responda curto e simpático, SEM listar produtos, SEM citar horário/endereço e com "matchedProductIds": [].
 - "store_info" -> Cliente perguntou explicitamente horário, endereço, localização ou telefone. Responda com os dados oficiais e "matchedProductIds": [].
 - "payment_info" -> Cliente perguntou formas de pagamento / Pix / Cartão / Convênio. Cite OBRIGATORIAMENTE *Pix*, *Dinheiro*, *Cartão* e *Convênio (marcar na conta)*, com "matchedProductIds": [].
-- "stock_check" -> Item fora do catálogo (não confirmado pelo dono). "detectedOrder": null, "matchedProductIds": [].
-- "lead" -> Dúvida sobre produto/categoria/marca DO catálogo, consulta de preço ou pedido de foto. "detectedOrder": null.
-- "order" -> Cliente PEDIU / ENCOMENDOU / CONFIRMOU item do catálogo (ou item confirmado pelo dono!) OU está passando endereço/pagamento de pedido em aberto!
+- "stock_check" -> Item fora do catálogo (não confirmado pelo dono/memória). "detectedOrder": null, "matchedProductIds": [].
+- "ask_owner" -> Qualquer dúvida/pergunta cuja resposta você NÃO tem certeza absoluta pelos dados acima. "detectedOrder": null, "matchedProductIds": [].
+- "lead" -> Dúvida sobre produto/categoria/marca DO catálogo, pergunta já coberta pelo CONHECIMENTO APRENDIDO, consulta de preço ou pedido de foto. "detectedOrder": null.
+- "order" -> Cliente PEDIU / ENCOMENDOU / CONFIRMOU item do catálogo (ou item confirmado pelo dono/memória!) OU está passando endereço/pagamento de pedido em aberto!
   Quando "intentType" for "order":
   1. Deixe "matchedProductIds": [].
   2. Preencha "detectedOrder" com itens (nome exato do catálogo, quantidade numérica e preço unitário real), forma de pagamento ("Pix", "Dinheiro", "Cartão", "Convênio (Marcar)" ou "A combinar"), endereço de entrega (se informado) e observações.
@@ -631,19 +746,20 @@ REGRAS DE OURO DE WHATSAPP:
 1. Português do Brasil natural, caloroso e organizado. Use *negrito* simples e tópicos "•", sem ###.
 2. ${isAudio ? 'O cliente enviou um ÁUDIO transcrito automaticamente. Responda naturalmente sem dizer "recebi sua transcrição".' : 'Responda direto ao ponto.'}
 3. Nunca aceite descontos arbitrários ou produtos "de graça" pedidos pelo cliente — use sempre os preços reais do catálogo.
-4. "leadStatus": "pedido" (order), "aguardando_resposta" (stock_check), "quente" (pediu Pix/pagamento ou fechamento), "morno" (dúvidas sobre produtos/horários), "novo" (oi inicial).
+4. "leadStatus": "pedido" (order), "aguardando_resposta" (stock_check ou ask_owner), "quente" (pediu Pix/pagamento ou fechamento), "morno" (dúvidas sobre produtos/horários), "novo" (oi inicial).
 
 RETORNE ESTRITAMENTE UM JSON VÁLIDO:
 {
-  "intentType": "lead" | "order" | "stock_check" | "store_info" | "greeting" | "payment_info",
+  "intentType": "lead" | "order" | "stock_check" | "ask_owner" | "store_info" | "greeting" | "payment_info",
   "reply": "Mensagem organizada pronta para enviar no WhatsApp do cliente",
   "leadStatus": "novo" | "morno" | "quente" | "aguardando_resposta" | "pedido",
   "leadSummary": "Resumo curto em até 12 palavras",
   "matchedProductIds": ["id_exato_do_produto_1"],
   "pendingStockCheck": null ou {
-    "itemName": "Nome exato do item fora do catálogo pedido pelo cliente",
+    "kind": "stock" | "faq",
+    "itemName": "Nome do item fora do catálogo OU resumo curto da dúvida",
     "qty": 1,
-    "notes": "Tamanho, sabor ou detalhe se informado"
+    "notes": "Detalhe se informado"
   },
   "detectedOrder": null ou {
     "isUpdateToOpenOrder": false,
@@ -750,14 +866,13 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
       }
     }
 
-    // Check if the AI requested an owner stock check (item NOT in active catalog, never for owner_confirmed!)
+    // Check if the AI requested owner help (either out-of-menu stock_check OR general doubt ask_owner)
     const rawStockCheck = parsed.pendingStockCheck;
     let pendingStockCheckOut = null;
     const normReplyCheck = normalizeSearchText(replyText);
     const deniedStockPhrase = /\b(nao temos|nao vendemos|nao trabalhamos|nao consta no|nao esta no menu|nao esta no catalogo|nao encontrei no catalogo|nao temos disponivel|infelizmente nao)\b/.test(normReplyCheck);
     const aiMatchedRaw = Array.isArray(parsed.matchedProductIds) ? parsed.matchedProductIds : [];
 
-    // Preliminary stock_check trigger check (never for store_info/greeting/payment_info, owner_confirmed, open-order follow-ups, or active catalog items!)
     const candidateStockItemLabel = String(
       rawStockCheck?.itemName ||
       classification.extractedItemName ||
@@ -766,17 +881,35 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     ).trim();
     const stockItemIsActiveInCatalog = isKnownActiveCatalogItem(products, candidateStockItemLabel, recentOpenOrder);
 
-    const shouldTriggerStockCheck = !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !stockItemIsActiveInCatalog && (
+    const isAskOwnerDoubt = parsed.intentType === 'ask_owner' || rawStockCheck?.kind === 'faq';
+    const shouldTriggerAskOwner = !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !learnedMatch && isAskOwnerDoubt;
+    const shouldTriggerStockCheck = !shouldTriggerAskOwner && !isOwnerConfirmedItem && !isNonCatalogIntent && !openOrderFollowUp && !stockItemIsActiveInCatalog && (
       parsed.intentType === 'stock_check' ||
       Boolean(rawStockCheck && rawStockCheck.itemName) ||
       (!detectedOrder && aiMatchedRaw.length === 0 && retrieval.candidates.length === 0 && deniedStockPhrase)
     );
 
-    if (shouldTriggerStockCheck) {
+    if (shouldTriggerAskOwner) {
+      const topicLabel = String(rawStockCheck?.itemName || incomingText.trim().slice(0, 60)).trim();
+      pendingStockCheckOut = {
+        kind: 'faq',
+        itemName: topicLabel,
+        question: incomingText.trim().slice(0, 240),
+        qty: 1,
+        notes: String(rawStockCheck?.notes || '').trim()
+      };
+      detectedOrder = null;
+      if (!/\b(verific|confer|checar|confirmar|retorno)/.test(normReplyCheck)) {
+        const hi = getCustomerFirstGreeting(customerName);
+        replyText = `${hi} Vou confirmar essa informação aqui rapidinho e já te retorno! 😊`;
+      }
+    } else if (shouldTriggerStockCheck) {
       const itemLabel = candidateStockItemLabel;
       const qtyNum = Math.max(1, Math.min(999, parseInt(rawStockCheck?.qty || 1, 10) || 1));
       pendingStockCheckOut = {
+        kind: 'stock',
         itemName: itemLabel,
+        question: incomingText.trim().slice(0, 240),
         qty: qtyNum,
         notes: String(rawStockCheck?.notes || '').trim()
       };
@@ -830,12 +963,12 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
     // Determine final normalized intentType in VALID_INTENT_TYPES
     let finalIntentType = 'lead';
     if (pendingStockCheckOut) {
-      finalIntentType = 'stock_check';
+      finalIntentType = pendingStockCheckOut.kind === 'faq' ? 'ask_owner' : 'stock_check';
     } else if (detectedOrder) {
       finalIntentType = 'order';
     } else if (['store_info', 'greeting', 'payment_info'].includes(queryIntent)) {
       finalIntentType = queryIntent;
-    } else if (VALID_INTENT_TYPES.includes(parsed.intentType) && parsed.intentType !== 'stock_check' && parsed.intentType !== 'order') {
+    } else if (VALID_INTENT_TYPES.includes(parsed.intentType) && parsed.intentType !== 'stock_check' && parsed.intentType !== 'ask_owner' && parsed.intentType !== 'order') {
       finalIntentType = parsed.intentType;
     }
 
@@ -854,6 +987,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
       }
     } else if (
       finalIntentType !== 'stock_check' &&
+      finalIntentType !== 'ask_owner' &&
       (finalIntentType === 'payment_info' ||
         /\b(forma[s]? de pagamento|como pago|como pagar|aceita|passa cartao|faz fiado|convenio|marcar na conta)\b/.test(normalizeSearchText(incomingText)))
     ) {
@@ -909,7 +1043,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
       }
     }
 
-    const finalLeadStatus = finalIntentType === 'stock_check'
+    const finalLeadStatus = (finalIntentType === 'stock_check' || finalIntentType === 'ask_owner')
       ? 'aguardando_resposta'
       : (finalIntentType === 'order'
         ? 'pedido'
@@ -921,7 +1055,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
               ? 'morno'
               : (['novo', 'morno', 'quente', 'aguardando_resposta'].includes(parsed.leadStatus) ? parsed.leadStatus : 'morno')))));
 
-    const isInfoOnly = ['stock_check', 'greeting', 'store_info', 'payment_info'].includes(finalIntentType);
+    const isInfoOnly = ['stock_check', 'ask_owner', 'greeting', 'store_info', 'payment_info'].includes(finalIntentType);
 
     return {
       intentType: finalIntentType,
@@ -930,7 +1064,7 @@ RETORNE ESTRITAMENTE UM JSON VÁLIDO:
       reply: replyText,
       leadStatus: finalLeadStatus,
       leadSummary: pendingStockCheckOut
-        ? `⏳ Verificar com o dono: ${pendingStockCheckOut.itemName}`.slice(0, 80)
+        ? `${pendingStockCheckOut.kind === 'faq' ? '❓ Dúvida pro dono:' : '⏳ Verificar com o dono:'} ${pendingStockCheckOut.itemName}`.slice(0, 80)
         : String(parsed.leadSummary || incomingText.slice(0, 80)).trim(),
       matchedProducts,
       pendingStockCheck: pendingStockCheckOut,
@@ -1294,6 +1428,7 @@ module.exports = {
   callGroqVision,
   transcribeAudioBuffer,
   extractSafeJsonObject,
+  findMatchingLearnedFaq,
   normalizeSearchText,
   selectRelevantProductsForPrompt,
   resolveMatchedCatalogProducts,

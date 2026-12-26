@@ -3,7 +3,7 @@ const path = require('path');
 const QRCode = require('qrcode');
 const pino = require('pino');
 
-const { DATA_DIR, loadDB, saveDB, addActivityLog } = require('./db');
+const { DATA_DIR, MAX_ACTIVE_CONV_MESSAGES, MAX_LEARNED_FAQ, pruneEphemeralData, loadDB, saveDB, addActivityLog } = require('./db');
 const { transcribeAudioBuffer, generateAssistantReply, formatProductCardCaption } = require('./aiEngine');
 const { dispatchN8nEvent } = require('./n8nBridge');
 const { canonicalizePaymentMethod, isConvenioPayment, syncOrderConvenioDebt } = require('./convenioHelper');
@@ -134,7 +134,7 @@ function resolvePnToLids(pnJidOrPhone) {
   return matches;
 }
 
-const MEDIA_SUPPRESSED_INTENTS = new Set(['order', 'stock_check', 'store_info', 'greeting', 'payment_info']);
+const MEDIA_SUPPRESSED_INTENTS = new Set(['order', 'stock_check', 'ask_owner', 'store_info', 'greeting', 'payment_info']);
 
 function normalizePhone(raw = '') {
   const str = String(raw || '').trim();
@@ -194,93 +194,69 @@ function extractMessageText(messageObj) {
 }
 
 function upsertContactInWorkspace(ws, { jid = '', phone = '', name = '', notify = '', verifiedName = '', avatarUrl = '', lid = '' }) {
-  if (!Array.isArray(ws.waContacts)) ws.waContacts = [];
-  const rawJid = String(jid || '').trim();
-  let cleanLid = normalizeLid(lid || (rawJid.endsWith('@lid') ? rawJid : ''));
-  let pnJid = '';
-  if (rawJid.endsWith('@s.whatsapp.net')) {
-    const pn = normalizePhone(rawJid);
-    pnJid = pn ? `${pn}@s.whatsapp.net` : rawJid;
-  } else if (cleanLid) {
-    pnJid = resolveLidToPn(cleanLid, ws);
+  // Keep @lid <-> PN mapping strictly in RAM for deduplication; DO NOT dump phonebook contacts into DB (near-zero cost!)
+  const cleanLid = normalizeLid(lid || (String(jid || '').endsWith('@lid') ? jid : ''));
+  if (cleanLid && String(jid || '').endsWith('@s.whatsapp.net')) {
+    registerLidMapping(cleanLid, jid);
+  } else if (cleanLid && phone) {
+    registerLidMapping(cleanLid, phone);
   }
-  const explicitPhone = phone ? normalizePhone(phone) : '';
-  const lidDigits = cleanLid ? cleanLid.split('@')[0] : '';
-  if (!pnJid && explicitPhone && explicitPhone !== lidDigits) {
-    pnJid = `${explicitPhone}@s.whatsapp.net`;
-  }
-  if (cleanLid && pnJid) {
-    registerLidMapping(cleanLid, pnJid);
-  }
+  return null;
+}
 
-  const cleanPhone = pnJid
-    ? normalizePhone(pnJid)
-    : (explicitPhone && explicitPhone !== lidDigits ? explicitPhone : (rawJid && !rawJid.endsWith('@lid') ? normalizePhone(rawJid) : ''));
-  const cleanJid = pnJid || (rawJid && rawJid.includes('@') ? rawJid : (cleanPhone ? `${cleanPhone}@s.whatsapp.net` : cleanLid));
-  if (!cleanJid || cleanJid.endsWith('@g.us') || cleanJid === 'status@broadcast' || cleanJid.endsWith('@newsletter')) {
-    return null;
-  }
-
-  const mappedLids = cleanLid
-    ? [cleanLid]
-    : (cleanPhone ? resolvePnToLids(cleanPhone) : []);
-  if (!cleanLid && mappedLids.length === 1) {
-    cleanLid = mappedLids[0];
-  }
-  const effectiveLidDigits = cleanLid ? cleanLid.split('@')[0] : '';
-
-  const entryMatchesLids = (c) =>
-    mappedLids.length > 0 && mappedLids.some(l =>
-      (c.lid && normalizeLid(c.lid) === l) ||
-      (c.jid && String(c.jid).endsWith('@lid') && normalizeLid(c.jid) === l)
-    );
-
-  let existing = ws.waContacts.find(c =>
-    (cleanJid && cleanJid.endsWith('@s.whatsapp.net') && c.jid === cleanJid) ||
-    (cleanPhone && c.phone && normalizePhone(c.phone) === cleanPhone) ||
-    entryMatchesLids(c) ||
-    (cleanJid && c.jid === cleanJid)
+function getNextPendingOwnerCode(ws) {
+  const used = new Set(
+    (ws.conversations || [])
+      .filter(c => c.crm?.pendingStockCheck?.status === 'awaiting_owner' && c.crm?.pendingStockCheck?.code)
+      .map(c => Number(c.crm.pendingStockCheck.code))
   );
-  const displayName = (name || verifiedName || notify || '').trim();
-  const effectivePhone = cleanPhone || effectiveLidDigits;
+  let code = 1;
+  while (used.has(code)) code++;
+  return code;
+}
 
-  if (existing) {
-    const existingLidDigits = (existing.lid ? normalizeLid(existing.lid) : (String(existing.jid || '').endsWith('@lid') ? normalizeLid(existing.jid) : '')).split('@')[0];
-    if (cleanLid && (!existing.lid || normalizeLid(existing.lid) !== cleanLid)) existing.lid = cleanLid;
-    if (cleanJid && cleanJid.endsWith('@s.whatsapp.net')) existing.jid = cleanJid;
-    const existingPhoneDigits = normalizePhone(existing.phone);
-    if (cleanPhone && (!existing.phone || (existingLidDigits && existingPhoneDigits === existingLidDigits) || (effectiveLidDigits && existingPhoneDigits === effectiveLidDigits))) {
-      existing.phone = cleanPhone;
-    }
-    if (displayName && (!existing.name || existing.name.startsWith('Contato ') || existing.name.startsWith('Cliente ') || existing.name.startsWith('+'))) {
-      existing.name = displayName;
-    } else if (name && name.trim()) {
-      existing.name = name.trim();
-    } else if (cleanPhone && existingLidDigits && existing.name === `+${existingLidDigits}`) {
-      existing.name = `+${cleanPhone}`;
-    }
-    if (notify && notify.trim()) existing.notify = notify.trim();
-    if (avatarUrl) existing.avatarUrl = avatarUrl;
-    existing.updatedAt = new Date().toISOString();
-    return existing;
-  }
+function normalizeLearnedKey(str = '') {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  const created = {
-    jid: cleanJid,
-    lid: cleanLid || undefined,
-    phone: effectivePhone,
-    name: displayName || (effectivePhone ? `+${effectivePhone}` : 'Contato WhatsApp'),
-    notify: (notify || '').trim(),
-    avatarUrl: avatarUrl || '',
+function saveLearnedKnowledge(ws, { kind = 'faq', q = '', a = '', itemName = '', available = null, price = '' }) {
+  if (!ws.business || typeof ws.business !== 'object') ws.business = {};
+  if (!Array.isArray(ws.business.learnedFaq)) ws.business.learnedFaq = [];
+  const answer = String(a || '').trim().slice(0, 600);
+  const question = String(q || itemName || '').trim().slice(0, 240);
+  const cleanItem = String(itemName || '').trim().slice(0, 120);
+  if (!answer && available === null) return null;
+
+  const keyNorm = normalizeLearnedKey(kind === 'stock' ? (cleanItem || question) : question);
+  if (!keyNorm) return null;
+
+  const existingIdx = ws.business.learnedFaq.findIndex(it =>
+    it && it.kind === kind && normalizeLearnedKey(kind === 'stock' ? (it.itemName || it.q) : it.q) === keyNorm
+  );
+  const entry = {
+    id: existingIdx >= 0 ? ws.business.learnedFaq[existingIdx].id : `lrn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    kind,
+    q: question,
+    a: answer,
+    ...(kind === 'stock' ? { itemName: cleanItem || question, available: Boolean(available), price: String(price || '').trim() } : {}),
     updatedAt: new Date().toISOString()
   };
-  ws.waContacts.push(created);
 
-  // Cap contacts list at 1200 to keep JSON DB fast
-  if (ws.waContacts.length > 1200) {
-    ws.waContacts = ws.waContacts.slice(-1200);
+  if (existingIdx >= 0) {
+    ws.business.learnedFaq[existingIdx] = entry;
+  } else {
+    ws.business.learnedFaq.push(entry);
+    if (ws.business.learnedFaq.length > MAX_LEARNED_FAQ) {
+      ws.business.learnedFaq = ws.business.learnedFaq.slice(-MAX_LEARNED_FAQ);
+    }
   }
-  return created;
+  return { entry, index: ws.business.learnedFaq.indexOf(entry) + 1 };
 }
 
 function findOrCreateConversation(ws, { jid = '', phone = '', customerName = '', lid = '' }) {
@@ -542,15 +518,21 @@ async function processIncomingMessage({
   if (!conv.crm || typeof conv.crm !== 'object') conv.crm = {};
   let stockCheckAlertToOwner = null;
 
-  if (aiResult.intentType === 'stock_check' && aiResult.pendingStockCheck) {
+  if ((aiResult.intentType === 'stock_check' || aiResult.intentType === 'ask_owner') && aiResult.pendingStockCheck) {
     const sc = aiResult.pendingStockCheck;
+    const isFaq = aiResult.intentType === 'ask_owner' || sc.kind === 'faq';
+    const qCode = getNextPendingOwnerCode(ws);
     conv.crm.pendingStockCheck = {
       status: 'awaiting_owner',
+      code: qCode,
+      kind: isFaq ? 'faq' : 'stock',
       itemName: sc.itemName,
+      question: String(sc.question || text || '').slice(0, 240),
       qty: Number(sc.qty || 1),
       notes: sc.notes || '',
       requestedText: String(text || '').slice(0, 240),
-      askedAt: new Date().toISOString()
+      askedAt: new Date().toISOString(),
+      ownerAlertWaMsgId: ''
     };
     conv.leadStatus = 'aguardando_resposta';
     conv.leadSummary = aiResult.leadSummary;
@@ -558,10 +540,10 @@ async function processIncomingMessage({
     addActivityLog(
       ws,
       'clock',
-      `⏳ Verificar c/ dono: ${sc.itemName} (${conv.customerName})`,
-      'Cliente pediu item fora do catálogo — aguardando sua confirmação para fechar o pedido.'
+      `${isFaq ? '❓ Dúvida' : '⏳ Estoque'} #${qCode} p/ dono: ${sc.itemName} (${conv.customerName})`,
+      'Aguardando sua resposta no WhatsApp para responder o cliente e aprender.'
     );
-    await dispatchN8nEvent(ws, 'stock_check.requested', {
+    await dispatchN8nEvent(ws, isFaq ? 'owner_question.requested' : 'stock_check.requested', {
       convId: conv.id,
       customerName: conv.customerName,
       customerPhone: conv.customerPhone,
@@ -571,9 +553,13 @@ async function processIncomingMessage({
     const ownerDigits = normalizePhone(ownerRaw);
     const custDigits = normalizePhone(conv.customerPhone || customerPhone || '');
     if (!isSimulation && ownerDigits.length >= 10 && ownerDigits.slice(-8) !== custDigits.slice(-8)) {
+      const alertText = isFaq
+        ? `❓ *DÚVIDA #${qCode}*\n\nCliente: *${conv.customerName}*\nPerguntou: "${String(text || '').slice(0, 200)}"\n\nResponda aqui *(ou responda esta msg)* com a resposta pro cliente. Vou enviar pra ele e *registrar na memória* pra não te perguntar de novo!`
+        : `⏳ *ESTOQUE #${qCode}*\n\nCliente: *${conv.customerName}*\nPediu: *${sc.qty}x ${sc.itemName}*${sc.notes ? `\nObs: ${sc.notes}` : ''}\nMensagem: "${String(text || '').slice(0, 160)}"\n\nResponda:\n• *SIM 10,00* (ou *SIM*) se tiver disponível\n• *NÃO* se estiver indisponível\n_(Vou avisar o cliente e registrar na memória!)_`;
       stockCheckAlertToOwner = {
         ownerDigits,
-        text: `⏳ *VERIFICAÇÃO DE ESTOQUE*\n\nCliente: *${conv.customerName}* (+${custDigits || 'sem tel'})\nPediu: *${sc.qty}x ${sc.itemName}*${sc.notes ? `\nObs: ${sc.notes}` : ''}\nMensagem: "${String(text || '').slice(0, 160)}"\n\nResponda aqui:\n• *SIM 10,00* (ou apenas *SIM*) se tiver disponível\n• *NÃO* se estiver indisponível\n\n_(Ou responda pelos botões na aba WhatsApp Web do painel)_`
+        convId: conv.id,
+        text: alertText
       };
     }
   } else {
@@ -582,16 +568,12 @@ async function processIncomingMessage({
     conv.lastMessageAt = new Date().toISOString();
   }
   const isLeadIntent = aiResult.intentType === 'lead';
+  // Keep stored message metadata ultra-compact (no duplicated description/imageUrl blobs inside chat history!)
   const matchedCards = (isLeadIntent && Array.isArray(aiResult.matchedProducts))
     ? aiResult.matchedProducts.map(p => ({
         id: p.id,
         name: p.name,
-        price: p.price || '',
-        pixPrice: p.pixPrice || '',
-        description: p.description || '',
-        availability: p.availability || 'disponivel',
-        checkoutUrl: p.checkoutUrl || '',
-        imageUrl: p.imageUrl || ''
+        price: p.price || ''
       }))
     : [];
 
@@ -600,14 +582,14 @@ async function processIncomingMessage({
     by: 'ai',
     text: aiResult.reply,
     productCard: (isLeadIntent && matchedCards.length === 1) ? matchedCards[0] : undefined,
-    productCards: (isLeadIntent && matchedCards.length > 0) ? matchedCards : undefined,
     timestamp: new Date().toISOString()
   };
   conv.messages.push(assistantMsgEntry);
 
-  if (conv.messages.length > 80) {
-    conv.messages = conv.messages.slice(-80);
+  if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
+    conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
   }
+  pruneEphemeralData(ws);
 
   ws.stats.messagesAnswered = Number(ws.stats.messagesAnswered || 0) + 1;
   if (aiResult.leadStatus === 'quente') {
@@ -814,12 +796,20 @@ async function processIncomingMessage({
     }
   }
 
-  // Send instant WhatsApp alert to owner if item is outside menu & ownerWhatsapp is configured
+  // Send instant WhatsApp alert to owner if item is outside menu or AI has a doubt & ownerWhatsapp is configured
   if (stockCheckAlertToOwner) {
     try {
-      await sendWhatsAppMessage(userId, stockCheckAlertToOwner.ownerDigits, stockCheckAlertToOwner.text, { recordInChat: false });
+      const alertRes = await sendWhatsAppMessage(userId, stockCheckAlertToOwner.ownerDigits, stockCheckAlertToOwner.text, { recordInChat: false });
+      if (alertRes?.waMsgId) {
+        const freshDb = loadDB();
+        const freshConv = freshDb.workspaces[userId]?.conversations?.find(c => c.id === stockCheckAlertToOwner.convId);
+        if (freshConv?.crm?.pendingStockCheck) {
+          freshConv.crm.pendingStockCheck.ownerAlertWaMsgId = alertRes.waMsgId;
+          saveDB(freshDb);
+        }
+      }
     } catch (ownerAlertErr) {
-      console.warn('[Owner Stock Check Alert Warning]:', ownerAlertErr.message);
+      console.warn('[Owner Alert Warning]:', ownerAlertErr.message);
     }
   }
 
@@ -955,8 +945,8 @@ async function startQrSession(userId, forceReset = false) {
       logger: pino({ level: 'silent' }),
       printQRInTerminal: false,
       browser: browserTuple,
-      syncFullHistory: true,
-      shouldSyncHistoryMessage: () => true,
+      syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false,
       markOnlineOnConnect: true,
       generateHighQualityLinkPreview: false
     });
@@ -965,14 +955,9 @@ async function startQrSession(userId, forceReset = false) {
 
     sock.ev.on('creds.update', saveCreds);
 
-    // 1. REAL WHATSAPP FULL HISTORY & CONTACTS SYNC (Contacts + Recent Chats + Messages)
-    sock.ev.on('messaging-history.set', ({ chats = [], contacts = [], messages = [] }) => {
+    // 1. Minimal history hook: capture ONLY in-memory @lid <-> PN mappings (ZERO DB bloat!)
+    sock.ev.on('messaging-history.set', ({ contacts = [] }) => {
       try {
-        const db = loadDB();
-        const ws = db.workspaces[userId];
-        if (!ws) return;
-
-        let addedContacts = 0;
         for (const c of contacts) {
           if (!c?.id) continue;
           if (c.id.endsWith('@lid') && c.phoneNumber) {
@@ -980,99 +965,13 @@ async function startQrSession(userId, forceReset = false) {
           } else if (c.lid && (c.phoneNumber || c.id.endsWith('@s.whatsapp.net'))) {
             registerLidMapping(c.lid, c.phoneNumber || c.id);
           }
-          const res = upsertContactInWorkspace(ws, {
-            jid: c.id,
-            phone: c.phoneNumber || (c.id.endsWith('@lid') ? '' : c.id),
-            lid: c.lid || (c.id.endsWith('@lid') ? c.id : ''),
-            name: c.name || '',
-            notify: c.notify || '',
-            verifiedName: c.verifiedName || ''
-          });
-          if (res) addedContacts++;
         }
-
-        // Import individual chats (skip groups/status/newsletters)
-        const sortedChats = (chats || [])
-          .filter(ch => ch?.id && !ch.id.endsWith('@g.us') && ch.id !== 'status@broadcast' && !ch.id.endsWith('@newsletter'))
-          .slice(0, 120);
-
-        for (const ch of sortedChats) {
-          const contactName = ch.name || '';
-          const chLid = ch.id.endsWith('@lid') ? normalizeLid(ch.id) : '';
-          upsertContactInWorkspace(ws, { jid: ch.id, lid: chLid, name: contactName });
-          const conv = findOrCreateConversation(ws, { jid: ch.id, lid: chLid, customerName: contactName });
-          conv.unreadCount = (typeof ch.unreadCount === 'number' && ch.unreadCount > 0) ? ch.unreadCount : 0;
-          if (ch.conversationTimestamp) {
-            const tsNum = Number(ch.conversationTimestamp) * 1000;
-            if (!Number.isNaN(tsNum) && tsNum > 1000000000000) {
-              conv.lastMessageAt = new Date(tsNum).toISOString();
-            }
-          }
-        }
-
-        // Import recent messages (strictly read-only import — NEVER triggers AI replies!)
-        const recentHistoryMsgs = (messages || []).slice(-600);
-        for (const m of recentHistoryMsgs) {
-          const remoteJid = m?.key?.remoteJid || '';
-          if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast' || remoteJid.endsWith('@newsletter')) continue;
-          const textBody = extractMessageText(m.message);
-          if (!textBody) continue;
-          const remoteJidAlt = m?.key?.remoteJidAlt || '';
-          const msgLid = remoteJid.endsWith('@lid')
-            ? normalizeLid(remoteJid)
-            : (remoteJidAlt.endsWith('@lid') ? normalizeLid(remoteJidAlt) : '');
-          const msgPreferredJid = remoteJidAlt.endsWith('@s.whatsapp.net')
-            ? remoteJidAlt
-            : (remoteJid.endsWith('@lid') ? (resolveLidToPn(remoteJid, ws) || remoteJid) : remoteJid);
-          if (remoteJid.endsWith('@lid') && remoteJidAlt.endsWith('@s.whatsapp.net')) {
-            registerLidMapping(remoteJid, remoteJidAlt);
-          }
-          const conv = findOrCreateConversation(ws, { jid: msgPreferredJid, lid: msgLid, customerName: m.pushName || '' });
-          const waId = m.key?.id || '';
-          if (waId && conv.messages.some(x => x.waMsgId === waId)) continue;
-
-          const tsRaw = Number(m.messageTimestamp || 0);
-          const isoTs = tsRaw > 1000000000 ? new Date(tsRaw * 1000).toISOString() : new Date().toISOString();
-          conv.messages.push({
-            sender: m.key?.fromMe ? 'assistant' : 'customer',
-            by: m.key?.fromMe ? 'human' : 'customer',
-            text: textBody,
-            waMsgId: waId || undefined,
-            timestamp: isoTs
-          });
-          if (!conv.lastMessageAt || new Date(isoTs) > new Date(conv.lastMessageAt)) {
-            conv.lastMessageAt = isoTs;
-          }
-        }
-
-        // Sort messages chronologically inside each chat and sort chats by newest
-        for (const conv of ws.conversations) {
-          conv.messages.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-          if (conv.messages.length > 60) conv.messages = conv.messages.slice(-60);
-        }
-        ws.conversations.sort((a, b) => new Date(b.lastMessageAt) - new Date(a.lastMessageAt));
-
-        sessionObj.syncedContactsCount = (ws.waContacts || []).length;
-        addActivityLog(
-          ws,
-          'users',
-          `Contatos & Conversas Sincronizados do WhatsApp`,
-          `${ws.waContacts.length} contato(s) e ${ws.conversations.length} conversa(s) disponíveis no painel!`
-        );
-        saveDB(db);
-        console.log(`[EternityArcana History Sync] user=${userId} contacts=${ws.waContacts.length} chats=${ws.conversations.length}`);
-      } catch (err) {
-        console.warn('[EternityArcana History Sync Warning]:', err.message);
-      }
+      } catch (_) {}
     });
 
-    // 2. LIVE CONTACTS UPSERT / UPDATE
+    // 2. Contacts upsert/update: ONLY maintain in-memory @lid <-> PN map (ZERO DB writes!)
     const handleContactsBatch = (contacts = []) => {
       try {
-        const db = loadDB();
-        const ws = db.workspaces[userId];
-        if (!ws) return;
-        let touched = false;
         for (const c of contacts) {
           if (!c?.id) continue;
           if (c.id.endsWith('@lid') && c.phoneNumber) {
@@ -1080,45 +979,13 @@ async function startQrSession(userId, forceReset = false) {
           } else if (c.lid && (c.phoneNumber || c.id.endsWith('@s.whatsapp.net'))) {
             registerLidMapping(c.lid, c.phoneNumber || c.id);
           }
-          const res = upsertContactInWorkspace(ws, {
-            jid: c.id,
-            phone: c.phoneNumber || (c.id.endsWith('@lid') ? '' : c.id),
-            lid: c.lid || (c.id.endsWith('@lid') ? c.id : ''),
-            name: c.name || '',
-            notify: c.notify || '',
-            verifiedName: c.verifiedName || ''
-          });
-          if (res) touched = true;
-        }
-        if (touched) {
-          sessionObj.syncedContactsCount = ws.waContacts.length;
-          saveDB(db);
         }
       } catch (_) {}
     };
     sock.ev.on('contacts.upsert', handleContactsBatch);
     sock.ev.on('contacts.update', handleContactsBatch);
 
-    // 3. LIVE CHATS UPSERT & UPDATE (sync real unreadCount from WhatsApp phone!)
-    sock.ev.on('chats.upsert', (chats = []) => {
-      try {
-        const db = loadDB();
-        const ws = db.workspaces[userId];
-        if (!ws) return;
-        let touched = false;
-        for (const ch of chats) {
-          if (!ch?.id || ch.id.endsWith('@g.us') || ch.id === 'status@broadcast' || ch.id.endsWith('@newsletter')) continue;
-          upsertContactInWorkspace(ws, { jid: ch.id, name: ch.name || '' });
-          const conv = findOrCreateConversation(ws, { jid: ch.id, customerName: ch.name || '' });
-          if (typeof ch.unreadCount === 'number' && ch.unreadCount >= 0) {
-            conv.unreadCount = ch.unreadCount;
-          }
-          touched = true;
-        }
-        if (touched) saveDB(db);
-      } catch (_) {}
-    });
-
+    // 3. Chats update: do NOT dump unopened chats into DB; only clear unreadCount on active tracked chats
     sock.ev.on('chats.update', (updates = []) => {
       try {
         const db = loadDB();
@@ -1250,8 +1117,13 @@ async function startQrSession(userId, forceReset = false) {
             if (waId && wasRecentlySentByBot(waId)) continue;
             const textBody = extractMessageText(msg.message);
             if (!textBody) continue;
-            // Skip automated stock-check alerts sent to owner
-            if (textBody.includes('VERIFICAÇÃO DE ESTOQUE')) continue;
+            // Skip automated bot alerts sent to owner
+            if (
+              textBody.includes('VERIFICAÇÃO DE ESTOQUE') ||
+              textBody.includes('*DÚVIDA #') ||
+              textBody.includes('*ESTOQUE #') ||
+              textBody.includes('registrado na memória')
+            ) continue;
             const db = loadDB();
             const ws = db.workspaces[userId];
             if (!ws) continue;
@@ -1261,7 +1133,14 @@ async function startQrSession(userId, forceReset = false) {
             }
             const resolvedPhone = preferredJid.endsWith('@lid') ? '' : normalizePhone(preferredJid);
             upsertContactInWorkspace(ws, { jid: preferredJid, phone: resolvedPhone, lid: rawLid });
-            const conv = findOrCreateConversation(ws, { jid: preferredJid, phone: resolvedPhone, lid: rawLid });
+            const existingConv = (ws.conversations || []).find(c =>
+              (preferredJid.endsWith('@s.whatsapp.net') && c.jid === preferredJid) ||
+              (rawLid && c.lid && normalizeLid(c.lid) === rawLid) ||
+              (resolvedPhone && normalizePhone(c.customerPhone) === resolvedPhone)
+            );
+            // If conversation isn't actively tracked, don't bloat DB with random personal phone chats!
+            if (!existingConv) continue;
+            const conv = existingConv;
             if (waId && conv.messages.some(x => x.waMsgId === waId || (Array.isArray(x.extraWaMsgIds) && x.extraWaMsgIds.includes(waId)))) continue;
             conv.messages.push({
               sender: 'assistant',
@@ -1270,53 +1149,43 @@ async function startQrSession(userId, forceReset = false) {
               waMsgId: waId || undefined,
               timestamp: new Date().toISOString()
             });
+            if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
+              conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
+            }
             conv.unreadCount = 0;
             conv.lastMessageAt = new Date().toISOString();
             ws.conversations = [conv, ...ws.conversations.filter(c => c.id !== conv.id)];
-            const hasPendingCheck = conv.crm?.pendingStockCheck?.status === 'awaiting_owner';
+            const pendingSc = conv.crm?.pendingStockCheck?.status === 'awaiting_owner' ? conv.crm.pendingStockCheck : null;
             saveDB(db);
-            // If owner replied manually inside this customer's chat while awaiting stock check, record owner's decision!
-            if (hasPendingCheck) {
-              const parsedOwner = parseOwnerStockReply(textBody);
-              if (parsedOwner.decision === 'available' || parsedOwner.decision === 'unavailable') {
+            // If owner replied manually inside this customer's chat while awaiting answer, learn & resolve!
+            if (pendingSc) {
+              if (pendingSc.kind === 'faq') {
                 await resolvePendingStockCheck({
                   userId,
                   convId: conv.id,
-                  decision: parsedOwner.decision,
+                  decision: 'faq_answer',
                   ownerText: textBody.trim(),
-                  price: parsedOwner.price || '',
                   fromMeDirect: true
                 }).catch(() => {});
+              } else {
+                const parsedOwner = parseOwnerStockReply(textBody);
+                if (parsedOwner.decision === 'available' || parsedOwner.decision === 'unavailable') {
+                  await resolvePendingStockCheck({
+                    userId,
+                    convId: conv.id,
+                    decision: parsedOwner.decision,
+                    ownerText: textBody.trim(),
+                    price: parsedOwner.price || '',
+                    fromMeDirect: true
+                  }).catch(() => {});
+                }
               }
             }
             continue;
           }
 
-          // Only auto-reply on live 'notify' events (never on old history 'append'!)
+          // Ignore historical 'append' messages completely (keep DB near zero cost!)
           if (type !== 'notify') {
-            const textBody = extractMessageText(msg.message);
-            if (textBody) {
-              const db = loadDB();
-              const ws = db.workspaces[userId];
-              if (ws) {
-                if (remoteJid.endsWith('@lid') && !preferredJid.endsWith('@s.whatsapp.net')) {
-                  const dbMappedPn = resolveLidToPn(remoteJid, ws);
-                  if (dbMappedPn) preferredJid = dbMappedPn;
-                }
-                const resolvedPhone = preferredJid.endsWith('@lid') ? '' : normalizePhone(preferredJid);
-                upsertContactInWorkspace(ws, { jid: preferredJid, phone: resolvedPhone, lid: rawLid, notify: pushName });
-                const conv = findOrCreateConversation(ws, { jid: preferredJid, phone: resolvedPhone, lid: rawLid, customerName: pushName });
-                if (!waId || !conv.messages.some(x => x.waMsgId === waId)) {
-                  conv.messages.push({
-                    sender: 'customer',
-                    text: textBody,
-                    waMsgId: waId || undefined,
-                    timestamp: new Date().toISOString()
-                  });
-                  saveDB(db);
-                }
-              }
-            }
             continue;
           }
 
@@ -1373,8 +1242,9 @@ async function startQrSession(userId, forceReset = false) {
               });
             }
           } else if (textBody && textBody.trim()) {
-            // Check if the sender is the OWNER replying to a pending stock-check alert ("SIM 10,00" / "NÃO")
+            // Check if the sender is the OWNER managing the bot or answering a pending doubt via WhatsApp!
             const trimmedIncoming = textBody.trim();
+            const quotedStanzaId = msg.message?.extendedTextMessage?.contextInfo?.stanzaId || '';
             const checkDb = loadDB();
             const checkWs = checkDb.workspaces[userId];
             if (remoteJid.endsWith('@lid') && !preferredJid.endsWith('@s.whatsapp.net') && checkWs) {
@@ -1386,23 +1256,13 @@ async function startQrSession(userId, forceReset = false) {
             const senderDigits = normalizePhone(resolvedPhone || preferredJid);
             const isFromOwner = ownerDigits.length >= 10 && senderDigits.slice(-8) === ownerDigits.slice(-8);
             if (isFromOwner) {
-              const pendingConvs = (checkWs?.conversations || [])
-                .filter(c => c.crm?.pendingStockCheck?.status === 'awaiting_owner')
-                .sort((a, b) => new Date(b.crm.pendingStockCheck.askedAt || 0) - new Date(a.crm.pendingStockCheck.askedAt || 0));
-              const parsedReply = parseOwnerStockReply(trimmedIncoming);
-              if (pendingConvs.length > 0 && (parsedReply.decision === 'available' || parsedReply.decision === 'unavailable')) {
-                const targetConv = pendingConvs[0];
-                const resolved = await resolvePendingStockCheck({
-                  userId,
-                  convId: targetConv.id,
-                  decision: 'auto',
-                  ownerText: trimmedIncoming,
-                  price: parsedReply.price || ''
-                });
-                const ackText = resolved.decision === 'available'
-                  ? `✅ Confirmado! Avisei *${targetConv.customerName}* que temos *${resolved.pendingStockCheck.itemName}*${resolved.pendingStockCheck.ownerPrice ? ` por *R$ ${resolved.pendingStockCheck.ownerPrice}*` : ''} e já perguntei como quer fechar/pagar.`
-                  : `❌ Ok! Avisei *${targetConv.customerName}* que *${resolved.pendingStockCheck.itemName}* está indisponível no momento e ofereci as opções ativas do catálogo.`;
-                const ackInfo = await sock.sendMessage(remoteJid, { text: ackText });
+              const ownerOutcome = await handleOwnerWhatsAppMessage({
+                userId,
+                text: trimmedIncoming,
+                quotedMsgId: quotedStanzaId
+              });
+              if (ownerOutcome?.handled && ownerOutcome.ackText) {
+                const ackInfo = await sock.sendMessage(remoteJid, { text: ownerOutcome.ackText });
                 if (ackInfo?.key?.id) rememberSentWaId(ackInfo.key.id);
                 continue;
               }
@@ -1528,16 +1388,17 @@ async function sendWhatsAppMessage(userId, phoneOrJid, text, { recordInChat = tr
     const resolved = await resolveWhatsAppJid(mem.sock, phoneOrJid, ws);
     try {
       const sentInfo = await mem.sock.sendMessage(resolved.jid, { text });
-      if (sentInfo?.key?.id) rememberSentWaId(sentInfo.key.id);
+      const waMsgId = sentInfo?.key?.id || '';
+      if (waMsgId) rememberSentWaId(waMsgId);
       if (recordInChat) {
         recordOutgoingChatMessage(userId, {
           jid: resolved.jid,
           phone: resolved.phone,
           text,
-          waMsgId: sentInfo?.key?.id || ''
+          waMsgId
         });
       }
-      return { sent: true, provider: 'qrcode_free', jid: resolved.jid, phone: resolved.phone };
+      return { sent: true, provider: 'qrcode_free', jid: resolved.jid, phone: resolved.phone, waMsgId };
     } catch (err) {
       const msg = String(err?.message || err);
       if (msg.includes('bad-request')) {
@@ -1706,6 +1567,7 @@ function startAutomationScheduler() {
       const now = Date.now();
 
       for (const ws of Object.values(db.workspaces || {})) {
+        if (pruneEphemeralData(ws)) changed = true;
         const wsUser = (db.users || []).find(u => u.id === ws.userId) || null;
         if (computeAccessStatus(ws, wsUser).blocked) continue;
         if (ws.botPaused) continue;
@@ -1824,15 +1686,19 @@ async function resolvePendingStockCheck({
   }
 
   let resolvedDecision = decision;
-  const parsed = parseOwnerStockReply(ownerText || note);
+  const isFaqKind = pending.kind === 'faq' || decision === 'faq_answer';
+  const parsed = isFaqKind ? { decision: 'faq_answer', price: '' } : parseOwnerStockReply(ownerText || note);
   if (resolvedDecision === 'auto') {
-    if (parsed.decision === 'available' || parsed.decision === 'unavailable') {
+    if (isFaqKind) {
+      resolvedDecision = 'faq_answer';
+    } else if (parsed.decision === 'available' || parsed.decision === 'unavailable') {
       resolvedDecision = parsed.decision;
     } else {
       throw new Error('Não consegui entender a resposta. Informe "available" ou "unavailable" (ou responda SIM / NÃO).');
     }
   }
-  const isAvail = resolvedDecision === 'available';
+  const isFaqAnswer = resolvedDecision === 'faq_answer';
+  const isAvail = !isFaqAnswer && resolvedDecision === 'available';
   const cleanPrice = isAvail ? (formatBrPriceStr(price) || parsed.price || '') : '';
   const noteClean = String(note || '').trim();
   const firstName = String(conv.customerName || '').split(' ')[0];
@@ -1840,7 +1706,7 @@ async function resolvePendingStockCheck({
 
   const updatedPending = {
     ...pending,
-    status: isAvail ? 'owner_confirmed' : 'owner_unavailable',
+    status: isFaqAnswer ? 'answered' : (isAvail ? 'owner_confirmed' : 'owner_unavailable'),
     ownerReply: String(ownerText || noteClean || (isAvail ? `Confirmado disponível${cleanPrice ? ` - R$ ${cleanPrice}` : ''}` : 'Indisponível no momento')).trim(),
     ownerPrice: cleanPrice,
     resolvedAt: new Date().toISOString()
@@ -1848,8 +1714,24 @@ async function resolvePendingStockCheck({
 
   let createdOrder = null;
   let customerReply = '';
+  let learnedEntry = null;
 
-  if (isAvail) {
+  if (isFaqAnswer) {
+    const cleanAnswer = String(ownerText || noteClean).trim();
+    if (!cleanAnswer) {
+      throw new Error('Informe a resposta para enviar ao cliente.');
+    }
+    conv.leadStatus = 'morno';
+    conv.leadSummary = `✅ Respondido e aprendido: ${pending.itemName}`.slice(0, 80);
+    customerReply = `${hi}Confirmei aqui: ${cleanAnswer} 😊\nPosso ajudar em mais alguma coisa?`;
+    learnedEntry = saveLearnedKnowledge(ws, {
+      kind: 'faq',
+      q: pending.question || pending.itemName,
+      a: cleanAnswer
+    });
+    // Clear pending object immediately once learned so chat stays lightweight
+    delete conv.crm.pendingStockCheck;
+  } else if (isAvail) {
     const useQty = Math.max(1, Math.min(999, parseInt(qty || pending.qty || 1, 10) || 1));
     if (createOrder) {
       if (!Array.isArray(ws.orders)) ws.orders = [];
@@ -1898,6 +1780,14 @@ async function resolvePendingStockCheck({
       `✅ Dono confirmou estoque: ${pending.itemName}`,
       `Cliente: ${conv.customerName}${cleanPrice ? ` • Valor R$ ${cleanPrice}` : ''}${createdOrder ? ` • Pedido #${String(createdOrder.orderNumber).padStart(3, '0')}` : ''}`
     );
+    learnedEntry = saveLearnedKnowledge(ws, {
+      kind: 'stock',
+      itemName: pending.itemName,
+      q: pending.question || pending.itemName,
+      a: cleanPrice ? `Temos disponível por R$ ${cleanPrice}.` : 'Temos disponível (confirmar valor se necessário).',
+      available: true,
+      price: cleanPrice
+    });
   } else {
     const brandHint = summarizeActiveCatalogBrands(ws);
     conv.leadStatus = 'morno';
@@ -1909,19 +1799,30 @@ async function resolvePendingStockCheck({
       `❌ Item indisponível confirmado: ${pending.itemName}`,
       `Cliente ${conv.customerName} avisado${brandHint ? ' com sugestões do catálogo' : ''}.`
     );
+    learnedEntry = saveLearnedKnowledge(ws, {
+      kind: 'stock',
+      itemName: pending.itemName,
+      q: pending.question || pending.itemName,
+      a: `Na última confirmação não estava disponível.${brandHint ? ` Oferecer: ${brandHint}.` : ''}`,
+      available: false,
+      price: ''
+    });
   }
 
-  conv.crm.pendingStockCheck = updatedPending;
+  if (!isFaqAnswer) {
+    conv.crm.pendingStockCheck = updatedPending;
+  }
   conv.lastMessageAt = new Date().toISOString();
   ws.updatedAt = new Date().toISOString();
   saveDB(db);
 
-  await dispatchN8nEvent(ws, 'stock_check.resolved', {
+  await dispatchN8nEvent(ws, isFaqAnswer ? 'owner_question.resolved' : 'stock_check.resolved', {
     convId: conv.id,
     customerName: conv.customerName,
     customerPhone: conv.customerPhone,
     decision: resolvedDecision,
     pendingStockCheck: updatedPending,
+    learnedEntry: learnedEntry?.entry || null,
     createdOrder
   });
 
@@ -1939,11 +1840,128 @@ async function resolvePendingStockCheck({
     success: true,
     decision: resolvedDecision,
     pendingStockCheck: updatedPending,
+    learnedEntry: learnedEntry?.entry || null,
+    learnedIndex: learnedEntry?.index || null,
     customerReply,
     sendRes,
     createdOrder,
     workspace: freshDb.workspaces[userId] || ws
   };
+}
+
+async function handleOwnerWhatsAppMessage({ userId, text = '', quotedMsgId = '' }) {
+  const raw = String(text || '').trim();
+  if (!raw) return { handled: false };
+  const norm = normalizeLearnedKey(raw);
+  const db = loadDB();
+  const ws = db.workspaces[userId];
+  if (!ws) return { handled: false };
+  if (!ws.business || typeof ws.business !== 'object') ws.business = {};
+  if (!Array.isArray(ws.business.learnedFaq)) ws.business.learnedFaq = [];
+
+  // 1. Owner commands directly via WhatsApp (zero panel needed!)
+  if (['pausar', 'pausar bot', 'pause'].includes(norm)) {
+    ws.botPaused = true;
+    saveDB(db);
+    return { handled: true, command: 'pause', ackText: '⏸️ Bot *PAUSADO*! As mensagens não serão respondidas automaticamente até você enviar *retomar*.' };
+  }
+  if (['retomar', 'ativar bot', 'ativar', 'despausar', 'voltar'].includes(norm)) {
+    ws.botPaused = false;
+    saveDB(db);
+    return { handled: true, command: 'resume', ackText: '▶️ Bot *ATIVO* novamente! Já estou atendendo os clientes.' };
+  }
+  if (['memoria', 'ver memoria', 'aprendidos', 'listar memoria', 'faq'].includes(norm)) {
+    const items = ws.business.learnedFaq;
+    if (items.length === 0) {
+      return { handled: true, command: 'list_memory', ackText: '🧠 Sua memória aprendida ainda está vazia.\nQuando você responder dúvidas que eu te enviar (ou mandar *aprender: pergunta = resposta*), salvo aqui!' };
+    }
+    const lines = items.slice(-25).map((it, idx) => {
+      const realIdx = items.length > 25 ? (items.length - 25 + idx + 1) : (idx + 1);
+      if (it.kind === 'stock') {
+        return `*#${realIdx}* [Estoque] ${it.itemName || it.q} → ${it.available ? `TEM${it.price ? ` (R$ ${it.price})` : ''}` : 'NÃO TEM'}`;
+      }
+      return `*#${realIdx}* ${it.q} → ${it.a}`;
+    });
+    return { handled: true, command: 'list_memory', ackText: `🧠 *Memória aprendida (${items.length}):*\n\n${lines.join('\n')}\n\nPara remover: *esquecer 1*` };
+  }
+  const forgetMatch = raw.match(/^(?:esquecer|apagar|remover)\s+#?(\d+)$/i);
+  if (forgetMatch) {
+    const idx = parseInt(forgetMatch[1], 10) - 1;
+    if (idx < 0 || idx >= ws.business.learnedFaq.length) {
+      return { handled: true, command: 'forget', ackText: `⚠️ Item #${forgetMatch[1]} não encontrado. Envie *memoria* para ver a lista.` };
+    }
+    const [removed] = ws.business.learnedFaq.splice(idx, 1);
+    saveDB(db);
+    return { handled: true, command: 'forget', ackText: `🗑️ Esqueci *${removed.itemName || removed.q}*! Da próxima vez te pergunto de novo.` };
+  }
+  const learnMatch = raw.match(/^(?:aprender|salvar|lembrar)\s*[:=]\s*([\s\S]+)$/i);
+  if (learnMatch) {
+    const body = learnMatch[1].trim();
+    const eqSplit = body.split(/\s*(?:=|->|=>)\s*/);
+    const q = eqSplit.length >= 2 ? eqSplit[0].trim() : body;
+    const a = eqSplit.length >= 2 ? eqSplit.slice(1).join(' = ').trim() : body;
+    const saved = saveLearnedKnowledge(ws, { kind: 'faq', q, a });
+    saveDB(db);
+    return { handled: true, command: 'learn', ackText: `✅ Salvo na memória *#${saved?.index || 1}*!\n• *Pergunta:* ${q}\n• *Resposta:* ${a}` };
+  }
+
+  // 2. Route reply to exact pending conversation: (a) explicit #N prefix, (b) quoted message ID, (c) newest pending
+  const pendingConvs = (ws.conversations || [])
+    .filter(c => c.crm?.pendingStockCheck?.status === 'awaiting_owner')
+    .sort((a, b) => new Date(b.crm.pendingStockCheck.askedAt || 0) - new Date(a.crm.pendingStockCheck.askedAt || 0));
+
+  if (pendingConvs.length === 0) {
+    return { handled: false };
+  }
+
+  let targetConv = null;
+  let answerBody = raw;
+  const codeMatch = raw.match(/^#(\d+)\s+([\s\S]+)$/);
+  if (codeMatch) {
+    const wantCode = Number(codeMatch[1]);
+    targetConv = pendingConvs.find(c => Number(c.crm?.pendingStockCheck?.code) === wantCode) || null;
+    if (targetConv) answerBody = codeMatch[2].trim();
+  }
+  if (!targetConv && quotedMsgId) {
+    targetConv = pendingConvs.find(c => c.crm?.pendingStockCheck?.ownerAlertWaMsgId === quotedMsgId) || null;
+  }
+  if (!targetConv) {
+    targetConv = pendingConvs[0];
+  }
+
+  const pending = targetConv.crm.pendingStockCheck;
+  if (pending.kind === 'faq') {
+    const resolved = await resolvePendingStockCheck({
+      userId,
+      convId: targetConv.id,
+      decision: 'faq_answer',
+      ownerText: answerBody
+    });
+    return {
+      handled: true,
+      command: 'faq_answer',
+      convId: targetConv.id,
+      resolved,
+      ackText: `✅ Respondido para *${targetConv.customerName}* e *registrado na memória (#${resolved.learnedIndex || 1})*! Da próxima vez respondo sozinho sem te perguntar.`
+    };
+  }
+
+  const parsedReply = parseOwnerStockReply(answerBody);
+  if (parsedReply.decision === 'available' || parsedReply.decision === 'unavailable') {
+    const resolved = await resolvePendingStockCheck({
+      userId,
+      convId: targetConv.id,
+      decision: 'auto',
+      ownerText: answerBody,
+      price: parsedReply.price || ''
+    });
+    const ackText = resolved.decision === 'available'
+      ? `✅ Avisado *${targetConv.customerName}* que temos *${resolved.pendingStockCheck.itemName}*${resolved.pendingStockCheck.ownerPrice ? ` por *R$ ${resolved.pendingStockCheck.ownerPrice}*` : ''} e *registrado na memória (#${resolved.learnedIndex || 1})*!`
+      : `❌ Avisado *${targetConv.customerName}* que *${resolved.pendingStockCheck.itemName}* está indisponível e *registrado na memória (#${resolved.learnedIndex || 1})*! *(Se voltar depois, use *esquecer ${resolved.learnedIndex || 1}*)*`;
+    return { handled: true, command: 'stock_answer', convId: targetConv.id, resolved, ackText };
+  }
+
+  return { handled: false };
 }
 
 module.exports = {
@@ -1963,6 +1981,8 @@ module.exports = {
   sendAiReplyWithProductMedia,
   processIncomingMessage,
   resolvePendingStockCheck,
+  handleOwnerWhatsAppMessage,
+  saveLearnedKnowledge,
   parseOwnerStockReply,
   markChatReadOnWhatsApp,
   verifyAndResolvePhoneForUser,

@@ -333,7 +333,8 @@ function buildTablePayloads(db) {
       n8n: ws.n8n || {},
       api_keys: ws.apiKeys || {},
       stats: ws.stats || {},
-      activity_logs: ws.activityLogs || [],
+      // Zero operational log bloat in DB: activity logs stay transient in memory only
+      activity_logs: [],
       created_at: safeIso(ws.createdAt, true),
       updated_at: safeIso(ws.updatedAt, true)
     });
@@ -401,23 +402,32 @@ function buildTablePayloads(db) {
       });
     }
 
-    for (const ct of (ws.waContacts || [])) {
-      const keyPart = ct.phone || ct.jid || '';
-      if (!keyPart) continue;
-      contactRows.push({
-        id: `${ws.userId}__${keyPart}`,
-        user_id: ws.userId,
-        jid: ct.jid || '',
-        phone: ct.phone || '',
-        name: ct.name || '',
-        notify: ct.notify || '',
-        avatar_url: ct.avatarUrl || '',
-        updated_at: safeIso(ct.updatedAt, true)
-      });
-    }
+    // Intentionally skip syncing bulk ws.waContacts to keep DB cost near zero.
 
+    const nowMs = Date.now();
+    const convRetentionMs = 24 * 60 * 60 * 1000;
     for (const cv of (ws.conversations || [])) {
       if (!cv?.id) continue;
+      const scStatus = cv.crm?.pendingStockCheck?.status || '';
+      const lastMs = new Date(cv.lastMessageAt || 0).getTime();
+      const isNeeded =
+        scStatus === 'awaiting_owner' ||
+        scStatus === 'owner_confirmed' ||
+        cv.leadStatus === 'aguardando_resposta' ||
+        Number(cv.unreadCount || 0) > 0 ||
+        (Number.isFinite(lastMs) && (nowMs - lastMs) <= convRetentionMs);
+      if (!isNeeded) continue;
+      const compactMsgs = (Array.isArray(cv.messages) ? cv.messages.slice(-12) : []).map(m => {
+        const out = { sender: m?.sender, text: String(m?.text || '').slice(0, 2000), timestamp: m?.timestamp };
+        if (m?.by) out.by = m.by;
+        if (m?.isAudio) out.isAudio = true;
+        if (m?.waMsgId) out.waMsgId = m.waMsgId;
+        if (m?.orderSummary) out.orderSummary = m.orderSummary;
+        if (m?.productCard?.id || m?.productCard?.name) {
+          out.productCard = { id: m.productCard.id || '', name: m.productCard.name || '', price: m.productCard.price || '' };
+        }
+        return out;
+      });
       convRows.push({
         id: cv.id,
         user_id: ws.userId,
@@ -430,7 +440,7 @@ function buildTablePayloads(db) {
         crm: (cv.crm && typeof cv.crm === 'object') ? cv.crm : {},
         ai_paused: Boolean(cv.aiPaused),
         unread_count: Number(cv.unreadCount || 0),
-        messages: cv.messages || [],
+        messages: compactMsgs,
         last_message_at: safeIso(cv.lastMessageAt, true)
       });
     }
@@ -605,7 +615,7 @@ async function syncAllToSupabase(db) {
       syncTableRows(client, 'ea_products', byName.ea_products.rows, 'id'),
       syncTableRows(client, 'ea_clients', byName.ea_clients.rows, 'id'),
       syncTableRows(client, 'ea_suppliers', byName.ea_suppliers.rows, 'id'),
-      syncTableRows(client, 'ea_wa_contacts', byName.ea_wa_contacts.rows, 'id'),
+      // ea_wa_contacts intentionally disabled to keep operational DB cost near zero
       syncTableRows(client, 'ea_conversations', byName.ea_conversations.rows, 'id'),
       syncTableRows(client, 'ea_orders', byName.ea_orders.rows, 'id'),
       syncTableRows(client, 'ea_appointments', byName.ea_appointments.rows, 'id'),
