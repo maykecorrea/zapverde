@@ -1810,9 +1810,13 @@ async function generateAssistantReplyInner({
     attrsForGate.wantsRetornavel ||
     attrsForGate.wantsDescartavel ||
     attrsForGate.wantsBarril ||
+    attrsForGate.wantsPack ||
     attrsForGate.wantsLatao ||
     attrsForGate.wantsLata ||
     attrsForGate.wantsPet ||
+    attrsForGate.wantsLongNeck ||
+    attrsForGate.wantsLitrao ||
+    attrsForGate.wantsGarrafa ||
     attrsForGate.wantsVidro ||
     attrsForGate.wantsComGas ||
     attrsForGate.wantsSemGas
@@ -2173,7 +2177,7 @@ async function generateAssistantReplyInner({
   // and broad ambiguous category order_candidates without brand/size/modifier ("Me envie 2 águas")
   const hasExtraQuestionOrAction = /\b(quanto|qto|qnt|valor|preco|precos|custa|custam|qual\s+(?:a|o)\s+mais|mais\s+barat|mais\s+car|diferenca|compara|frete|taxa|entrega|entregar|entregam|retira|retirada|endereco|rua|av|avenida|bairro|horario|aberto|fecha|pix|piks|dinheiro|cartao|debito|credito|convenio|convenho|marcar|fiado|pendura|troco|desconto|atacado|prazo|feriado|chega|demora)\b/.test(normInGate);
   const isPureCategorySizeBrowse = (
-    isCategorySizeQuery &&
+    (isCategorySizeQuery || isCategoryVariantQuery) &&
     !isMultiOrContinued &&
     !retrieval.isOutOfMenu &&
     !openOrderFollowUp &&
@@ -3016,7 +3020,7 @@ RETORNE SOMENTE JSON VÁLIDO ("analysis" primeiro):
       catSizeCompletePool.length >= 2 &&
       !detectedOrder &&
       finalIntentType === 'lead' &&
-      !isOrderCandidate &&
+      (!isOrderCandidate || replyText.includes('R$')) &&
       !isComparisonOrRankingQuery &&
       !isDeliveryOrPaymentAction &&
       !openOrderFollowUp &&

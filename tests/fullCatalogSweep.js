@@ -1692,6 +1692,40 @@ async function runSweep() {
       });
       assert.ok(!/prod_1797968235212_ouln|\(ID:/i.test(res.reply), `ID leaked in generateAssistantReply:\n${res.reply}`);
     });
+
+    // 0-token category+variant browse & unbranded partial priced order rescue
+    await record('regression_beer_map', '"cervejas pack"/"cervejas long neck" run 0-token and partial priced "oi, me envie 1 agua 20l" rescues to all 5', async () => {
+      let llmCalls = 0;
+      global.fetch = async () => {
+        llmCalls++;
+        throw new Error('Should not call Groq for pure variant browses');
+      };
+      const pk = await ai.generateAssistantReply({ workspace, customerName: 'Cliente', customerPhone: '5511999990001', incomingText: 'cervejas pack', history: [] });
+      assert.strictEqual(llmCalls, 0);
+      assert.strictEqual(pk.model, 'deterministic_grouped');
+      assert.strictEqual(pk.matchedProducts.length, 3);
+
+      const ln = await ai.generateAssistantReply({ workspace, customerName: 'Cliente', customerPhone: '5511999990001', incomingText: 'cervejas long neck', history: [] });
+      assert.strictEqual(llmCalls, 0);
+      assert.strictEqual(ln.model, 'deterministic_grouped');
+      assert.strictEqual(ln.matchedProducts.length, 7);
+      assert.strictEqual(ln.isGroupedList, true);
+      assert.strictEqual(ln.maxMediaCount, 10);
+      assert.ok(!/litr[aã]o/i.test(ln.reply));
+
+      global.fetch = async () => makeMockGroqResponse(JSON.stringify({
+        intentType: 'lead',
+        reply: 'Olá! Temos 3 opções de água 20L:\n• *Aquátuba 20 litros* — R$ 13,00\n• *Água Vanágua 20 L* — R$ 9,00\n• *Água Ibirá 20 L* — R$ 11,50\nQual marca prefere?',
+        matchedProductIds: ['prod_1797968235212_ouln'],
+        leadStatus: 'morno',
+        leadSummary: 'Água 20L'
+      }));
+      const w20 = await ai.generateAssistantReply({ workspace, customerName: 'Cliente', customerPhone: '5511999990001', incomingText: 'oi, me envie 1 agua 20l', history: [] });
+      const check5 = checkTextWater20LBrands(w20.reply);
+      assert.ok(check5.ok, `Partial priced agua 20l missed [${check5.missing.join(',')}]:\n${w20.reply}`);
+      assert.strictEqual(w20.matchedProducts.length, 5);
+      assert.ok(!hasEmoji(w20.reply));
+    });
   } finally {
     global.fetch = origFetch;
     if (origGroqKey === undefined) delete process.env.GROQ_API_KEY;
