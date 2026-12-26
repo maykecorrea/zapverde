@@ -228,14 +228,34 @@ function findProductPositionInReply(product, replyText = '') {
   const pDistinct = Array.from(new Set(getDistinctiveQueryTokens(pToks)));
 
   const lines = fullReply.split(/\r?\n/);
+  // Pass 1: exact normalized product name containment always wins over fuzzy brand mentions in summary lines
   let cursor = 0;
-
   for (const line of lines) {
     const lineStart = cursor;
     cursor += line.length + 1;
     const trimmed = line.trim();
     if (!trimmed) continue;
-    if (/^[•\-*]?\s*\*?(?:descri[cç][aã]o|pre[cç]o|no\s+pix|status|link|valor|total|pagamento)\s*:?\*?/i.test(trimmed)) {
+    if (/^[•\-*]?\s*\*?(?:descri[cç][aã]o|pre[cç]o|no\s+pix|status|link|valor|total|pagamento|marcas|destaques)\s*:?\*?/i.test(trimmed)) {
+      continue;
+    }
+    const lNorm = normalizeSearchText(line);
+    if (!lNorm) continue;
+    if (pNameNorm.length >= 3 && lNorm.includes(pNameNorm)) {
+      return lineStart;
+    }
+  }
+
+  // Pass 2: fuzzy token + size + variant fallback (skipping category/format summary lines)
+  cursor = 0;
+  for (const line of lines) {
+    const lineStart = cursor;
+    cursor += line.length + 1;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^[•\-*]?\s*\*?(?:descri[cç][aã]o|pre[cç]o|no\s+pix|status|link|valor|total|pagamento|marcas|destaques)\s*:?\*?/i.test(trimmed)) {
+      continue;
+    }
+    if (/\(\s*\d+\s+op[cç][aãõo]es?\b/i.test(trimmed)) {
       continue;
     }
 
@@ -257,9 +277,6 @@ function findProductPositionInReply(product, replyText = '') {
       continue;
     }
 
-    if (pNameNorm.length >= 3 && lNorm.includes(pNameNorm)) {
-      return lineStart;
-    }
     if (pDistinct.length > 0) {
       const matched = pDistinct.filter(dt => lSet.has(dt)).length;
       if (lSet.has(pDistinct[0]) && matched >= Math.ceil(pDistinct.length * 0.6)) {
