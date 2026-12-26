@@ -2,7 +2,7 @@
    Eternity Arcana IA — Frontend Ultra-Simples (Verde & Branco + Guia Clara)
    ========================================================================= */
 
-let authToken = localStorage.getItem('seu_verify_token_aqui') || localStorage.getItem('zapverde_token') || '';
+let authToken = localStorage.getItem('eternityarcana_token') || localStorage.getItem('zapverde_token') || '';
 let currentUser = null;
 let currentWorkspace = null;
 let currentAccess = null;
@@ -198,7 +198,7 @@ function setupAuthHandlers() {
         })
       });
       authToken = data.token;
-      localStorage.setItem('seu_verify_token_aqui', authToken);
+      localStorage.setItem('eternityarcana_token', authToken);
       currentUser = data.user;
       currentWorkspace = data.workspace;
       currentAccess = data.access || null;
@@ -224,7 +224,7 @@ function setupAuthHandlers() {
         })
       });
       authToken = data.token;
-      localStorage.setItem('seu_verify_token_aqui', authToken);
+      localStorage.setItem('eternityarcana_token', authToken);
       currentUser = data.user;
       currentWorkspace = data.workspace;
       showToast(`Olá de volta, ${currentUser.name.split(' ')[0]}!`);
@@ -250,7 +250,7 @@ function setupAuthHandlers() {
     closeCouponLightbox();
     closeClaraChat();
     authToken = '';
-    localStorage.removeItem('seu_verify_token_aqui');
+    localStorage.removeItem('eternityarcana_token');
     localStorage.removeItem('zapverde_token');
     currentUser = null;
     currentWorkspace = null;
@@ -281,7 +281,7 @@ async function enterApp() {
     await checkStripeReturnQuery();
   } catch (err) {
     authToken = '';
-    localStorage.removeItem('seu_verify_token_aqui');
+    localStorage.removeItem('eternityarcana_token');
     localStorage.removeItem('zapverde_token');
     showScreen('auth');
   }
