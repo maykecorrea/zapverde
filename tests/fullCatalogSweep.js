@@ -1584,6 +1584,114 @@ async function runSweep() {
       assert.ok(textCheck.ok, `T5 qty recovery missing 20L brands [${textCheck.missing.join(',')}]:\n${res.reply}`);
       assert.ok(!hasEmoji(res.reply), `Emoji leaked in T5 qty recovery:\n${res.reply}`);
     });
+
+    // Smart category map: cervejas (61 SKUs, all formats, 7 brand counts, 7 flagship cards)
+    await record('regression_beer_map', '"cervejas" shows full 61-SKU format+brand map and 7 flagship 350ml/473ml cards', async () => {
+      let llmCalls = 0;
+      global.fetch = async () => {
+        llmCalls++;
+        throw new Error('Should not call Groq for "cervejas"');
+      };
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Cliente',
+        customerPhone: '5511999990001',
+        incomingText: 'cervejas',
+        history: []
+      });
+      assert.strictEqual(llmCalls, 0, 'Expected 0 Groq calls for "cervejas"');
+      assert.strictEqual(res.isGroupedList, true, 'Expected isGroupedList: true');
+      assert.strictEqual(res.maxMediaCount, 10, 'Expected maxMediaCount: 10');
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
+      for (const expected of [
+        '61 opções de Cerveja', '7 marcas',
+        'Lata 350ml', 'Latão 473ml/550ml', 'Long Neck', 'Garrafa 600ml',
+        'Litrão 1L', 'Romarinho 300ml', 'Lata 250/269ml', 'Skol Beats 269ml',
+        'Pack c/18 latas', 'Barril 5L', 'Zero / sem álcool',
+        'Amstel (7)', 'Antarctica (7)', 'Brahma (13)', 'Ecobier (1)',
+        'Heineken (11)', 'Kaiser (4)', 'Skol (18)'
+      ]) {
+        assert.ok(res.reply.includes(expected), `Missing "${expected}" in:\n${res.reply}`);
+      }
+      assert.strictEqual((res.matchedProducts || []).length, 7, `Expected 7 flagship cards, got ${(res.matchedProducts || []).length}`);
+      assert.ok(!(res.matchedProducts || []).some(p => /CERVAJA|ROMARINHO|250\s*ML|269\s*ML/i.test(p.name)),
+        `Flagship picker chose non-flagship/typo SKU: ${(res.matchedProducts || []).map(p => p.name).join(' | ')}`);
+      const textOrder = checkReplyOrderMatchesProducts(res.reply, res.matchedProducts);
+      assert.ok(textOrder.ok, `Card order mismatch: ${textOrder.reason}`);
+    });
+
+    // Smart category map: refrigerantes (55 SKUs) & aguas (81 SKUs)
+    await record('regression_beer_map', '"refrigerantes" & "aguas" show full catalog format+brand counts and flagship cards', () => {
+      const refriR = cs.retrieveCatalogForQuery(products, { incomingText: 'refrigerantes' });
+      const refriD = cs.buildDeterministicCatalogReply({ products, retrieval: refriR, business: workspace.business, incomingText: 'refrigerantes', noEmoji: true });
+      assert.ok(refriD.reply.includes('55 opções de Refrigerante'), refriD.reply);
+      assert.ok(refriD.reply.includes('Retornáveis:') && refriD.reply.includes('Zero / sem açúcar:'), refriD.reply);
+      assert.strictEqual(refriD.matchedProducts.length, 9);
+      assert.strictEqual(refriD.isGroupedList, true);
+      assert.ok(!hasEmoji(refriD.reply));
+
+      const aguaR = cs.retrieveCatalogForQuery(products, { incomingText: 'aguas' });
+      const aguaD = cs.buildDeterministicCatalogReply({ products, retrieval: aguaR, business: workspace.business, incomingText: 'aguas', noEmoji: true });
+      assert.ok(aguaD.reply.includes('81 opções de Água') && aguaD.reply.includes('26 marcas'), aguaD.reply);
+      assert.ok(aguaD.reply.includes('Com gás:') && aguaD.reply.includes('Sem gás:'), aguaD.reply);
+      assert.ok(aguaD.reply.includes('e mais 18 marcas'), aguaD.reply);
+      assert.strictEqual(aguaD.matchedProducts.length, 10);
+      assert.strictEqual(aguaD.isGroupedList, true);
+      assert.ok(!hasEmoji(aguaD.reply));
+    });
+
+    // Pack filter ("cervejas pack" & "pack de brahma")
+    await record('regression_beer_map', '"cervejas pack" returns 3/3 packs and "pack de brahma" returns 1/1 pack', () => {
+      const rAll = cs.retrieveCatalogForQuery(products, { incomingText: 'cervejas pack' });
+      const dAll = cs.buildDeterministicCatalogReply({ products, retrieval: rAll, business: workspace.business, incomingText: 'cervejas pack', noEmoji: true });
+      assert.strictEqual(dAll.matchedProducts.length, 3, `Expected 3 packs, got ${dAll.matchedProducts.map(p => p.name).join(' | ')}`);
+      assert.ok(dAll.matchedProducts.every(p => /pack|18\s+latas/i.test(p.name)));
+      assert.ok(!hasEmoji(dAll.reply));
+
+      const rBr = cs.retrieveCatalogForQuery(products, { incomingText: 'pack de brahma' });
+      const dBr = cs.buildDeterministicCatalogReply({ products, retrieval: rBr, business: workspace.business, incomingText: 'pack de brahma', noEmoji: true });
+      assert.strictEqual(dBr.matchedProducts.length, 1);
+      assert.ok(/BRAHMA.*PACK/i.test(dBr.matchedProducts[0].name), dBr.matchedProducts[0].name);
+    });
+
+    // Verb "sao" never triggers bogus stock_check
+    await record('regression_beer_map', '"essas sao todas as marcas q vc tem" never triggers stock_check for *Sao*', () => {
+      const history = [
+        { sender: 'customer', text: 'oi, me envie 1 agua 20l' },
+        { sender: 'assistant', text: 'Aquátuba 20L, Vanágua 20L, Ibirá 20L, Aquavita 20L, Levity 20L' }
+      ];
+      for (const q of ['essas sao todas as marcas q vc tem', 'so tem essas?', 'tem mais marcas?']) {
+        const r = cs.retrieveCatalogForQuery(products, { incomingText: q, history });
+        assert.strictEqual(r.isOutOfMenu, false, `False out-of-menu on "${q}": ${r.formattedSummaryText}`);
+        assert.notStrictEqual(r.classification.intent, 'stock_check_candidate', `False stock_check_candidate on "${q}"`);
+      }
+      assert.strictEqual(cs.isSuspiciousStockItemLabel('Sao'), true);
+      assert.strictEqual(cs.isSuspiciousStockItemLabel('são'), true);
+    });
+
+    // Internal product ID leak sanitizer
+    await record('regression_beer_map', 'stripInternalProductIds removes (ID: prod_...), [ID: prod_...], and inline ID leaks from LLM replies', async () => {
+      const dirty = '• *Aquátuba 20L* — R$ 13,00 (ID: prod_1797968235212_ouln)\n• *Água Vanágua 20L* — R$ 9,00 [ID: prod_erp_leo_3]\n• *Levity 20L* — R$ 18,00 - ID: prod_1797968235212_9iw4';
+      const cleaned = ai.stripInternalProductIds(dirty);
+      assert.ok(!/prod_|ID:/i.test(cleaned), `ID leaked after strip:\n${cleaned}`);
+      assert.ok(cleaned.includes('R$ 13,00') && cleaned.includes('R$ 9,00') && cleaned.includes('R$ 18,00'), cleaned);
+
+      global.fetch = async () => makeMockGroqResponse(JSON.stringify({
+        intentType: 'lead',
+        reply: '*Água 20L*:\n• *Aquátuba 20L* — R$ 13,00 (ID: prod_1797968235212_ouln)\nQual prefere?',
+        matchedProductIds: ['prod_1797968235212_ouln'],
+        leadStatus: 'morno',
+        leadSummary: 'Água 20L'
+      }));
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Cliente',
+        customerPhone: '5511999990001',
+        incomingText: 'oi, me envie 1 agua 20l',
+        history: []
+      });
+      assert.ok(!/prod_1797968235212_ouln|\(ID:/i.test(res.reply), `ID leaked in generateAssistantReply:\n${res.reply}`);
+    });
   } finally {
     global.fetch = origFetch;
     if (origGroqKey === undefined) delete process.env.GROQ_API_KEY;

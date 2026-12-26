@@ -774,6 +774,8 @@ const STOP_WORDS_PT = new Set([
   'no', 'na', 'nos', 'nas', 'em', 'com', 'sem', 'para', 'pra', 'por', 'pro', 'pelo', 'pela',
   'pelos', 'pelas', 'num', 'numa', 'que', 'q', 'qual', 'quais', 'quanto', 'quantos', 'quantas',
   'ta', 'to', 'esta', 'estao', 'estou', 'estamos', 'tinha', 'tava', 'foi', 'vai', 'vao', 'vou',
+  'sao', 'somos', 'sois', 'era', 'eram', 'eramos', 'seria', 'seriam', 'serao', 'sendo', 'sido',
+  'fui', 'foram', 'fomos', 'seja', 'sejam', 'tenho', 'tens', 'tivemos', 'tiveram', 'tivesse',
   'deu', 'ficou', 'custa', 'custam', 'valor', 'preco', 'precos', 'valores', 'tem', 'temos',
   'voce', 'voces', 'vc', 'vcs', 'tu', 'ai', 'aqui', 'ali', 'la', 'me', 'te', 'se', 'eu', 'ele',
   'ela', 'eles', 'elas', 'isso', 'isto', 'nisso', 'nisto', 'disso', 'disto',
@@ -866,7 +868,8 @@ const STOCK_ITEM_FORBIDDEN_WORDS = new Set([
   'horario', 'tempo', 'endereco', 'pagamento', 'pix', 'cartao', 'convenio', 'fiado', 'dinheiro',
   'troco', 'bairro', 'cidade', 'feriado', 'aberto', 'aberta', 'fechado', 'fechada',
   'figurinha', 'figurinhas', 'foto', 'fotos', 'video', 'videos', 'imagem', 'imagens',
-  'audio', 'audios', 'sticker'
+  'audio', 'audios', 'sticker',
+  'sao', 'eram', 'foram', 'somos', 'serao', 'sendo', 'sido', 'seja', 'sejam'
 ]);
 
 function isSuspiciousStockItemLabel(label = '') {
@@ -1051,6 +1054,14 @@ function hasBarrilFlag(str = '') {
   return /\b(barril|barris|keg|chopeira)\b/.test(norm);
 }
 
+function hasPackFlag(str = '') {
+  const raw = String(str || '');
+  const norm = normalizeSearchText(raw);
+  return /\b(pack|packs|fardo|fardos|caixa|caixas|engradado|engradados)\b/.test(norm) ||
+    /\bc\s*\/\s*\d+\b/i.test(raw) ||
+    /\bcom\s+\d+\s+(?:latas?|garrafas?|unid|unidades?)\b/.test(norm);
+}
+
 function hasLataoFlag(str = '') {
   const toks = canonicalizeQueryTokens(str);
   return toks.includes('latao') || toks.includes('473ml') || toks.includes('550ml');
@@ -1203,6 +1214,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   const wantsRetornavel = hasRetornavelFlag(raw);
   const wantsDescartavel = hasDescartavelFlag(raw);
   const wantsBarril = hasBarrilFlag(raw);
+  const wantsPack = hasPackFlag(raw);
   const wantsLatao = hasLataoFlag(raw);
   const wantsLata = (tokenSet.has('lata') || tokenSet.has('sleek') || tokenSet.has('latinha') || tokenSet.has('palito')) && !tokenSet.has('latao');
   const wantsPet = hasPetFlag(raw);
@@ -1347,6 +1359,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     wantsRetornavel ||
     wantsDescartavel ||
     wantsBarril ||
+    wantsPack ||
     wantsLatao ||
     wantsLata ||
     wantsPet ||
@@ -1462,6 +1475,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
       wantsLatao,
       wantsPet,
       wantsBarril,
+      wantsPack,
       wantsComGas,
       wantsSemGas,
       sizes
@@ -1664,6 +1678,7 @@ function scoreProductForQuery(product, { tokens, classification, primarySet }) {
 
   // Packaging
   if (attrs.wantsBarril) score += hasBarrilFlag(product?.name || '') ? 25 : -25;
+  if (attrs.wantsPack) score += hasPackFlag(product?.name || '') ? 25 : -25;
   if (attrs.wantsLatao) score += hasLataoFlag(product?.name || '') ? 20 : -15;
   if (attrs.wantsLata && !attrs.wantsLatao) score += hasLataOnlyFlag(product?.name || '') ? 20 : -12;
   if (attrs.wantsPet) score += hasPetFlag(product?.name || '') ? 18 : -6;
@@ -1831,8 +1846,13 @@ function retrieveCatalogForQuery(products = [], {
   // NEVER fire on meta-complaints, negations ("n tem", "nao tem"), courtesy phrases, or broad brand/category list requests!
   const hasNegatedTem = /\b(n|nao|num)\s+(tem|t[eê]m|vende|vendem)\b/.test(normIn);
   const isNonProductPolicyAsk = tokens.some(t => NON_PRODUCT_AVAIL_WORDS.has(t)) && !classification.matchedBrand && !classification.matchedCategory;
-  const isBroadListPhrasing = /\b(todas|todos|tudo|quais|lista|listar|catalogo|cardapio|menu|opcoes|variedades|o que (vc|voce|vcs) tem)\b/.test(normIn) &&
-    (Boolean(classification.matchedBrand || classification.matchedCategory) && pool.length > 0);
+  const isBroadListPhrasing = (
+    (/\b(todas|todos|tudo|quais|lista|listar|catalogo|cardapio|menu|opcoes|variedades|o que (vc|voce|vcs) tem)\b/.test(normIn) &&
+      (Boolean(classification.matchedBrand || classification.matchedCategory) && pool.length > 0)) ||
+    /\b(essas?|esses?|isso)\s+(?:sao\s+)?(?:todas|todos|tudo|as\s+unicas|os\s+unicos)\b/.test(normIn) ||
+    /\b(?:so|apenas|somente)\s+tem\s+(?:essas?|esses?|isso)\b/.test(normIn) ||
+    /\btem\s+(?:mais|outras?)\s+(?:marcas?|opcoes?|modelos?|tamanhos?|tipos?|sabores?|variedades?)\b/.test(normIn)
+  );
   const isExplicitAvailAsk = (
     !classification.isMetaComplaint &&
     !classification.isCourtesyAck &&
@@ -1920,6 +1940,7 @@ function retrieveCatalogForQuery(products = [], {
       attrs.wantsRetornavel ||
       attrs.wantsDescartavel ||
       attrs.wantsBarril ||
+      attrs.wantsPack ||
       attrs.wantsLata ||
       attrs.wantsLatao ||
       attrs.wantsPet ||
@@ -1939,6 +1960,7 @@ function retrieveCatalogForQuery(products = [], {
     attrs.wantsRetornavel ||
     attrs.wantsDescartavel ||
     attrs.wantsBarril ||
+    attrs.wantsPack ||
     attrs.wantsLata ||
     attrs.wantsLatao ||
     attrs.wantsPet ||
@@ -2101,6 +2123,7 @@ function retrieveCatalogForQuery(products = [], {
         else if (attrs.wantsLata) out = out.filter(p => hasLataOnlyFlag(p?.name || ''));
         if (attrs.wantsPet) out = out.filter(p => hasPetFlag(p?.name || ''));
         if (attrs.wantsBarril) out = out.filter(p => hasBarrilFlag(p?.name || ''));
+        if (attrs.wantsPack) out = out.filter(p => hasPackFlag(p?.name || ''));
         if (attrs.wantsComGas) out = out.filter(p => hasComGasFlag(p?.name || ''));
         if (attrs.wantsSemGas) out = out.filter(p => hasSemGasFlag(p?.name || ''));
         return out;
@@ -2321,6 +2344,10 @@ function retrieveCatalogForQuery(products = [], {
   if (attrs.wantsBarril) {
     const bPool = pool.filter(p => hasBarrilFlag(p?.name || ''));
     if (bPool.length > 0) pool = bPool;
+  }
+  if (attrs.wantsPack) {
+    const pkPool = pool.filter(p => hasPackFlag(p?.name || ''));
+    if (pkPool.length > 0) pool = pkPool;
   }
   if (attrs.wantsLatao) {
     const ltPool = pool.filter(p => hasLataoFlag(p?.name || ''));
@@ -2630,6 +2657,7 @@ function productSatisfiesQueryConstraints(product, classification, matchedBrands
   if (attrs.wantsRetornavel && !pIsRet) return false;
   if (attrs.wantsDescartavel && pIsRet) return false;
   if (attrs.wantsBarril && !hasBarrilFlag(product.name || '')) return false;
+  if (attrs.wantsPack && !hasPackFlag(product.name || '')) return false;
   if (attrs.wantsLatao && !hasLataoFlag(product.name || '')) return false;
   if (attrs.wantsLata && !attrs.wantsLatao && !hasLataOnlyFlag(product.name || '')) return false;
   if (attrs.wantsPet && !hasPetFlag(product.name || '')) return false;
@@ -2866,6 +2894,62 @@ function deduplicateIdenticalSkus(products = []) {
   return out;
 }
 
+function computeFlagshipPriority(product = {}) {
+  const rawName = String(product?.name || '');
+  const norm = normalizeSearchText(rawName);
+  const catNorm = normalizeSearchText(product?.category || '');
+  const ml = extractSortableSizeMl(rawName);
+  let score = 0;
+
+  if (product?.imageUrl) score += 50;
+  if (product?.availability === 'disponivel' || !product?.availability) score += 10;
+  if (product?.availability === 'esgotado') score -= 40;
+
+  // Prefer regular flagship single-unit SKUs over packs, barrels, romarinho, zero, beats, retornavel
+  const isPack = /\b(pack|fardo|caixa|c\/\s*\d+|com\s+\d+\s+latas?)\b/.test(norm);
+  const isBarril = /\bbarril\b/.test(norm);
+  const isRomarinho = /\bromarinho\b/.test(norm);
+  const isBeats = /\b(beats|beeats|caipi\s+beats)\b/.test(norm);
+  const isZero = hasZeroFlag(rawName);
+  const isRet = hasRetornavelFlag(rawName);
+  const isTypoName = /\b(cervaja|cereveja|mineal|slek|beeats|hoertela|alcol|palito)\b/.test(norm);
+  const isSpecialVariant = /\b(sub[\s-]?zero|malzbier|duplo\s+malte|ultimate|ultra|puro\s+malte|zero)\b/.test(norm);
+
+  if (isPack) score -= 45;
+  if (isBarril) score -= 45;
+  if (isBeats) score -= 35;
+  if (isRomarinho) score -= 25;
+  if (isZero) score -= 20;
+  if (isRet) score -= 12;
+  if (isTypoName) score -= 15;
+  if (isSpecialVariant) score -= 6;
+
+  if (/cervej|chopp|beer/.test(catNorm)) {
+    if (ml >= 340 && ml <= 360) score += 40; // classic 350ml can
+    else if (ml >= 470 && ml <= 560) score += 32; // 473ml/550ml latão
+    else if (ml >= 590 && ml <= 610) score += 28; // 600ml bottle
+    else if (ml >= 325 && ml <= 335) score += 24; // 330ml long neck
+    else if (ml >= 990 && ml <= 1050) score += 18; // 1L litrão
+    else if (ml >= 260 && ml <= 305) score += 10; // 269/275/300ml
+    else if (ml > 0) score += 5;
+  } else if (/refri|soda/.test(catNorm)) {
+    if (ml >= 1950 && ml <= 2050) score += 40; // 2L flagship
+    else if (ml >= 340 && ml <= 360) score += 34; // 350ml can
+    else if (ml >= 590 && ml <= 610) score += 28; // 600ml
+    else if (ml >= 990 && ml <= 1550) score += 24; // 1L / 1.5L
+    else if (ml > 0) score += 10;
+  } else if (/agua|galao|mineral/.test(catNorm)) {
+    if (ml === 20000) score += 40; // 20L galão
+    else if (ml === 10000) score += 32; // 10L
+    else if (ml >= 5000 && ml <= 7000) score += 26;
+    else if (ml >= 1500 && ml <= 2000) score += 22;
+    else if (ml >= 490 && ml <= 515) score += 18;
+    else if (ml > 0) score += 8;
+  }
+
+  return score;
+}
+
 function selectOrderedShowcaseProducts(candidates = [], { queryIntent = 'category_list', maxTotal = 9 } = {}) {
   const deduped = deduplicateIdenticalSkus(candidates.filter(p => p && p.active !== false));
   const sorted = sortProductsGroupedByBrand(deduped);
@@ -2887,11 +2971,18 @@ function selectOrderedShowcaseProducts(candidates = [], { queryIntent = 'categor
   const showcase = [];
   for (const brand of brandNames) {
     if (showcase.length >= maxTotal) break;
-    const items = groups.get(brand);
+    const rawItems = groups.get(brand);
+    const items = queryIntent === 'category_list' && !isSingleBrand && sorted.length > maxTotal
+      ? [...rawItems].sort((a, b) => {
+          const diff = computeFlagshipPriority(b) - computeFlagshipPriority(a);
+          if (diff !== 0) return diff;
+          return sortProductsGroupedByBrand([a, b])[0]?.id === a.id ? -1 : 1;
+        })
+      : rawItems;
     const chosen = [];
     const seenSizeKey = new Set();
 
-    // First pass: prefer distinct sizes WITH photo (normal/non-retornável/unit already sorted first!)
+    // First pass: prefer distinct sizes WITH photo (flagships first for large category_list!)
     for (const p of items) {
       if (chosen.length >= perBrandMax || showcase.length + chosen.length >= maxTotal) break;
       const sz = extractSortableSizeMl(p.name || '');
@@ -3207,6 +3298,7 @@ function buildCategoryFilterLabel(classification = {}, incomingText = '', { omit
   if (attrs.wantsRetornavel) parts.push('retornável');
   if (attrs.wantsDescartavel) parts.push('descartável');
   if (attrs.wantsBarril) parts.push('barril');
+  if (attrs.wantsPack) parts.push('pack');
   return parts.join(' ').trim() || 'produtos';
 }
 
@@ -3529,7 +3621,7 @@ function buildDeterministicCatalogReply({
     });
   }
 
-  // 5. Category / Brand list (ALWAYS grouped by brand, sorted by size, WITH image+caption cards in exact order!)
+  // 5. Category / Brand list (smart format+brand map + flagship photos for large categories; grouped brand cards otherwise!)
   if (['category_list', 'brand_list'].includes(classification.intent) && candidates.length > 0) {
     const label = classification.matchedBrand || classification.matchedCategory || 'produtos';
     const maxCards = classification.intent === 'brand_list' ? 9 : 10;
@@ -3538,6 +3630,199 @@ function buildDeterministicCatalogReply({
       queryIntent: classification.intent,
       maxTotal: maxCards
     });
+
+    const normInSec5 = normalizeSearchText(incomingText);
+    const isOmissionBrandCue = (
+      classification.intent === 'brand_list' &&
+      classification.isMetaComplaint &&
+      Array.isArray(effRetrieval.inheritedSizes) &&
+      effRetrieval.inheritedSizes.length > 0 &&
+      /\b(?:faltou|faltando|nao\s+(?:mandou|mando|enviou|veio|colocou|incluiu|listou)|n\s+(?:mandou|mando|enviou|veio|colocou|incluiu|listou))\b/.test(normInSec5)
+    );
+
+    const useSmartCategoryMap = (
+      classification.intent === 'category_list' &&
+      !classification.matchedBrand &&
+      dedupedCandidates.length > maxCards
+    );
+
+    if (useSmartCategoryMap) {
+      const catTarget = classification.matchedCategory || label;
+      const fullCategoryPool = deduplicateIdenticalSkus(
+        activeProducts.filter(p => productMatchesCategory(p, catTarget))
+      );
+      const mapCandidates = fullCategoryPool.length > 0 ? fullCategoryPool : dedupedCandidates;
+      const mapShowcase = selectOrderedShowcaseProducts(mapCandidates, {
+        queryIntent: classification.intent,
+        maxTotal: maxCards
+      });
+
+      const catNorm = normalizeSearchText(catTarget);
+      const isBeerCat = /cervej|chopp|beer/.test(catNorm);
+      const isSodaCat = /refri|soda/.test(catNorm);
+      const isAguaCat = /agua|galao|mineral/.test(catNorm);
+
+      const formatDefs = isBeerCat
+        ? [
+            { key: 'pack', label: 'Pack c/18 latas', match: (n) => hasPackFlag(n) },
+            { key: 'barril', label: 'Barril 5L', match: (n) => /\bbarril\b/.test(n) },
+            { key: 'litrao', label: 'Litrão 1L', match: (n, ml) => hasLitraoFlag(n) || (ml >= 990 && ml <= 1050) },
+            { key: '600ml', label: 'Garrafa 600ml', match: (_n, ml) => ml >= 590 && ml <= 610 },
+            { key: 'long_neck', label: 'Long Neck', match: (n) => hasLongNeckFlag(n) && !/\b(beats|beeats)\b/.test(n) },
+            { key: 'beats', label: 'Skol Beats 269ml', match: (n) => /\b(beats|beeats|caipi\s+beats)\b/.test(n) },
+            { key: 'latao', label: 'Latão 473ml/550ml', match: (_n, ml, raw) => /\blat[aã]o\b/i.test(raw) || (ml >= 470 && ml <= 560) },
+            { key: '350ml', label: 'Lata 350ml', match: (_n, ml) => ml >= 340 && ml <= 360 },
+            { key: 'romarinho', label: 'Romarinho 300ml', match: (n) => /\bromarinho\b/.test(n) },
+            { key: 'small_can', label: 'Lata 250/269ml', match: (_n, ml) => ml >= 240 && ml <= 280 },
+            { key: 'other', label: 'Outros', match: () => true }
+          ]
+        : (isSodaCat
+            ? [
+                { key: '2l', label: '2L', match: (_n, ml) => ml >= 1950 && ml <= 2050 },
+                { key: '1-1.5l', label: '1L a 1,5L', match: (_n, ml) => ml >= 990 && ml <= 1550 },
+                { key: '500-600ml', label: '500ml a 600ml', match: (_n, ml) => ml >= 490 && ml <= 650 },
+                { key: '350ml', label: 'Lata 350ml', match: (_n, ml) => ml >= 340 && ml <= 360 },
+                { key: 'mini', label: 'Mini 200ml a 310ml', match: (_n, ml) => ml > 0 && ml <= 315 },
+                { key: 'other', label: 'Outros', match: () => true }
+              ]
+            : (isAguaCat
+                ? [
+                    { key: '20l', label: '20L', match: (_n, ml) => ml === 20000 },
+                    { key: '10l', label: '10L', match: (_n, ml) => ml === 10000 },
+                    { key: '5-7l', label: '5L a 7L', match: (_n, ml) => ml >= 5000 && ml <= 7000 },
+                    { key: '1.5-2l', label: '1,5L a 2L', match: (_n, ml) => ml >= 1500 && ml <= 2000 },
+                    { key: 'small', label: '310ml a 510ml', match: (_n, ml) => ml > 0 && ml < 1000 },
+                    { key: 'other', label: 'Outros', match: () => true }
+                  ]
+                : null));
+
+      const brandCounts = new Map();
+      for (const p of mapCandidates) {
+        const br = detectDisplayBrand(p) || 'Outros';
+        brandCounts.set(br, (brandCounts.get(br) || 0) + 1);
+      }
+      const sortedBrands = Array.from(brandCounts.entries());
+      const brandSummary = sortedBrands.length <= 10
+        ? sortedBrands
+            .sort((a, b) => a[0].localeCompare(b[0], 'pt-BR'))
+            .map(([br, cnt]) => `${br} (${cnt})`)
+            .join(' · ')
+        : (() => {
+            const top = sortedBrands
+              .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0], 'pt-BR'))
+              .slice(0, 8)
+              .map(([br, cnt]) => `${br} (${cnt})`)
+              .join(' · ');
+            return `${top} e mais ${sortedBrands.length - 8} marcas`;
+          })();
+
+      const formatLines = [];
+      if (formatDefs) {
+        const buckets = new Map();
+        for (const p of mapCandidates) {
+          const raw = String(p?.name || '');
+          const n = normalizeSearchText(raw);
+          const ml = extractSortableSizeMl(raw);
+          const def = formatDefs.find(d => d.match(n, ml, raw)) || formatDefs[formatDefs.length - 1];
+          if (!buckets.has(def.key)) buckets.set(def.key, { label: def.label, items: [] });
+          buckets.get(def.key).items.push(p);
+        }
+        // Print formats ordered from most popular everyday size or natural def order
+        const displayOrder = isBeerCat
+          ? ['350ml', 'latao', 'long_neck', '600ml', 'litrao', 'romarinho', 'small_can', 'beats', 'pack', 'barril', 'other']
+          : formatDefs.map(d => d.key);
+        for (const key of displayOrder) {
+          const b = buckets.get(key);
+          if (!b || b.items.length === 0) continue;
+          const prices = b.items.map(p => parseMoneyVal(p.price)).filter(v => v > 0).sort((x, y) => x - y);
+          const priceDesc = prices.length === 0
+            ? 'sob consulta'
+            : (prices.length === 1 || prices[0] === prices[prices.length - 1]
+                ? formatMoneyPtBr(prices[0])
+                : (b.items.length > 6
+                    ? `a partir de ${formatMoneyPtBr(prices[0])}`
+                    : `de ${formatMoneyPtBr(prices[0])} a ${formatMoneyPtBr(prices[prices.length - 1])}`));
+          const bBrands = [];
+          for (const p of b.items) {
+            const br = detectDisplayBrand(p);
+            if (br && !bBrands.includes(br)) bBrands.push(br);
+          }
+          const brandTxt = bBrands.length === 0
+            ? ''
+            : (bBrands.length <= 4 ? `: ${bBrands.join(', ')}` : `: ${bBrands.slice(0, 4).join(', ')} e outras`);
+          const cntLbl = `${b.items.length} ${b.items.length === 1 ? 'opção' : 'opções'}`;
+          formatLines.push(`• *${b.label}* (${cntLbl}, ${priceDesc})${brandTxt}`);
+        }
+      } else {
+        const genericSummary = formatOrderCategorySummary(mapCandidates, { category: label });
+        formatLines.push(...genericSummary.lines);
+      }
+
+      // Highlight special sub-lines (Zero, Retornável, Com/Sem gás) without double-counting format buckets
+      const specialNotes = [];
+      if (isBeerCat) {
+        const zeroItems = mapCandidates.filter(p => hasZeroFlag(p?.name || ''));
+        if (zeroItems.length > 0) {
+          const zBrands = Array.from(new Set(zeroItems.map(p => detectDisplayBrand(p)).filter(Boolean)));
+          specialNotes.push(`Zero / sem álcool: *${zeroItems.length} ${zeroItems.length === 1 ? 'opção' : 'opções'}*${zBrands.length ? ` (${zBrands.join(', ')})` : ''}`);
+        }
+      } else if (isSodaCat) {
+        const retCount = mapCandidates.filter(p => hasRetornavelFlag(p?.name || '')).length;
+        const zeroCount = mapCandidates.filter(p => hasZeroFlag(p?.name || '')).length;
+        if (retCount > 0) specialNotes.push(`Retornáveis: *${retCount}*`);
+        if (zeroCount > 0) specialNotes.push(`Zero / sem açúcar: *${zeroCount}*`);
+      } else if (isAguaCat) {
+        const comGasCount = mapCandidates.filter(p => hasComGasFlag(p?.name || '')).length;
+        const semGasCount = mapCandidates.filter(p => hasSemGasFlag(p?.name || '')).length;
+        if (comGasCount > 0) specialNotes.push(`Com gás: *${comGasCount}*`);
+        if (semGasCount > 0) specialNotes.push(`Sem gás: *${semGasCount}*`);
+      }
+
+      const printedOrder = [...mapShowcase];
+      const hasAnyPhoto = printedOrder.some(p => Boolean(p && p.imageUrl));
+      const drillHint = isBeerCat
+        ? 'Qual *marca*, *formato* ou *tamanho* você quer ver? (Ex.: _"Heineken"_, _"cervejas 600ml"_, _"long neck"_, _"pack"_ ou _"zero"_)'
+        : (isSodaCat
+            ? 'Qual *marca*, *tamanho* ou *tipo* você quer ver? (Ex.: _"Coca-Cola"_, _"refri 2L"_, _"lata"_, _"retornável"_ ou _"zero"_)'
+            : (isAguaCat
+                ? 'Qual *marca*, *tamanho* ou *tipo* você quer ver? (Ex.: _"água 20L"_, _"água 10L"_, _"com gás"_ ou _"sem gás"_)'
+                : 'Qual *marca*, *formato* ou *tamanho* você quer ver em detalhes?'));
+
+      const lines = [
+        `${hi} Temos *${mapCandidates.length} opções de ${label}* (${brandCounts.size} ${brandCounts.size === 1 ? 'marca' : 'marcas'}), organizadas por formato:`,
+        '',
+        ...formatLines
+      ];
+      if (specialNotes.length > 0) {
+        lines.push(`• _Destaques:_ ${specialNotes.join(' · ')}`);
+      }
+      lines.push('', `*Marcas:* ${brandSummary}`);
+      if (printedOrder.length > 0) {
+        lines.push(
+          '',
+          hasAnyPhoto
+            ? '*Destaques por marca (vou mandar a foto de cada um abaixo):*'
+            : '*Destaques por marca:*',
+          ...printedOrder.map(formatCompactListItem)
+        );
+      }
+      if (otherSizesNote) {
+        lines.push('', otherSizesNote);
+      }
+      lines.push('', `${drillHint} 😊`);
+
+      return finalize({
+        intentType: 'lead',
+        queryIntent: classification.intent,
+        reply: lines.join('\n'),
+        leadStatus: 'morno',
+        leadSummary: `Consultou opções de ${label}`.slice(0, 80),
+        matchedProducts: printedOrder.map(toProductCard),
+        isGroupedList: true,
+        maxMediaCount: 10,
+        pendingStockCheck: null
+      });
+    }
 
     // Group showcase items strictly by brand so every brand appears together in ascending size order!
     const grouped = new Map();
@@ -3548,14 +3833,6 @@ function buildDeterministicCatalogReply({
     }
 
     const printedOrder = [];
-    const normInSec5 = normalizeSearchText(incomingText);
-    const isOmissionBrandCue = (
-      classification.intent === 'brand_list' &&
-      classification.isMetaComplaint &&
-      Array.isArray(effRetrieval.inheritedSizes) &&
-      effRetrieval.inheritedSizes.length > 0 &&
-      /\b(?:faltou|faltando|nao\s+(?:mandou|mando|enviou|veio|colocou|incluiu|listou)|n\s+(?:mandou|mando|enviou|veio|colocou|incluiu|listou))\b/.test(normInSec5)
-    );
     const inhSizeLabel = isOmissionBrandCue
       ? effRetrieval.inheritedSizes.map(formatSizeLabel).join('/')
       : '';
@@ -3599,6 +3876,7 @@ function buildDeterministicCatalogReply({
       leadStatus: 'morno',
       leadSummary: `Consultou opções de ${label}`.slice(0, 80),
       matchedProducts: printedOrder.map(toProductCard),
+      ...(printedOrder.length >= 4 ? { isGroupedList: true, maxMediaCount: 10 } : {}),
       pendingStockCheck: null
     });
   }
@@ -3643,7 +3921,8 @@ function buildDeterministicCatalogReply({
       attrs.wantsPet ||
       attrs.wantsRetornavel ||
       attrs.wantsDescartavel ||
-      attrs.wantsBarril
+      attrs.wantsBarril ||
+      attrs.wantsPack
     );
     const unmatchedGasMod = effRetrieval.unmatchedGasModifier || null;
     const gasModLabel = unmatchedGasMod === 'sem_gas' ? 'sem gás' : (unmatchedGasMod === 'com_gas' ? 'com gás' : '');

@@ -155,6 +155,18 @@ function stripEmojisPreserveLines(text = '') {
     .trim();
 }
 
+function stripInternalProductIds(text = '') {
+  return String(text || '')
+    .replace(/\s*\(\s*ID\s*:\s*(?:prod_[a-zA-Z0-9_-]+|[a-zA-Z0-9]+_[a-zA-Z0-9_-]+)\s*\)/gi, '')
+    .replace(/\s*\[\s*ID\s*:\s*(?:prod_[a-zA-Z0-9_-]+|[a-zA-Z0-9]+_[a-zA-Z0-9_-]+)\s*\]/gi, '')
+    .replace(/\s*[-–—|•]?\s*\bID\s*:\s*prod_[a-zA-Z0-9_-]+\b/gi, '')
+    .replace(/[ \t]+\(\s*\)/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ +\n/g, '\n')
+    .replace(/\n +/g, '\n')
+    .trim();
+}
+
 function formatCardCaptionSafe(product, { noEmoji = false } = {}) {
   const caption = formatProductCardCaption(product, { noEmoji });
   return noEmoji ? stripEmojisPreserveLines(caption) : caption;
@@ -1697,6 +1709,7 @@ function buildStructuredMultiItemReply(itemAnalysis, customerName = 'Cliente') {
 async function generateAssistantReply(args) {
   const out = await generateAssistantReplyInner(args);
   if (out && out.reply) {
+    out.reply = stripInternalProductIds(out.reply);
     out.reply = sanitizeDualOptionPhrase(out.reply);
     if (hasEmojiForbidden(args?.workspace?.business?.dontRules)) {
       out.reply = stripEmojisPreserveLines(out.reply);
@@ -3658,5 +3671,6 @@ module.exports = {
   formatProductCardCaption,
   hasEmojiForbidden,
   sanitizeDualOptionPhrase,
+  stripInternalProductIds,
   generateAssistantReply
 };
