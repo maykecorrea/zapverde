@@ -18,9 +18,11 @@ const {
   normalizeSearchText,
   canonicalizeQueryTokens,
   getDistinctiveQueryTokens,
+  productSatisfiesQueryConstraints,
   hasStrictCatalogCandidate,
   splitMultiItemQuery,
   analyzeRequestedItemsAgainstCatalog,
+  classifyQueryIntent,
   retrieveCatalogForQuery,
   isMetaOrComplaintMessage,
   isConfusionOrClarificationCue,
@@ -491,6 +493,40 @@ function defaultIsPoisonedLearnedAnswer(answer = '') {
   return POISONED_MEDIA_ANSWER_RE.test(clean);
 }
 
+function hasZeroPolarity(str = '') {
+  if (hasZeroFlag(str)) return true;
+  const stripped = String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return /(?:^|[\s(/-])0(?:[.,]0+)?\s*%(?=$|[\s.,;:!?)/-])/.test(stripped);
+}
+
+function hasCompatiblePolarity(requestedName = '', candidateName = '') {
+  const reqZero = hasZeroPolarity(requestedName);
+  const candZero = hasZeroPolarity(candidateName);
+  if (reqZero !== candZero) return false;
+
+  const reqNorm = normalizeSearchText(requestedName);
+  const candNorm = normalizeSearchText(candidateName);
+  const reqDiet = /\bdiet\b/.test(reqNorm);
+  const candDiet = /\bdiet\b/.test(candNorm);
+  if (reqDiet && !candDiet) return false;
+
+  const reqLight = /\blight\b/.test(reqNorm);
+  const candLight = /\blight\b/.test(candNorm);
+  if (reqLight !== candLight) return false;
+
+  const reqSemAlcool = /\b(?:sem|sen|sm|s)\s+(?:alcool|alcol|alcoo)\b/.test(reqNorm);
+  const reqSemAcucar = /\b(?:sem|sen|sm|s)\s+(?:acucar|acucares|as+ucar|asukar|acuca)\b/.test(reqNorm);
+  const candSemAlcool = /\b(?:sem|sen|sm|s)\s+(?:alcool|alcol|alcoo)\b/.test(candNorm);
+  const candSemAcucar = /\b(?:sem|sen|sm|s)\s+(?:acucar|acucares|as+ucar|asukar|acuca)\b/.test(candNorm);
+  if (reqSemAlcool && candSemAcucar && !candSemAlcool) return false;
+  if (reqSemAcucar && candSemAlcool && !candSemAcucar) return false;
+
+  return true;
+}
+
 function defaultFindOrderItemCatalogMatch(products = [], candidates = [], { productId = '', rawName = '' } = {}) {
   const activeProducts = Array.isArray(products) ? products.filter(p => p && p.active !== false) : [];
   const candList = Array.isArray(candidates) ? candidates.filter(p => p && p.active !== false) : [];
@@ -510,8 +546,9 @@ function defaultFindOrderItemCatalogMatch(products = [], candidates = [], { prod
     : activeProducts;
 
   const rawSizes = extractSizes(cleanName);
-  const rawZero = hasZeroFlag(cleanName);
   const rawRet = hasRetornavelFlag(cleanName);
+  const rawCls = classifyQueryIntent(cleanName);
+  const rawHasBrandOrCat = Boolean(rawCls && (rawCls.matchedBrand || rawCls.matchedCategory));
   const rawToks = canonicalizeQueryTokens(cleanName);
   const rawDistinct = Array.from(new Set(getDistinctiveQueryTokens(rawToks)));
   const evalToks = rawDistinct.length > 0 ? rawDistinct : rawToks.filter(t => t.length >= 3 && !LEARNED_FAQ_STOP.has(t));
@@ -520,8 +557,9 @@ function defaultFindOrderItemCatalogMatch(products = [], candidates = [], { prod
   let bestScore = 0;
   for (const p of pool) {
     const pName = String(p?.name || '');
-    if (hasZeroFlag(pName) !== rawZero) continue;
+    if (!hasCompatiblePolarity(cleanName, pName)) continue;
     if (hasRetornavelFlag(pName) !== rawRet) continue;
+    if (rawHasBrandOrCat && !productSatisfiesQueryConstraints(p, rawCls)) continue;
     const pSizes = extractSizes(pName);
     if (rawSizes.length > 0 && pSizes.length > 0 && !rawSizes.some(sz => pSizes.includes(sz))) continue;
     const pNorm = normalizeSearchText(pName);
@@ -555,16 +593,19 @@ function defaultIsKnownActiveCatalogItem(products = [], itemLabel = '', recentOp
   if (products.some(p => normalizeSearchText(p?.name || '') === normLabel)) return true;
   if (recentOpenOrder && Array.isArray(recentOpenOrder.items)) {
     if (recentOpenOrder.items.some(it => {
-      const oNorm = normalizeSearchText(it?.product || '');
-      return oNorm && (oNorm === normLabel || oNorm.includes(normLabel) || normLabel.includes(oNorm));
+      const oName = String(it?.product || '');
+      const oNorm = normalizeSearchText(oName);
+      return oNorm && (oNorm === normLabel || oNorm.includes(normLabel) || normLabel.includes(oNorm)) && hasCompatiblePolarity(itemLabel, oName);
     })) {
       return true;
     }
   }
   if (defaultFindOrderItemCatalogMatch(products, [], { rawName: itemLabel })) return true;
   const ret = retrieveCatalogForQuery(products, { incomingText: itemLabel, maxCount: 10 });
-  if (!ret.isOutOfMenu && ret.candidates.length > 0) {
-    return hasStrictCatalogCandidate(ret.candidates, ret.classification, itemLabel);
+  const compatCands = (Array.isArray(ret.candidates) ? ret.candidates : [])
+    .filter(p => hasCompatiblePolarity(itemLabel, p?.name || ''));
+  if (!ret.isOutOfMenu && compatCands.length > 0) {
+    return hasStrictCatalogCandidate(compatCands, ret.classification, itemLabel);
   }
   return false;
 }
@@ -1783,17 +1824,65 @@ function createToolExecutor(ctx = {}) {
         };
       }
 
-      // Guard 1: already active in catalog (exact/fuzzy/open order)
+      let cachedRetShield = null;
+      const getRetShield = () => {
+        if (!cachedRetShield) {
+          const ret = retrieveCatalogForQuery(activeProducts, { incomingText: itemName, maxCount: 10 });
+          const cls = ret?.classification || null;
+          const compatCandidates = (Array.isArray(ret?.candidates) ? ret.candidates : [])
+            .filter(p => hasCompatiblePolarity(itemName, p?.name || ''));
+          cachedRetShield = {
+            ret,
+            cls,
+            hasBrandOrCat: Boolean(cls && (cls.matchedBrand || cls.matchedCategory)),
+            compatCandidates
+          };
+        }
+        return cachedRetShield;
+      };
+
+      // Guard 1: already active in catalog (exact/fuzzy/open order), honoring polarity & brand/category
       if (isKnownActiveCatalogItem(activeProducts, itemName, recentOpenOrder)) {
-        const ret = retrieveCatalogForQuery(activeProducts, { incomingText: itemName, maxCount: 6 });
-        const matches = deduplicateIdenticalSkus(ret.candidates || []).slice(0, 5);
-        recordSeen(matches);
-        return {
-          ok: false,
-          blocked: true,
-          reason: 'Este item já existe no catálogo ativo — responda diretamente com os produtos encontrados sem acionar o responsável.',
-          matches: matches.map(toCompactToolProduct)
-        };
+        const { ret, cls, hasBrandOrCat, compatCandidates } = getRetShield();
+        const hasExactActive = activeProducts.some(p => normalizeSearchText(p?.name || '') === itemNorm);
+        const hasOpenOrderMatch = Boolean(
+          recentOpenOrder &&
+          Array.isArray(recentOpenOrder.items) &&
+          recentOpenOrder.items.some(it => {
+            const oName = String(it?.product || '');
+            const oNorm = normalizeSearchText(oName);
+            if (!oNorm || !itemNorm) return false;
+            if (!(oNorm === itemNorm || oNorm.includes(itemNorm) || itemNorm.includes(oNorm))) return false;
+            if (!hasCompatiblePolarity(itemName, oName)) return false;
+            if (hasBrandOrCat) {
+              const cat = activeById.get(String(it?.productId || ''))?.category || 'Produto';
+              if (!productSatisfiesQueryConstraints({ name: oName, category: cat, active: true }, cls)) return false;
+            }
+            return true;
+          })
+        );
+        const fuzzyHit = findOrderItemCatalogMatch(activeProducts, [], { rawName: itemName });
+        const hasValidFuzzyHit = Boolean(
+          fuzzyHit &&
+          hasCompatiblePolarity(itemName, fuzzyHit.name || '') &&
+          (!hasBrandOrCat || productSatisfiesQueryConstraints(fuzzyHit, cls))
+        );
+        const hasStrictShieldHit = Boolean(
+          ret &&
+          !ret.isOutOfMenu &&
+          compatCandidates.length > 0 &&
+          hasStrictCatalogCandidate(compatCandidates, cls, itemName)
+        );
+        if (hasExactActive || hasOpenOrderMatch || hasValidFuzzyHit || hasStrictShieldHit) {
+          const matches = deduplicateIdenticalSkus(compatCandidates).slice(0, 5);
+          recordSeen(matches);
+          return {
+            ok: false,
+            blocked: true,
+            reason: 'Este item já existe no catálogo ativo — responda diretamente com os produtos encontrados sem acionar o responsável.',
+            matches: matches.map(toCompactToolProduct)
+          };
+        }
       }
 
       // Guard 2: multi-item label whose parts all exist in catalog
@@ -1830,8 +1919,8 @@ function createToolExecutor(ctx = {}) {
         };
       }
 
-      const retShield = retrieveCatalogForQuery(activeProducts, { incomingText: itemName, maxCount: 6 });
-      const shieldIntent = retShield?.classification?.intent;
+      const { ret: retShield, cls: shieldCls, compatCandidates: shieldCompatCandidates } = getRetShield();
+      const shieldIntent = shieldCls?.intent;
       if (['payment_info', 'store_info', 'greeting', 'catalog_overview'].includes(shieldIntent)) {
         return {
           ok: false,
@@ -1843,11 +1932,10 @@ function createToolExecutor(ctx = {}) {
       if (
         retShield &&
         !retShield.isOutOfMenu &&
-        Array.isArray(retShield.candidates) &&
-        retShield.candidates.length > 0 &&
-        hasStrictCatalogCandidate(retShield.candidates, retShield.classification, itemName)
+        shieldCompatCandidates.length > 0 &&
+        hasStrictCatalogCandidate(shieldCompatCandidates, shieldCls, itemName)
       ) {
-        const matches = deduplicateIdenticalSkus(retShield.candidates).slice(0, 5);
+        const matches = deduplicateIdenticalSkus(shieldCompatCandidates).slice(0, 5);
         recordSeen(matches);
         return {
           ok: false,

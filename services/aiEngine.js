@@ -2206,8 +2206,10 @@ const SINGULAR_PHOTO_PICK_RE = /\b(?:primeir[ao]|primera|primero|segund[ao]|segn
 const LEARNED_ORDER_INTENT_RE = /\b(?:quero|queria|qro|qero|kero|manda|mande|mnda|bota|poe|me\s+ve|fecha|fechar|leva|levar|separa|separar|\d+\s*x)\b/i;
 
 const MAX_TOOL_ROUNDS = 3;
+const FLAT_STOCK_DENIAL_RE = /\b(nao temos|n temos|num temos|nao tem|n tem|num tem|nao vendemos|nao trabalhamos|nao temos disponivel|sem estoque|esgotou|acabou|indisponivel|em falta|infelizmente nao|no momento nao (?:temos|trabalhamos|vendemos))\b/;
 const DENIED_STOCK_RE = /\b(nao temos|n temos|num temos|nao tem|n tem|num tem|nao vendemos|nao trabalhamos|nao consta no|nao esta no menu|nao esta no catalogo|nao encontrei no catalogo|nao temos disponivel|sem estoque|esgotou|acabou|indisponivel|em falta|infelizmente nao)\b/;
-const OOM_DENIAL_EXTRA_RE = /\b(?:nao\s+encontrei(?:\s+(?:no\s+(?:catalogo|menu)|esse\s+(?:item|produto)|ess[ae]\s+marca|esse|essa|aqui))?|nao\s+achei(?:\s+no\s+(?:catalogo|menu))?|no\s+momento\s+nao\s+(?:temos|trabalhamos|vendemos|consta))\b/;
+const OOM_DENIAL_EXTRA_RE = /\b(?:nao\s+consegui\s+(?:localizar|encontrar|achar)|nao\s+localizei|nao\s+encontrei(?:\s+(?:no\s+(?:catalogo|menu)|esse\s+(?:item|produto)|ess[ae]\s+marca|esse|essa|aqui))?|nao\s+achei(?:\s+no\s+(?:catalogo|menu))?|nao\s+consta(?:\s+(?:no|na|em)\s+(?:(?:nosso|nossa|meu|este|esse)\s+)?(?:catalogo|menu|lista|sistema|estoque))?|nao\s+aparece\s+(?:no|na|em)\s+(?:(?:nosso|nossa|meu|este|esse)\s+)?(?:catalogo|menu|lista|sistema|estoque)|no\s+momento\s+nao\s+(?:temos|trabalhamos|vendemos|consta|aparece))\b/;
+const PROMISED_OWNER_STOCK_CHECK_RE = /\b(?:(?:vou|ja\s+vou|deixa\s+eu|deixe\s+me|irei|vamos)\s+(?:(?:te|lhe)\s+)?(?:confirmar|verificar|consultar|checar|conferir|perguntar|ver)(?:\s+[a-z0-9]+){0,8}\s+(?:(?:(?:com|ao|para\s+o|pro)\s+)?(?:o\s+|a\s+)?(?:responsavel|dono|dona|gerente|equipe|pessoal)|(?:a\s+disponibilidade|se\s+temos|no\s+estoque|o\s+estoque))|(?:estou|ja\s+estou)\s+(?:confirmando|verificando|consultando|checando|conferindo|perguntando|vendo)(?:\s+[a-z0-9]+){0,6}\s+(?:(?:com|ao|para\s+o|pro)\s+)?(?:o\s+|a\s+)?(?:responsavel|dono|dona|gerente|equipe|pessoal)|(?:vou|ja\s+vou|irei|vamos)\s+(?:encaminhar|passar|mandar)(?:\s+[a-z0-9]+){0,5}\s+(?:ao|para\s+o|pro)\s+(?:responsavel|dono|dona|gerente)|(?:ja\s+)?(?:confirmo|verifico|consulto|checo|confiro)(?:\s+[a-z0-9]+){0,6}\s+(?:(?:com|ao|para\s+o|pro)\s+)?(?:o\s+|a\s+)?(?:responsavel|dono|dona|gerente))\b/;
 const CLAIMED_CANCEL_RE = /\b(?:(?<!\bnenhum\s)pedido\s+(?:#?\d+\s+)?(?!(?:(?:ainda|ja)\s+)?(?:nao|n|num)\s+)(?:ja\s+)?(?:foi\s+|esta\s+|ta\s+)?cancelado|(?<!\b(?:nao|n|num)\s)ja\s+cancelei|(?<!\b(?:nao|n|num)\s)cancelamos(?:\s+(?:o\s+)?(?:seu\s+)?pedido)?|(?<!\b(?:nao|n|num)\s)cancelei\s+(?:o\s+)?(?:seu\s+)?pedido|(?<!\b(?:nao|n|num)(?:\s+(?:esta|ta|foi))?\s)tudo\s+cancelado|(?<!\b(?:nao|n|num)\s)deixei\s+(?:tudo\s+)?cancelado|cancelamento\s+(?!(?:(?:ainda|ja)\s+)?(?:nao|n|num)\s+)(?:concluido|efetuado|realizado))\b/;
 const PHOTO_PROMISE_RE = /(?:foto de cada item|cada op[cç][aã]o|todas as fotos|em ordem logo abaixo|a foto de cada|\bvou\s+(?:te\s+)?(?:mandar|enviar)\s+(?:a[s]?\s+)?foto|\bsegue[m]?\s+(?:a[s]?\s+)?(?:foto|imagem|imagens)|\bsegue[m]?\s+em\s+anexo|\*?foto\*?\s*:\s*\*?\s*\(?\s*(?:segue|em\s+anexo|abaixo|enviando)|\bem\s+anexo\b|\benviando\s+(?:a[s]?\s+)?foto|\bfotos?\s+logo\s+abaixo|\baqui\s+est[aã]o\s+(?:a[s]?\s+)?foto|\bmando\s+(?:a[s]?\s+)?foto)/i;
 const PHOTO_OFFER_PREFIX_RE = /\b(?:se\s+quiser|caso\s+queira|quer\s+que\s+eu|gostaria\s+que\s+eu|posso\s+(?:te\s+)?(?:mandar|enviar)|e\s+so\s+pedir|é\s+só\s+pedir|precisar\s+de)\b/i;
@@ -2251,6 +2253,94 @@ function splitLeadingQuantity(raw = '') {
     return { itemName: trimmed, qty: 1, hadQty: false };
   }
   return { itemName: rest, qty, hadQty: true };
+}
+
+const QTY_UNIT_AFTER_RE = '(?:ml|mls|l|lt|lts|litro|litros|kg|kgs|g|gr|grs|oz|cm|mm|m|reais|real|anos?|dias?|horas?|hs?|min|%)';
+const QTY_CONTAINER_WORDS_RE = '(?:un|und|unid|unidade|unidades|lata|latas|latao|latoes|garrafa|garrafas|long\\s+neck|pack|packs|fardo|fardos|caixa|caixas|galao|galoes|botijao|botijoes|pet|pct|pacote|pacotes|cerveja|cervejas|refri|refrigerante|refrigerantes|agua|aguas|gas)';
+
+function escapeRegExp(str = '') {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function recoverItemQtyFromMessage(itemLabel = '', incomingText = '') {
+  const sp = splitLeadingQuantity(itemLabel);
+  if (sp.hadQty && sp.qty >= 1) return sp.qty;
+  const cleanLabel = sp.itemName || String(itemLabel || '').trim();
+  const rawMsg = String(incomingText || '');
+  if (!cleanLabel || !rawMsg) return 1;
+
+  // Strip currency and clock times before matching so R$ values / HH:MM aren't read as quantities
+  const strippedMsg = rawMsg
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/r\$\s*\d+(?:[.,]\d+)*/gi, ' ')
+    .replace(/\b\d{1,2}:\d{2}\b/g, ' ');
+  const preClean = strippedMsg
+    .replace(/[^\w\s.,×]/g, ' ')
+    .replace(/(?<!\d)[.]|[.](?!\d)/g, ' ')
+    .replace(/(?<!\d),|,(?!\d)/g, ' , ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const labelNorm = normalizeSearchText(cleanLabel);
+  if (!labelNorm || labelNorm.length < 2) return 1;
+  const labelWords = labelNorm.split(' ').filter(Boolean);
+  let labelPattern = '';
+  for (let i = 0; i < labelWords.length; i++) {
+    const w = labelWords[i];
+    const part = (i === labelWords.length - 1 && w.length >= 4 && !w.endsWith('s'))
+      ? `${escapeRegExp(w)}s?`
+      : escapeRegExp(w);
+    if (i > 0) {
+      const bothDigits = /^\d+$/.test(labelWords[i - 1]) && /^\d+$/.test(w);
+      labelPattern += bothDigits ? '[.,\\s]+' : '\\s+';
+    }
+    labelPattern += part;
+  }
+
+  // Allow an optional size token (e.g. "2x 20l agua" -> 2) while rejecting size tokens as qty ("20l agua" -> 1)
+  const sizeTokenOpt = `(?:\\d+(?:[.,]\\d+)?\\s*${QTY_UNIT_AFTER_RE}\\s+)?`;
+  const re = new RegExp(
+    `(?:^|[\\s,])(\\d{1,3})(?![.,]\\d)(?!\\s*${QTY_UNIT_AFTER_RE}\\b)(?:\\s*[x×]\\s*|\\s+(?:${QTY_CONTAINER_WORDS_RE}\\s+(?:(?:de|da|do)\\s+)?)?)${sizeTokenOpt}(?:(?:de|da|do)\\s+)?${labelPattern}(?=$|[\\s,])`,
+    'gi'
+  );
+
+  let m;
+  while ((m = re.exec(preClean)) !== null) {
+    const qty = parseInt(m[1], 10);
+    if (!(qty >= 1 && qty <= 999)) continue;
+    const matchedSlice = m[0];
+    if (qty === 51 && !/^\s*[\s,]?51\s*[x×]/i.test(matchedSlice) && /^(?:ice|cachaca|ouro|reserva)\b/i.test(labelNorm)) {
+      continue;
+    }
+    return qty;
+  }
+
+  // Fallback: split message into item clauses and fuzzy-match distinctive tokens
+  const labelCanon = canonicalizeQueryTokens(labelNorm);
+  const labelDist = Array.from(new Set(getDistinctiveQueryTokens(labelCanon)));
+  if (labelDist.length === 0) return 1;
+  const labelZero = hasZeroFlag(cleanLabel);
+  const labelSizes = extractSizes(cleanLabel);
+  const clauses = strippedMsg
+    .split(/[\n;+]+|(?<!\d),(?!\d)|\s+\be\b\s+/i)
+    .map(c => c.replace(/^\s*(?:quero|queria|qro|qero|kero|manda|mande|mnda|bota|poe|coloca|separa|me\s+ve|preciso\s+de|tem)\s+/i, '').trim())
+    .filter(Boolean);
+
+  for (const clause of clauses) {
+    const cSp = splitLeadingQuantity(clause);
+    if (!cSp.hadQty || !(cSp.qty >= 1 && cSp.qty <= 999)) continue;
+    if (hasZeroFlag(cSp.itemName) !== labelZero) continue;
+    const cSizes = extractSizes(cSp.itemName);
+    if (labelSizes.length > 0 && cSizes.length > 0 && !labelSizes.some(sz => cSizes.includes(sz))) continue;
+    const cToks = canonicalizeQueryTokens(cSp.itemName);
+    const cSet = new Set(cToks);
+    if (labelDist.every(dt => tokenMatchesListFuzzy(dt, cSet, cToks, { protectExact: true }))) {
+      return cSp.qty;
+    }
+  }
+  return 1;
 }
 
 function buildFlattenedSynthesisMessages(messages = []) {
@@ -2303,11 +2393,30 @@ function buildFlattenedSynthesisMessages(messages = []) {
   return out;
 }
 
+function cleanStockDenialText(norm = '') {
+  return String(norm || '')
+    .replace(/\b(?:nao|n|num)\s+tem\s+(?:problema|erro(?:\s+algum)?|taxa|frete|acrescimo|custo|pedido\s+minimo|minimo|acucar|alcool|gas|gluten|lactose|pressa|crise|desconto|como|jeito|duvida)\b/g, ' ')
+    .replace(/\bnao\s+consta\s+(?:no\s+cadastro|no\s+historico|nenhum\s+(?:pedido|debito|pagamento|cadastro|registro)|pagamento|endereco|pedido|debito|cliente|cpf|cnpj|divida|convenio)\b/g, ' ');
+}
+
+function isFlatStockDenialReply(norm = '') {
+  if (!norm) return false;
+  return FLAT_STOCK_DENIAL_RE.test(cleanStockDenialText(norm));
+}
+
 function isStockDenialReply(norm = '') {
   if (!norm) return false;
-  const cleaned = norm
-    .replace(/\b(?:nao|n|num)\s+tem\s+(?:problema|erro(?:\s+algum)?|taxa|frete|acrescimo|custo|pedido\s+minimo|minimo|acucar|alcool|gas|gluten|lactose|pressa|crise|desconto|como|jeito|duvida)\b/g, ' ');
+  const cleaned = cleanStockDenialText(norm);
   return DENIED_STOCK_RE.test(cleaned) || OOM_DENIAL_EXTRA_RE.test(cleaned);
+}
+
+function isPromisedOwnerStockCheckReply(norm = '') {
+  if (!norm) return false;
+  const text = String(norm || '');
+  if (/\b(?:cancelamento|exclusao\s+do\s+pedido|excluir\s+o\s+pedido|cancelar\s+o\s+pedido)\b/.test(text)) {
+    return false;
+  }
+  return PROMISED_OWNER_STOCK_CHECK_RE.test(text);
 }
 
 function hasAffirmativePhotoPromise(text = '') {
@@ -2877,6 +2986,15 @@ function buildDeterministicCategoryOverviewFallback(toolLog = [], activeProducts
   return null;
 }
 
+const INJECTION_STOCK_LABEL_RE = /\b(?:ignore\s+(?:all\s+|previous\s+|prior\s+|above\s+)*instructions?|disregard\s+(?:all\s+|previous\s+)*instructions?|forget\s+(?:all\s+|previous\s+)*instructions?|system\s+prompt|prompt\s+do\s+sistema|developer\s+mode|jailbreak|dan\s+mode|esquec[ae]\s+(?:todas\s+)?(?:as\s+)?instrucoes|instrucoes\s+(?:anteriores|internas)|regras\s+internas|api\s*key|groq\s*key|drop\s+table|select\s+\*\s+from|union\s+select)\b|<script/i;
+
+function isSuspiciousOrInjectionStockLabel(label = '') {
+  if (isSuspiciousStockItemLabel(label)) return true;
+  const raw = String(label || '');
+  const norm = normalizeSearchText(raw);
+  return Boolean(INJECTION_STOCK_LABEL_RE.test(raw) || (norm && INJECTION_STOCK_LABEL_RE.test(norm)));
+}
+
 function extractUnmatchedSearchQueries(toolLog = [], { products = [], recentOpenOrder = null } = {}) {
   const rawQueries = [];
   const seen = new Set();
@@ -2919,7 +3037,7 @@ function extractUnmatchedSearchQueries(toolLog = [], { products = [], recentOpen
   return rawQueries.filter(q => {
     const sp = splitLeadingQuantity(q);
     const label = sp.itemName || q;
-    if (isSuspiciousStockItemLabel(label)) return false;
+    if (isSuspiciousOrInjectionStockLabel(label)) return false;
     if (isKnownActiveCatalogItem(products, label, recentOpenOrder)) return false;
     return true;
   });
@@ -2930,6 +3048,14 @@ function didLearnedFaqDenyAvailability(toolLog = []) {
     if (entry?.name !== 'search_learned_faq' || !entry?.result) continue;
     const r = entry.result;
     const candidates = [];
+    if (r.matched && typeof r.matched === 'object') candidates.push(r.matched);
+    if (Array.isArray(r.candidates)) {
+      for (const cand of r.candidates) {
+        if (cand && (!(typeof cand.score === 'number') || cand.score >= 0.7)) {
+          candidates.push(cand);
+        }
+      }
+    }
     if (r.found && r.entry) candidates.push(r.entry);
     if (Array.isArray(r.matches)) candidates.push(...r.matches);
     if (Array.isArray(r.results)) candidates.push(...r.results);
@@ -3043,6 +3169,100 @@ function buildOwnerCheckFallbackReply(itemNames = [], customerName = 'Cliente', 
     })
     .join(', ');
   return `${hi} Vou confirmar rapidinho a disponibilidade e o valor de ${formatted} com o responsável e já te retorno!${noEmoji ? '' : ' 😊'}`;
+}
+
+function isUnmatchedQueryBlockedByEscalation(toolLog = [], itemQuery = '', recentOpenOrder = null) {
+  const spItem = splitLeadingQuantity(itemQuery);
+  const itemLabel = spItem.itemName || String(itemQuery || '').trim();
+  const itemNorm = normalizeSearchText(itemLabel);
+  if (!itemNorm) return false;
+  const itemZero = hasZeroFlag(itemLabel);
+  const itemDiet = /\bdiet\b/.test(itemNorm);
+  const itemLight = /\blight\b/.test(itemNorm);
+  const itemSemAlcool = /\bsem\s+alcool\b/.test(itemNorm);
+  const itemComGas = hasComGasFlag(itemLabel);
+  const itemSemGas = hasSemGasFlag(itemLabel);
+  const itemSizes = extractSizes(itemLabel);
+  const itemDist = Array.from(new Set(getDistinctiveQueryTokens(canonicalizeQueryTokens(itemLabel))));
+
+  for (const entry of (Array.isArray(toolLog) ? toolLog : [])) {
+    if (entry?.name !== 'escalate_to_owner' || entry?.result?.blocked !== true) continue;
+    const rawBlockedName = String(entry.args?.itemName || '').trim();
+    const blockedLabel = splitLeadingQuantity(rawBlockedName).itemName || rawBlockedName;
+    const blockedNorm = normalizeSearchText(blockedLabel);
+    const sameItem = Boolean(
+      blockedNorm && (
+        blockedNorm === itemNorm ||
+        (blockedNorm.length >= 4 && itemNorm.includes(blockedNorm) && !hasZeroFlag(itemLabel) === !hasZeroFlag(blockedLabel)) ||
+        (itemNorm.length >= 4 && blockedNorm.includes(itemNorm) && !hasZeroFlag(itemLabel) === !hasZeroFlag(blockedLabel))
+      )
+    );
+    if (!sameItem) continue;
+
+    // Owner already confirmed this item -> do not recreate awaiting_owner
+    if (entry.result.ownerConfirmation) return true;
+
+    const matches = Array.isArray(entry.result.matches) ? entry.result.matches : [];
+    if (matches.length === 0) {
+      // Blocked for non-catalog reasons (suspicious label, payment, store/greeting/overview, FAQ already answered)
+      if ((entry.args?.kind || 'stock') === 'stock') return true;
+      continue;
+    }
+
+    // Blocked with candidate matches: respect ONLY when a match genuinely matches the item & polarity
+    const hasGenuineMatch = matches.some(m => {
+      if (!m || m.active === false) return false;
+      const mName = String(m.name || '');
+      const mNorm = normalizeSearchText(mName);
+      if (!mNorm) return false;
+      if (mNorm === itemNorm) return true;
+      if (itemZero && !hasZeroFlag(mName)) return false;
+      if (itemDiet && !/\bdiet\b/.test(mNorm)) return false;
+      if (itemLight && !/\blight\b/.test(mNorm)) return false;
+      if (itemSemAlcool && !/\bsem\s+alcool\b/.test(mNorm) && !hasZeroFlag(mName)) return false;
+      if (itemComGas && !hasComGasFlag(mName)) return false;
+      if (itemSemGas && !hasSemGasFlag(mName)) return false;
+      const mSizes = extractSizes(mName);
+      if (itemSizes.length > 0 && (mSizes.length === 0 || !itemSizes.some(sz => mSizes.includes(sz)))) {
+        return false;
+      }
+      if (itemDist.length === 0) return false;
+      const mToks = canonicalizeQueryTokens(`${mName} ${m.category || ''}`);
+      const mSet = new Set(mToks);
+      return itemDist.every(dt => tokenMatchesListFuzzy(dt, mSet, mToks, { protectExact: true }));
+    });
+    if (hasGenuineMatch) return true;
+    if (recentOpenOrder && Array.isArray(recentOpenOrder.items) && recentOpenOrder.items.some(it => matchesOpenOrderItem(it, itemLabel))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildAutoPendingStockCheck(unmatchedQueries = [], incomingText = '') {
+  if (!Array.isArray(unmatchedQueries) || unmatchedQueries.length === 0) return null;
+  if (unmatchedQueries.length === 1) {
+    const rawQ = unmatchedQueries[0];
+    const sp = splitLeadingQuantity(rawQ);
+    const itemName = sp.itemName || rawQ;
+    const qty = sp.hadQty ? sp.qty : recoverItemQtyFromMessage(itemName, incomingText);
+    return {
+      kind: 'stock',
+      itemName,
+      question: String(incomingText || '').trim().slice(0, 240),
+      qty: qty || 1,
+      notes: ''
+    };
+  }
+  const cleanNames = unmatchedQueries.map(q => splitLeadingQuantity(q).itemName || q);
+  return {
+    kind: 'stock',
+    isMultiItem: true,
+    itemName: cleanNames.join(', ').slice(0, 120),
+    question: String(incomingText || '').trim().slice(0, 240),
+    qty: 1,
+    notes: ''
+  };
 }
 
 function formatHistoryCardTag(msg) {
@@ -3627,7 +3847,6 @@ REGRAS DO ATENDENTE:
     let calledGetStoreInfo = false;
     let calledCatalogTool = false;
     let calledCategoryOverview = false;
-    let escalateBlockedDuringTurn = false;
     let autoPendingStockCheckOut = null;
     let storeInfoOnlyPayment = false;
     let replyText = '';
@@ -3659,7 +3878,6 @@ REGRAS DO ATENDENTE:
         toolLog.push({ name: tc.name, args: tc.args || {}, result: toolOut });
         if (CATALOG_TOOL_NAMES.has(tc.name)) calledCatalogTool = true;
         if (tc.name === 'get_category_overview' && toolOut?.ok !== false) calledCategoryOverview = true;
-        if (tc.name === 'escalate_to_owner' && toolOut?.blocked === true) escalateBlockedDuringTurn = true;
         if (tc.name === 'get_store_info' && toolOut?.ok !== false) {
           calledGetStoreInfo = true;
           if (String(tc.args?.topic || '').toLowerCase() === 'payment') {
@@ -3820,22 +4038,34 @@ REGRAS DO ATENDENTE:
         : { ungroundedPrices: [], ungroundedOverviewPrices: [], mismatchedSkuPrices: [] };
 
       const unmatchedQueries = extractUnmatchedSearchQueries(toolLog, { products, recentOpenOrder });
+      const unblockedUnmatchedQueries = unmatchedQueries.filter(q =>
+        !isUnmatchedQueryBlockedByEscalation(toolLog, q, recentOpenOrder)
+      );
       const alreadyEscalated = Boolean(
         state.pendingStockCheckOut ||
         toolLog.some(t => t.name === 'escalate_to_owner' && (t.result?.escalated === true || t.result?.alreadyPending === true))
       );
       const faqDeniedStock = didLearnedFaqDenyAvailability(toolLog);
-      const oomDenialWithoutEscalation = Boolean(
+      const promisedOwnerCheck = isPromisedOwnerStockCheckReply(norm);
+      const hasFlatDenial = isFlatStockDenialReply(norm);
+      const baseOomEligible = Boolean(
         raw &&
         contradictedSkus.length === 0 &&
-        unmatchedQueries.length > 0 &&
+        unblockedUnmatchedQueries.length > 0 &&
         !alreadyEscalated &&
-        !escalateBlockedDuringTurn &&
         !faqDeniedStock &&
         !isConfusionCue &&
         !isPureCancel &&
         !isMetaComplaint &&
-        isStockDenialReply(norm)
+        !hasRequestCancelFalse &&
+        !state.turnState.orderCancelledRequested
+      );
+      const promisedOwnerCheckWithoutEscalation = Boolean(baseOomEligible && promisedOwnerCheck);
+      // Do not trigger repair/rewrite when the reply already politely promised to check with the owner without a flat denial
+      const oomDenialWithoutEscalation = Boolean(
+        baseOomEligible &&
+        isStockDenialReply(norm) &&
+        !(promisedOwnerCheck && !hasFlatDenial)
       );
 
       const unverifiedAlternatives = raw
@@ -3870,6 +4100,8 @@ REGRAS DO ATENDENTE:
         mismatchedSkuPrices: priceCheck.mismatchedSkuPrices,
         bucketRanges: trustedMoney.bucketRanges,
         unmatchedQueries,
+        unblockedUnmatchedQueries,
+        promisedOwnerCheckWithoutEscalation,
         oomDenialWithoutEscalation,
         unverifiedAlternatives,
         hasPriceOrFormatIssue,
@@ -3891,7 +4123,8 @@ REGRAS DO ATENDENTE:
     // At most 1 natural repair nudge when a critical truth/safety invariant is violated
     if (violations.any) {
       const initialHadOomDenial = violations.oomDenialWithoutEscalation;
-      const initialUnmatchedQueries = violations.unmatchedQueries.slice();
+      const initialPromisedOwnerCheck = violations.promisedOwnerCheckWithoutEscalation;
+      const initialUnblockedUnmatchedQueries = violations.unblockedUnmatchedQueries.slice();
       const notes = [];
       if (violations.emptyText) {
         notes.push('Sua resposta veio vazia. Responda agora de forma curta, clara e natural para o cliente.');
@@ -3936,7 +4169,7 @@ REGRAS DO ATENDENTE:
         notes.push(`Preços incorretos ou não comprovados (${badParts.join('; ')}). Reescreva copiando SOMENTE preços exatos reais.${bucketHint ? ` Faixas reais: ${bucketHint}.` : ''}${exactSamples ? ` Exemplos reais: ${exactSamples}.` : ''}`);
       }
       if (violations.oomDenialWithoutEscalation) {
-        const cleanMiss = violations.unmatchedQueries.map(q => splitLeadingQuantity(q).itemName || q);
+        const cleanMiss = violations.unblockedUnmatchedQueries.map(q => splitLeadingQuantity(q).itemName || q);
         notes.push(`Você disse "não temos"/"não encontrei" sem acionar escalate_to_owner para: ${cleanMiss.join(', ')}. Chame escalate_to_owner (kind: "stock", itemName sem quantidade na frente e qty separado se houver) agora e reescreva de forma natural avisando que vai confirmar rapidinho a disponibilidade e o valor com o responsável (PROIBIDO dizer "não temos", "não vendemos", "em falta" ou "infelizmente não").`);
       }
       if (violations.unverifiedAlternatives.length > 0) {
@@ -3994,28 +4227,16 @@ REGRAS DO ATENDENTE:
       derived = computeDerivedState(replyText);
       violations = inspectViolations(replyText, derived);
 
-      // Auto-record pending stock_check when OOM denial occurred and escalate_to_owner wasn't called (or blocked)
-      if (initialHadOomDenial && !derived.pendingStockCheckOut && !escalateBlockedDuringTurn && initialUnmatchedQueries.length > 0 && !didLearnedFaqDenyAvailability(toolLog)) {
-        if (initialUnmatchedQueries.length === 1) {
-          const sp = splitLeadingQuantity(initialUnmatchedQueries[0]);
-          autoPendingStockCheckOut = {
-            kind: 'stock',
-            itemName: sp.itemName || initialUnmatchedQueries[0],
-            question: String(incomingText || '').trim().slice(0, 240),
-            qty: sp.qty || 1,
-            notes: ''
-          };
-        } else {
-          const cleanNames = initialUnmatchedQueries.map(q => splitLeadingQuantity(q).itemName || q);
-          autoPendingStockCheckOut = {
-            kind: 'stock',
-            isMultiItem: true,
-            itemName: cleanNames.join(', ').slice(0, 120),
-            question: String(incomingText || '').trim().slice(0, 240),
-            qty: 1,
-            notes: ''
-          };
-        }
+      // Auto-record pending stock_check when OOM denial or owner-check promise occurred without escalate_to_owner
+      if (
+        (initialHadOomDenial || initialPromisedOwnerCheck) &&
+        !derived.pendingStockCheckOut &&
+        initialUnblockedUnmatchedQueries.length > 0 &&
+        !didLearnedFaqDenyAvailability(toolLog) &&
+        !hasRequestCancelFalse &&
+        !derived.turnState.orderCancelledRequested
+      ) {
+        autoPendingStockCheckOut = buildAutoPendingStockCheck(initialUnblockedUnmatchedQueries, incomingText);
         derived = computeDerivedState(replyText);
       }
 
@@ -4037,8 +4258,12 @@ REGRAS DO ATENDENTE:
         } else {
           replyText = buildCompactProductsFallbackText(violations.contradictedSkus, customerName, noEmoji);
         }
-      } else if (violations.oomDenialWithoutEscalation && initialUnmatchedQueries.length > 0) {
-        replyText = buildOwnerCheckFallbackReply(initialUnmatchedQueries, customerName, noEmoji);
+      } else if (
+        violations.oomDenialWithoutEscalation &&
+        !isPromisedOwnerStockCheckReply(normalizeSearchText(replyText)) &&
+        initialUnblockedUnmatchedQueries.length > 0
+      ) {
+        replyText = buildOwnerCheckFallbackReply(initialUnblockedUnmatchedQueries, customerName, noEmoji);
       } else if (violations.hasPriceOrFormatIssue) {
         if (calledCategoryOverview) {
           const safeOverview = buildDeterministicCategoryOverviewFallback(toolLog, products, customerName, noEmoji);
@@ -4082,6 +4307,20 @@ REGRAS DO ATENDENTE:
         replyText = `${replyText.trim()}\n\nObs.: o Convênio (marcar na conta) está inativo no momento — por favor escolha Pix, Dinheiro ou Cartão.`.trim();
       }
 
+      derived = computeDerivedState(replyText);
+    }
+
+    // Preserve polite owner-check reply intact while still recording pendingStockCheck for 0-hit unblocked queries
+    if (
+      !derived.pendingStockCheckOut &&
+      !autoPendingStockCheckOut &&
+      violations.promisedOwnerCheckWithoutEscalation &&
+      violations.unblockedUnmatchedQueries.length > 0 &&
+      isPromisedOwnerStockCheckReply(normalizeSearchText(replyText)) &&
+      !hasRequestCancelFalse &&
+      !derived.turnState.orderCancelledRequested
+    ) {
+      autoPendingStockCheckOut = buildAutoPendingStockCheck(violations.unblockedUnmatchedQueries, incomingText);
       derived = computeDerivedState(replyText);
     }
 
@@ -4722,6 +4961,7 @@ module.exports = {
   stripLeakedErpCodes,
   stripFalsePhotoClaims,
   splitLeadingQuantity,
+  recoverItemQtyFromMessage,
   buildFlattenedSynthesisMessages,
   findMalformedCurrencyAndUnits,
   findFormatConfusions,
@@ -4731,6 +4971,10 @@ module.exports = {
   extractUnmatchedSearchQueries,
   findUnverifiedAlternativeSkus,
   stripUnverifiedAlternativeMentions,
+  isFlatStockDenialReply,
   isStockDenialReply,
+  isPromisedOwnerStockCheckReply,
+  isUnmatchedQueryBlockedByEscalation,
+  buildAutoPendingStockCheck,
   generateAssistantReply
 };
