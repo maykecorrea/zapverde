@@ -919,6 +919,58 @@ function stripInternalProductIds(text = '') {
     .trim();
 }
 
+function normalizeWhatsAppFormatting(text = '') {
+  const raw = String(text || '');
+  if (!raw) return '';
+  return raw
+    .replace(/[\u202f\u00a0]/g, ' ')
+    .replace(/(?<!\*)\*\*([^*\n]+?)\*\*(?!\*)/g, (full, inner) => {
+      const trimmed = inner.trim();
+      if (!trimmed) return full;
+      const lead = inner.match(/^\s*/)[0];
+      const trail = inner.match(/\s*$/)[0];
+      return `${lead}*${trimmed}*${trail}`;
+    });
+}
+
+const SAFE_NON_ERP_CODE_LINE_RE = /\b(?:pix|pedido|rastreio|retirada|verifica[cç][aã]o|confirma[cç][aã]o|seguran[cç]a|cupom|voucher|desconto|barras?|nota\s+fiscal|nf-?e?|#)\b/i;
+
+function stripLeakedErpCodes(text = '') {
+  const raw = String(text || '');
+  if (!raw) return '';
+  return raw
+    .split(/\r?\n/)
+    .map(line => {
+      let out = line
+        // Parenthesized/bracketed ERP codes: (código 1800), (Cód: 1800), [Cód. 1800]
+        .replace(/[ \t]*\(\s*c[oó]d(?:igo)?\.?\s*[:.]?\s*(?!000201\d{4,})\d{1,8}\s*\)/gi, '')
+        .replace(/[ \t]*\[\s*c[oó]d(?:igo)?\.?\s*[:.]?\s*(?!000201\d{4,})\d{1,8}\s*\]/gi, '')
+        // Abbreviated "Cód." / "Cód:" / "Cod." ERP codes (not "#001", not "Cód. Pix")
+        .replace(/[ \t]*[-–—|,;]?[ \t]*\bc[oó]d\.\s*(?!#|\s*pix\b)\d{1,8}\b/gi, '')
+        .replace(/[ \t]*[-–—|,;]?[ \t]*\bc[oó]d\s*:\s*(?!#|\s*pix\b)(?!000201\d{4,})\d{1,8}\b/gi, '')
+        .replace(/[ \t]*[-–—|,;][ \t]*\bc[oó]d\s+(?!#|\s*pix\b)\d{1,8}\b/gi, '');
+
+      // Unparenthesized "código 1800" only on lines without Pix/pedido/rastreio/# context
+      if (!SAFE_NON_ERP_CODE_LINE_RE.test(out)) {
+        out = out
+          .replace(/[ \t]*[-–—|,;]?[ \t]*\bc[oó]digo\s*[:.]?\s*(?!#)(?!000201\d{4,})\d{1,6}\b/gi, '');
+      }
+
+      // Clean up dangling separators, empty parens, and punctuation spacing
+      return out
+        .replace(/[ \t]+\(\s*\)/g, '')
+        .replace(/[ \t]+\[\s*\]/g, '')
+        .replace(/[ \t]+([.,;:!?])/g, '$1')
+        .replace(/([-–—|])[ \t]+([-–—|])/g, '$1')
+        .replace(/[ \t]+[-–—|][ \t]*$/g, '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/[ \t]+$/g, '');
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 module.exports = {
   normalizeSearchText,
   splitGluedTokens,
@@ -939,5 +991,7 @@ module.exports = {
   phonesMatchBR,
   GROUPED_PHOTO_PROMISE_RE,
   stripInternalProductIds,
+  normalizeWhatsAppFormatting,
+  stripLeakedErpCodes,
   stripEmojisPreserveLines
 };

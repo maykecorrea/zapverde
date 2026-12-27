@@ -58,20 +58,28 @@ const LEARNED_FAQ_STOP = new Set([
   'esta', 'eh', 'sao', 'fica', 'faz', 'fazer', 'manda', 'quero', 'gostaria', 'preciso', 'como', 'onde', 'quando'
 ]);
 
+const ZERO_HIT_ACTION_DIRECTIVE = 'NÃO diga "não temos"/"não vendemos"/"esgotado". Se o cliente pediu este item, chame escalate_to_owner (kind="stock", itemName=<item sem qtd>, qty=<qtd>) para confirmar com o responsável. NUNCA sugira marca, sabor ou versão zero alternativa que não tenha sido retornada por search_catalog.';
+
+const CATEGORY_GROUNDING_RULE = 'COPIE APENAS nomes, tamanhos e preços R$ EXATOS listados. NUNCA agrupe preços distintos nem invente volumes (Garrafa 600ml ≠ Long Neck 269–355ml). Se houver omittedCount, cite só priceRange ou chame search_catalog.';
+
+const ALL_CATEGORIES_GROUNDING_RULE = 'COPIE APENAS categorias, contagens e faixas priceRange (R$) EXATAS retornadas acima. Para listar produtos e preços individuais de uma categoria, chame get_category_overview com category ou search_catalog.';
+
+const LEADING_QTY_UNIT_BLOCK_RE = /^(?:l|lt|lts|litro|litros|ml|mls|mililitros?|kg|kgs|kilo|kilos|quilo|quilos|g|gr|grs|grama|gramas|cm|mm|m|mt|mts|metro|metros|oz|lb|pol|real|reais|r\$|anos?|h|hs|hrs?|horas?|min|mins|minutos?|dias?|vez|vezes)\b/i;
+
 const AI_TOOL_DEFINITIONS = Object.freeze([
   {
     type: 'function',
     function: {
       name: 'search_catalog',
-      description: 'Busca produtos ativos no catálogo. Use `queries` para pesquisar vários itens em 1 chamada.',
+      description: 'Busca produtos ativos no catálogo. Para mensagens com vários itens (ex.: "2 coca 2l, 1 gas p13 e 2 budweiser"), envie TODOS em UMA ÚNICA chamada via `queries: ["coca 2l", "gas p13", "budweiser"]` (nunca 1 rodada por item).',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Termo de busca (ex.: "coca 2l", "heineken zero", "gas p13").' },
+          query: { type: 'string', description: 'Termo de busca único (ex.: "coca 2l", "heineken zero", "gas p13").' },
           queries: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Lista de itens para busca simultânea (ex.: ["coca 2l", "gas p13", "budweiser"]).'
+            description: 'Lista obrigatória para busca simultânea de vários itens em 1 chamada (ex.: ["coca 2l", "gas p13", "budweiser"]).'
           },
           category: { type: 'string', description: 'Filtro opcional de categoria (Cerveja, Refrigerante, Água, Gás, etc.).' },
           brand: { type: 'string', description: 'Filtro opcional de marca.' },
@@ -90,7 +98,7 @@ const AI_TOOL_DEFINITIONS = Object.freeze([
     type: 'function',
     function: {
       name: 'get_category_overview',
-      description: 'Resumo completo do catálogo ou de uma categoria (total, marcas, formatos, faixas de preço e destaques).',
+      description: 'Resumo grounded do catálogo ou de uma categoria (formatos distintos, faixas priceRange em R$, marcas e amostras com nome, tamanho e preço R$ exatos). Use search_catalog para listar todos os SKUs de um formato/marca.',
       parameters: {
         type: 'object',
         properties: {
@@ -173,8 +181,8 @@ const AI_TOOL_DEFINITIONS = Object.freeze([
         required: ['kind', 'itemName'],
         properties: {
           kind: { type: 'string', enum: ['stock', 'faq'] },
-          itemName: { type: 'string', description: 'Nome do produto ausente ou dúvida objetiva.' },
-          qty: { type: 'integer' },
+          itemName: { type: 'string', description: 'Nome do produto ausente sem quantidade no início (ex.: "budweiser" com qty: 2) ou dúvida objetiva.' },
+          qty: { type: 'integer', description: 'Quantidade solicitada (ex.: para "2 budweiser", passe itemName: "budweiser" e qty: 2).' },
           notes: { type: 'string' }
         }
       }
@@ -243,17 +251,91 @@ function hasPhotoUrl(product) {
   return Boolean(product && typeof product.imageUrl === 'string' && product.imageUrl.trim());
 }
 
+function extractDisplaySize(name = '') {
+  const sizes = extractSizes(name);
+  if (sizes.length > 0) {
+    return sizes[0].replace(/^(\d+(?:\.\d+)?)l$/i, (_, n) => `${n.replace('.', ',')}L`);
+  }
+  return '';
+}
+
+function toOverviewSample(p, { includeId = true, includeRawPrice = false, includeHasPhoto = false } = {}) {
+  const priceVal = parseMoneyVal(p?.price || '');
+  const pixVal = parseMoneyVal(p?.pixPrice || '');
+  const size = extractDisplaySize(p?.name || '');
+  const out = {};
+  if (includeId) out.id = String(p.id);
+  out.name = String(p.name || '');
+  if (size) out.size = size;
+  out.priceFormatted = priceVal > 0 ? `R$ ${formatMoneyPtBr(priceVal)}` : 'Sob consulta';
+  if (includeRawPrice) out.price = String(p.price || '');
+  if (pixVal > 0 && Math.abs(pixVal - priceVal) >= 0.009) {
+    out.pixFormatted = `R$ ${formatMoneyPtBr(pixVal)}`;
+  }
+  if (p.availability && p.availability !== 'disponivel') {
+    out.availability = String(p.availability);
+  }
+  if (includeHasPhoto) out.hasPhoto = hasPhotoUrl(p);
+  return out;
+}
+
+function splitLeadingStockQty(rawName = '', parsedQty = null) {
+  const cleanName = String(rawName || '').trim();
+  const baseQty = parsedQty && parsedQty > 0 ? Math.min(999, parsedQty) : null;
+  if (!cleanName || (baseQty !== null && baseQty !== 1)) {
+    return { itemName: cleanName, qty: baseQty };
+  }
+
+  // Explicit multiplier/unit prefix: "3x skoll", "3 x skoll", "3× skoll", "2 un budweiser", "12 unid. skol"
+  const explicitMatch = cleanName.match(/^(\d{1,3})\s*(?:([x×])\s+|\s+(?:un|und|unid|unidade|unidades)\.?\s+)(.+)$/i);
+  if (explicitMatch) {
+    const leadQty = parseInt(explicitMatch[1], 10);
+    const rest = explicitMatch[3].trim();
+    if (leadQty >= 1 && leadQty <= 999 && rest.length >= 2) {
+      return { itemName: rest, qty: leadQty };
+    }
+  }
+
+  // Bare leading integer qty: "2 budweiser", "12 corona"
+  // Protect size tokens ("20l agua", "2l coca", "600ml cerveja", "13kg gas", "2 l coca", "13 kg gas", "51 ice", "600 brahma")
+  const bareMatch = cleanName.match(/^(\d{1,2})\s+(.+)$/);
+  if (bareMatch) {
+    const leadQty = parseInt(bareMatch[1], 10);
+    const rest = bareMatch[2].trim();
+    const restNorm = normalizeSearchText(rest);
+    if (
+      leadQty >= 1 &&
+      leadQty <= 99 &&
+      rest.length >= 2 &&
+      !LEADING_QTY_UNIT_BLOCK_RE.test(restNorm) &&
+      !(leadQty === 51 && /^(?:ice|gold|limao|mel|assinatura|reserva|cachaca)\b/.test(restNorm))
+    ) {
+      return { itemName: rest, qty: leadQty };
+    }
+  }
+
+  return { itemName: cleanName, qty: baseQty };
+}
+
 function toCompactToolProduct(p) {
   const desc = getCleanDescription(p);
+  const priceVal = parseMoneyVal(p?.price || '');
+  const pixVal = parseMoneyVal(p?.pixPrice || '');
+  const size = extractDisplaySize(p?.name || '');
   const out = {
     id: String(p.id),
     name: String(p.name || ''),
     category: String(p.category || 'Produto'),
     price: String(p.price || ''),
+    priceFormatted: priceVal > 0 ? `R$ ${formatMoneyPtBr(priceVal)}` : 'Sob consulta',
     pixPrice: String(p.pixPrice || ''),
     availability: String(p.availability || 'disponivel'),
     hasPhoto: hasPhotoUrl(p)
   };
+  if (size) out.size = size;
+  if (pixVal > 0 && Math.abs(pixVal - priceVal) >= 0.009) {
+    out.pixFormatted = `R$ ${formatMoneyPtBr(pixVal)}`;
+  }
   if (desc) out.description = desc;
   if (p.checkoutUrl && String(p.checkoutUrl).trim()) {
     out.checkoutUrl = String(p.checkoutUrl).trim();
@@ -688,6 +770,82 @@ function matchesOwnerConfirmedItem(rawName = '', check = null) {
   return hits >= Math.min(itemToks.length, 2);
 }
 
+function pickBucketSamples(items = [], maxSamples = 3) {
+  if (!Array.isArray(items) || items.length <= maxSamples) return items.slice();
+  const priced = [];
+  const unpriced = [];
+  for (const p of items) {
+    if (parseMoneyVal(p?.price || '') > 0) priced.push(p);
+    else unpriced.push(p);
+  }
+  priced.sort((a, b) => {
+    const diff = parseMoneyVal(a.price) - parseMoneyVal(b.price);
+    if (diff !== 0) return diff;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR');
+  });
+
+  if (priced.length === 0) return unpriced.slice(0, maxSamples);
+  if (priced.length <= maxSamples) {
+    return [...priced, ...unpriced.slice(0, maxSamples - priced.length)];
+  }
+
+  const picked = [];
+  const usedIds = new Set();
+  const usedBrands = new Set();
+  const push = (p) => {
+    if (!p || usedIds.has(p.id)) return false;
+    usedIds.add(p.id);
+    const br = normalizeSearchText(detectDisplayBrand(p) || '');
+    if (br) usedBrands.add(br);
+    picked.push(p);
+    return true;
+  };
+
+  push(priced[0]);
+  let highIdx = priced.length - 1;
+  const maxP = parseMoneyVal(priced[highIdx].price);
+  for (let i = priced.length - 1; i >= 1; i--) {
+    if (Math.abs(parseMoneyVal(priced[i].price) - maxP) < 0.001) {
+      const br = normalizeSearchText(detectDisplayBrand(priced[i]) || '');
+      if (br && !usedBrands.has(br)) { highIdx = i; break; }
+    } else break;
+  }
+  const highItem = priced[highIdx];
+  const highBrand = normalizeSearchText(detectDisplayBrand(highItem) || '');
+
+  const needMid = Math.max(0, maxSamples - 2);
+  for (let m = 1; m <= needMid; m++) {
+    const targetIdx = Math.round((m * (priced.length - 1)) / (needMid + 1));
+    let chosen = null;
+    for (let offset = 0; offset < priced.length; offset++) {
+      for (const idx of [targetIdx + offset, targetIdx - offset]) {
+        if (idx <= 0 || idx >= priced.length || idx === highIdx) continue;
+        const cand = priced[idx];
+        if (usedIds.has(cand.id)) continue;
+        const br = normalizeSearchText(detectDisplayBrand(cand) || '');
+        if (!usedBrands.has(br) && br !== highBrand) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (chosen) break;
+    }
+    if (!chosen) {
+      for (let offset = 0; offset < priced.length; offset++) {
+        for (const idx of [targetIdx + offset, targetIdx - offset]) {
+          if (idx <= 0 || idx >= priced.length || idx === highIdx) continue;
+          const cand = priced[idx];
+          if (!usedIds.has(cand.id)) { chosen = cand; break; }
+        }
+        if (chosen) break;
+      }
+    }
+    if (chosen) push(chosen);
+  }
+  push(highItem);
+  return picked;
+}
+
 function buildCategoryFormatBuckets(mapCandidates, catTarget) {
   const catNorm = normalizeSearchText(catTarget);
   const isBeerCat = /cervej|chopp|beer/.test(catNorm);
@@ -699,11 +857,11 @@ function buildCategoryFormatBuckets(mapCandidates, catTarget) {
   let displayOrder;
   if (isBeerCat) {
     formatDefs = [
-      { key: 'pack', label: 'Pack c/18 latas', match: (n) => hasPackFlagLocal(n) },
+      { key: 'pack', label: 'Pack/Fardo', match: (_n, _ml, raw) => hasPackFlagLocal(raw) },
       { key: 'barril', label: 'Barril 5L', match: (n) => /\bbarril\b/.test(n) },
       { key: 'litrao', label: 'Litrão 1L', match: (n, ml) => hasLitraoFlag(n) || (ml >= 990 && ml <= 1050) },
       { key: '600ml', label: 'Garrafa 600ml', match: (_n, ml) => ml >= 590 && ml <= 610 },
-      { key: 'long_neck', label: 'Long Neck', match: (n) => hasLongNeckFlag(n) && !/\b(beats|beeats)\b/.test(n) },
+      { key: 'long_neck', label: 'Long Neck (269–355ml)', match: (n, ml) => hasLongNeckFlag(n) && !/\b(beats|beeats)\b/.test(n) && !(ml >= 550 && ml < 999999) },
       { key: 'beats', label: 'Skol Beats 269ml', match: (n) => /\b(beats|beeats|caipi\s+beats)\b/.test(n) },
       { key: 'latao', label: 'Latão 473ml/550ml', match: (_n, ml, raw) => /\blat[aã]o\b/i.test(raw) || (ml >= 470 && ml <= 560) },
       { key: '350ml', label: 'Lata 350ml', match: (_n, ml) => ml >= 340 && ml <= 360 },
@@ -782,18 +940,20 @@ function buildCategoryFormatBuckets(mapCandidates, catTarget) {
     const b = buckets.get(key);
     if (!b || b.items.length === 0) continue;
     const prices = b.items.map(p => parseMoneyVal(p.price)).filter(v => v > 0).sort((x, y) => x - y);
-    const brands = [];
-    for (const p of b.items) {
-      const br = detectDisplayBrand(p);
-      if (br && !brands.includes(br)) brands.push(br);
-    }
+    const minFormatted = prices.length > 0 ? `R$ ${formatMoneyPtBr(prices[0])}` : null;
+    const maxFormatted = prices.length > 0 ? `R$ ${formatMoneyPtBr(prices[prices.length - 1])}` : null;
+    const priceRange = prices.length > 0
+      ? { minFormatted, maxFormatted }
+      : null;
+    const picked = pickBucketSamples(b.items, 3);
+    const omittedCount = Math.max(0, b.items.length - picked.length);
     out.push({
       key: b.key,
       label: b.label,
       count: b.items.length,
-      minPrice: prices.length > 0 ? formatMoneyPtBr(prices[0]) : null,
-      maxPrice: prices.length > 0 ? formatMoneyPtBr(prices[prices.length - 1]) : null,
-      brands: brands.slice(0, 8)
+      priceRange,
+      samples: picked.map(p => toOverviewSample(p, { includeId: false, includeRawPrice: false, includeHasPhoto: false })),
+      ...(omittedCount > 0 ? { omittedCount } : {})
     });
   }
   return out;
@@ -899,8 +1059,9 @@ function createToolExecutor(ctx = {}) {
       const sliced = deduped.slice(0, clampedLimit);
       recordSeen(sliced);
       turnState.lastSearchResults = deduped.slice(0, MAX_SEARCH_LIMIT);
-      return {
-        query: [category, brand, size, ...flagList].filter(Boolean).join(' '),
+      const queryLabel = [category, brand, size, ...flagList].filter(Boolean).join(' ');
+      const out = {
+        query: queryLabel,
         results: sliced.map(toCompactToolProduct),
         totalMatches: deduped.length,
         isOutOfMenu: deduped.length === 0,
@@ -909,6 +1070,11 @@ function createToolExecutor(ctx = {}) {
         unmatchedGasModifier: null,
         excludedVariantCounts: {}
       };
+      if (deduped.length === 0) {
+        out.unmatchedQueries = queryLabel ? [queryLabel] : [];
+        out.nextAction = ZERO_HIT_ACTION_DIRECTIVE;
+      }
+      return out;
     }
 
     // Build combined query string for strict retrieval (preserves typos, out-of-menu detection, gas/size hints)
@@ -955,18 +1121,43 @@ function createToolExecutor(ctx = {}) {
       excludedVariantCounts: ret.excludedVariantCounts || {}
     };
 
+    const unmatchedQueries = [];
+    const seenUnmatched = new Set();
+    const addUnmatched = (label) => {
+      const txt = String(label || '').trim();
+      const k = normalizeSearchText(txt);
+      if (k && !seenUnmatched.has(k)) {
+        seenUnmatched.add(k);
+        unmatchedQueries.push(txt);
+      }
+    };
+
     // Enrich single multi-segment free-text query with analyzeRequestedItemsAgainstCatalog
     if (cleanQuery && splitMultiItemQuery(cleanQuery).length >= 2) {
       const analysis = analyzeRequestedItemsAgainstCatalog(activeProducts, { incomingText: cleanQuery, history: [] });
       if (analysis && Array.isArray(analysis.items) && analysis.items.length >= 2) {
         recordSeen(analysis.allCandidates || []);
-        res.multiItems = analysis.items.map(it => ({
-          requested: it.requested,
-          status: it.status,
-          isOutOfMenu: Boolean(it.isOutOfMenu),
-          matches: deduplicateIdenticalSkus(it.matches || []).slice(0, 4).map(toCompactToolProduct)
-        }));
+        res.multiItems = analysis.items.map(it => {
+          const matches = deduplicateIdenticalSkus(it.matches || []).slice(0, 4).map(toCompactToolProduct);
+          const isMissing = matches.length === 0 || Boolean(it.isOutOfMenu) || it.status === 'not_found';
+          if (isMissing) addUnmatched(it.requested);
+          return {
+            requested: it.requested,
+            status: it.status,
+            isOutOfMenu: Boolean(it.isOutOfMenu),
+            matches,
+            ...(isMissing ? { nextAction: ZERO_HIT_ACTION_DIRECTIVE } : {})
+          };
+        });
       }
+    }
+
+    if (deduped.length === 0 && unmatchedQueries.length === 0) {
+      addUnmatched(res.query);
+    }
+    if (unmatchedQueries.length > 0 || deduped.length === 0) {
+      res.unmatchedQueries = unmatchedQueries;
+      res.nextAction = ZERO_HIT_ACTION_DIRECTIVE;
     }
 
     return res;
@@ -985,6 +1176,27 @@ function createToolExecutor(ctx = {}) {
         flags: args.flags,
         limit: args.limit || 6
       }));
+      const unmatchedQueries = [];
+      const seenUnmatched = new Set();
+      for (const sub of multi) {
+        const subUnmatched = Array.isArray(sub.unmatchedQueries) && sub.unmatchedQueries.length > 0
+          ? sub.unmatchedQueries
+          : (sub.results.length === 0 && sub.query ? [sub.query] : []);
+        for (const uq of subUnmatched) {
+          const k = normalizeSearchText(uq);
+          if (k && !seenUnmatched.has(k)) {
+            seenUnmatched.add(k);
+            unmatchedQueries.push(uq);
+          }
+        }
+      }
+      if (unmatchedQueries.length > 0) {
+        return {
+          multi,
+          unmatchedQueries,
+          nextAction: ZERO_HIT_ACTION_DIRECTIVE
+        };
+      }
       return { multi };
     }
     return runSingleCatalogSearch(args);
@@ -1007,13 +1219,17 @@ function createToolExecutor(ctx = {}) {
           const dedupCat = deduplicateIdenticalSkus(items);
           const brands = new Set(dedupCat.map(p => detectDisplayBrand(p)).filter(Boolean));
           const prices = dedupCat.map(p => parseMoneyVal(p.price)).filter(v => v > 0).sort((a, b) => a - b);
+          const min = prices.length > 0 ? formatMoneyPtBr(prices[0]) : null;
+          const max = prices.length > 0 ? formatMoneyPtBr(prices[prices.length - 1]) : null;
+          const minFormatted = min ? `R$ ${min}` : null;
+          const maxFormatted = max ? `R$ ${max}` : null;
           return {
             category: cat,
             count: items.length,
             dedupedCount: dedupCat.length,
             brandCount: brands.size,
             priceRange: prices.length > 0
-              ? { min: formatMoneyPtBr(prices[0]), max: formatMoneyPtBr(prices[prices.length - 1]) }
+              ? { min, max, minFormatted, maxFormatted }
               : null,
             sampleBrands: Array.from(brands).slice(0, 6)
           };
@@ -1023,6 +1239,7 @@ function createToolExecutor(ctx = {}) {
       return {
         totalActive: activeProducts.length,
         totalDeduped: dedupedAll.length,
+        groundingRule: ALL_CATEGORIES_GROUNDING_RULE,
         categories
       };
     }
@@ -1034,6 +1251,7 @@ function createToolExecutor(ctx = {}) {
         category: targetCategory,
         totalMatches: 0,
         brandCount: 0,
+        groundingRule: CATEGORY_GROUNDING_RULE,
         formatBuckets: [],
         brandCounts: {},
         specialCounts: { zero: 0, retornavel: 0, comGas: 0, semGas: 0 },
@@ -1068,10 +1286,11 @@ function createToolExecutor(ctx = {}) {
       totalActiveInCategory: rawMatches.length,
       totalMatches: deduped.length,
       brandCount: brandMap.size,
+      groundingRule: CATEGORY_GROUNDING_RULE,
       formatBuckets,
       brandCounts,
       specialCounts,
-      flagshipSamples: flagshipRaw.map(toCompactToolProduct)
+      flagshipSamples: flagshipRaw.map(p => toOverviewSample(p, { includeRawPrice: true, includeHasPhoto: true }))
     };
   }
 
@@ -1504,10 +1723,15 @@ function createToolExecutor(ctx = {}) {
 
   function toolEscalateToOwner(args = {}) {
     const kind = args.kind === 'faq' ? 'faq' : 'stock';
-    const itemName = String(args.itemName || '').trim();
-    const qty = args.qty !== undefined && args.qty !== null && parseInt(args.qty, 10) > 0
+    const rawItemName = String(args.itemName || '').trim();
+    const parsedQty = args.qty !== undefined && args.qty !== null && parseInt(args.qty, 10) > 0
       ? Math.min(999, parseInt(args.qty, 10))
       : null;
+    const normalizedStock = kind === 'stock'
+      ? splitLeadingStockQty(rawItemName, parsedQty)
+      : { itemName: rawItemName, qty: parsedQty };
+    const itemName = normalizedStock.itemName;
+    const qty = normalizedStock.qty;
     const notes = String(args.notes || '').trim().slice(0, 240);
 
     if (!itemName) {

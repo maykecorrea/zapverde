@@ -3045,12 +3045,12 @@ async function runOfflineSuite() {
     });
 
     await record('option-b', 'M2 agentic 3-round parallel tool_calls cap + all 5 repair nudges (cancel, denial, photo, pricePending, convenioBlocked)', async () => {
-      // (a) 3 rounds of parallel tool_calls -> 4th call uses toolChoice: 'none'
-      const roundChoices = [];
+      // (a) 3 rounds of parallel tool_calls -> 4th synthesis call omits tools/tool_choice and flattens role:'tool' messages
+      const roundBodies = [];
       let rIdx = 0;
       global.fetch = async (_url, opts) => {
         const b = JSON.parse(opts.body);
-        roundChoices.push(b.tool_choice);
+        roundBodies.push(b);
         rIdx++;
         if (rIdx === 1) {
           return makeMockToolCallResponse([
@@ -3072,8 +3072,14 @@ async function runOfflineSuite() {
         incomingText: 'quero coca 2l e formas de pagamento',
         history: []
       });
-      assert.strictEqual(rIdx, 4, `Expected 3 tool rounds + 1 toolChoice:none synth, got ${rIdx}`);
-      assert.strictEqual(roundChoices[3], 'none', `4th call must use tool_choice='none', got ${roundChoices[3]}`);
+      assert.strictEqual(rIdx, 4, `Expected 3 tool rounds + 1 flattened synthesis call, got ${rIdx}`);
+      assert.strictEqual(roundBodies[3].tool_choice, undefined, `4th call must omit tool_choice, got ${roundBodies[3].tool_choice}`);
+      assert.strictEqual(roundBodies[3].tools, undefined, `4th call must omit tools, got ${roundBodies[3].tools}`);
+      assert.strictEqual(
+        (roundBodies[3].messages || []).some((m) => m && m.role === 'tool'),
+        false,
+        '4th call must not include role:"tool" messages'
+      );
       assert.strictEqual(capRes.toolCallsCount, 4, `Expected 4 executed tool calls, got ${capRes.toolCallsCount}`);
 
       // (b) Fake cancel repair nudge -> honest cancel (double-fail fallback)

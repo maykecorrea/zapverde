@@ -20,6 +20,11 @@ const DEFAULT_TIMEOUT_MS = 20000;
 const DEFAULT_HISTORY_LIMIT = 18;
 const DEFAULT_GROQ_MAX_TOKENS_CAP = 2048;
 const FALLBACK_TPM_MAX_TOKENS = 800;
+const MIN_EFFECTIVE_MAX_TOKENS = 256;
+
+const DEFAULT_MODEL_MAX_TOKENS_CAPS = {
+  'qwen/qwen3.8-27b': 800
+};
 
 const SUPPORTED_PROVIDERS = new Set(['groq', 'gemini', 'openai']);
 const VALID_REASONING_EFFORTS = new Set(['low', 'medium', 'high']);
@@ -195,8 +200,167 @@ function normalizeToolCalls(rawToolCalls) {
   return out;
 }
 
+function getModelMaxTokensCap(model, fallbackCap) {
+  const key = String(model || '').trim().toLowerCase();
+  const modelCap = Object.prototype.hasOwnProperty.call(DEFAULT_MODEL_MAX_TOKENS_CAPS, key)
+    ? DEFAULT_MODEL_MAX_TOKENS_CAPS[key]
+    : null;
+  if (modelCap && Number.isFinite(fallbackCap)) {
+    return Math.min(fallbackCap, modelCap);
+  }
+  return modelCap || fallbackCap;
+}
+
+function hasToolHistory(messages) {
+  if (!Array.isArray(messages)) return false;
+  return messages.some(msg => {
+    if (!msg || typeof msg !== 'object') return false;
+    return msg.role === 'tool' || 'tool_calls' in msg || 'tool_call_id' in msg;
+  });
+}
+
+function extractToolCallMeta(tc) {
+  const name = String(tc?.function?.name || tc?.name || 'consulta').trim();
+  const id = tc?.id ? String(tc.id) : '';
+  let rawArgs = '';
+  if (typeof tc?.function?.arguments === 'string') {
+    rawArgs = tc.function.arguments.trim();
+  } else if (tc?.function?.arguments && typeof tc.function.arguments === 'object') {
+    rawArgs = JSON.stringify(tc.function.arguments);
+  } else if (typeof tc?.arguments === 'string') {
+    rawArgs = tc.arguments.trim();
+  } else if (tc?.arguments && typeof tc.arguments === 'object') {
+    rawArgs = JSON.stringify(tc.arguments);
+  }
+  return { id, name, rawArgs };
+}
+
+function formatToolResultLine(tmsg, callMetaById) {
+  const tId = tmsg?.tool_call_id ? String(tmsg.tool_call_id) : '';
+  const meta = tId ? callMetaById.get(tId) : null;
+  const tName = String(tmsg?.name || meta?.name || 'consulta').trim();
+  const tArgs = meta?.rawArgs && meta.rawArgs !== '{}' ? meta.rawArgs : '';
+  const tContent = typeof tmsg?.content === 'string'
+    ? tmsg.content.trim()
+    : JSON.stringify(tmsg?.content ?? '');
+  return tArgs
+    ? `- ${tName} [consulta: ${tArgs}]: ${tContent}`
+    : `- ${tName}: ${tContent}`;
+}
+
+/**
+ * Convert assistant tool_calls + role:'tool' messages into clean plain-text
+ * messages so synthesis calls with omitted tools never send orphan tool roles
+ * or provoke models into mimicking tool calls. Preserves all JSON facts.
+ */
+function flattenToolMessagesForSynthesis(messages) {
+  if (!Array.isArray(messages) || !hasToolHistory(messages)) {
+    return Array.isArray(messages) ? messages : [];
+  }
+
+  const out = [];
+  const callMetaById = new Map();
+  let i = 0;
+
+  while (i < messages.length) {
+    const msg = messages[i];
+    if (!msg || typeof msg !== 'object') {
+      i++;
+      continue;
+    }
+
+    const isAssistantWithToolCalls = msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
+    const isToolMsg = msg.role === 'tool';
+
+    if (!isAssistantWithToolCalls && !isToolMsg) {
+      if ('tool_calls' in msg || 'tool_call_id' in msg) {
+        const clean = { ...msg };
+        delete clean.tool_calls;
+        delete clean.tool_call_id;
+        out.push(clean);
+      } else {
+        out.push(msg);
+      }
+      i++;
+      continue;
+    }
+
+    if (isAssistantWithToolCalls) {
+      const assistantText = extractMessageText(msg.content);
+      const callSummaries = [];
+      for (const tc of msg.tool_calls) {
+        if (!tc || typeof tc !== 'object') continue;
+        const meta = extractToolCallMeta(tc);
+        if (meta.id) callMetaById.set(meta.id, meta);
+        callSummaries.push(
+          meta.rawArgs && meta.rawArgs !== '{}'
+            ? `${meta.name} [consulta: ${meta.rawArgs}]`
+            : meta.name
+        );
+      }
+
+      if (assistantText) {
+        out.push({ role: 'assistant', content: assistantText });
+      }
+
+      const resultLines = [];
+      let j = i + 1;
+      while (j < messages.length && messages[j] && messages[j].role === 'tool') {
+        resultLines.push(formatToolResultLine(messages[j], callMetaById));
+        j++;
+      }
+
+      if (resultLines.length > 0) {
+        out.push({
+          role: 'system',
+          content: `Dados consultados nas ferramentas (use apenas estes fatos exatos na resposta ao cliente; não chame ferramentas):\n${resultLines.join('\n')}`
+        });
+      } else if (callSummaries.length > 0 && !assistantText) {
+        out.push({
+          role: 'assistant',
+          content: `Consultei os dados solicitados: ${callSummaries.join('; ')}.`
+        });
+      }
+
+      i = j;
+      continue;
+    }
+
+    // Orphan role:'tool' message(s) without a preceding assistant tool_calls
+    const orphanLines = [];
+    let j = i;
+    while (j < messages.length && messages[j] && messages[j].role === 'tool') {
+      orphanLines.push(formatToolResultLine(messages[j], callMetaById));
+      j++;
+    }
+    if (orphanLines.length > 0) {
+      out.push({
+        role: 'system',
+        content: `Dados consultados nas ferramentas (use apenas estes fatos exatos na resposta ao cliente; não chame ferramentas):\n${orphanLines.join('\n')}`
+      });
+    }
+    i = j;
+  }
+
+  return out;
+}
+
+function isOtpmError(errBody = '') {
+  return /\b(?:otpm|output\s+tokens?\s+per\s+minute)\b/i.test(String(errBody || ''));
+}
+
+function parseOtpmLimit(errBody = '') {
+  const s = String(errBody || '');
+  if (!isOtpmError(s)) return null;
+  const m = s.match(/(?:otpm|output\s+tokens?\s+per\s+minute)[^.\n]{0,60}?limit\s*[:=]?\s*([\d,]+)/i)
+    || s.match(/\blimit\s*[:=]?\s*([\d,]+)/i);
+  if (!m) return null;
+  const parsed = parseInt(m[1].replace(/,/g, ''), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 function isTpmOrTokenLimitError(errBody = '') {
-  return /\b(?:tpm|max_tokens|token(?:s)?\s+per\s+minute|request\s+too\s+large|too\s+many\s+tokens|reduce\s+(?:the\s+)?length|limit\s+exceeded)\b/i.test(String(errBody || ''));
+  return /\b(?:o?tpm|max_tokens|token(?:s)?\s+per\s+minute|request\s+too\s+large|too\s+many\s+tokens|reduce\s+(?:the\s+)?length|limit\s+exceeded)\b/i.test(String(errBody || ''));
 }
 
 function isJsonFormatError(errBody = '') {
@@ -239,6 +403,7 @@ async function callChatCompletion({
   jsonMode = false,
   tools = null,
   toolChoice = 'auto',
+  omitTools = false,
   parallelToolCalls = true,
   reasoningEffort = null,
   timeoutMs = null,
@@ -251,7 +416,13 @@ async function callChatCompletion({
   }
 
   const effectiveTimeoutMs = getAiTimeoutMs(timeoutMs);
-  const hasTools = Array.isArray(tools) && tools.length > 0;
+  const normalizedToolChoice = typeof toolChoice === 'string'
+    ? toolChoice.trim().toLowerCase()
+    : toolChoice;
+  const isToolChoiceNone = normalizedToolChoice === 'none';
+  const shouldOmitTools = Boolean(omitTools) || isToolChoiceNone;
+  const hasTools = !shouldOmitTools && Array.isArray(tools) && tools.length > 0;
+  const effectiveMessages = hasTools ? messages : flattenToolMessagesForSynthesis(messages);
   const allowJsonMode = Boolean(jsonMode) && (!hasTools || Boolean(forceJsonWithTools));
   const resolvedEffort = normalizeReasoningEffort(
     reasoningEffort !== null && reasoningEffort !== undefined && String(reasoningEffort).trim() !== ''
@@ -273,7 +444,7 @@ async function callChatCompletion({
     for (const model of modelList) {
       if (skipProvider) break;
 
-      let effectiveMaxTokens = Math.min(baseMaxTokens, providerMaxTokensCap);
+      let effectiveMaxTokens = Math.min(baseMaxTokens, getModelMaxTokensCap(model, providerMaxTokensCap));
       let useJsonFormat = allowJsonMode;
       let useReasoningEffort = prov.provider === 'groq' && /gpt-oss/i.test(model);
       let useParallelToolCalls = hasTools && parallelToolCalls !== false;
@@ -293,7 +464,7 @@ async function callChatCompletion({
         try {
           const payload = {
             model,
-            messages,
+            messages: effectiveMessages,
             temperature,
             max_tokens: effectiveMaxTokens
           };
@@ -326,7 +497,7 @@ async function callChatCompletion({
             const choice = data?.choices?.[0] || {};
             const rawMessage = choice.message || {};
             const text = extractMessageText(rawMessage.content);
-            const toolCalls = normalizeToolCalls(rawMessage.tool_calls);
+            const toolCalls = shouldOmitTools ? [] : normalizeToolCalls(rawMessage.tool_calls);
 
             if (text || toolCalls.length > 0) {
               return {
@@ -356,8 +527,15 @@ async function callChatCompletion({
           // HTTP 429: retry once if Retry-After <= 3s, else fail over immediately
           if (res.status === 429) {
             const retryAfterSec = parseRetryAfterSec(res);
+            const otpmLimit = prov.provider === 'groq' ? parseOtpmLimit(errBody) : null;
             const isTpm = isTpmOrTokenLimitError(errBody);
-            if (isTpm && effectiveMaxTokens > FALLBACK_TPM_MAX_TOKENS) {
+            if (otpmLimit !== null) {
+              const targetCap = Math.max(MIN_EFFECTIVE_MAX_TOKENS, Math.floor(otpmLimit * 0.8));
+              if (targetCap < effectiveMaxTokens) {
+                effectiveMaxTokens = targetCap;
+                retriedLowerMaxTokens = true;
+              }
+            } else if (isTpm && effectiveMaxTokens > FALLBACK_TPM_MAX_TOKENS) {
               effectiveMaxTokens = FALLBACK_TPM_MAX_TOKENS;
               providerMaxTokensCap = FALLBACK_TPM_MAX_TOKENS;
               retriedLowerMaxTokens = true;
@@ -381,6 +559,9 @@ async function callChatCompletion({
 
           // HTTP 400 parameter/format stripping retries
           if (res.status === 400) {
+            if (!hasTools && isToolUseFailedError(errBody)) {
+              break;
+            }
             if (useJsonFormat && isJsonFormatError(errBody) && !retriedNoJsonFormat) {
               useJsonFormat = false;
               retriedNoJsonFormat = true;
@@ -430,10 +611,12 @@ module.exports = {
   DEFAULT_GROQ_VISION_MODELS,
   DEFAULT_GEMINI_MODELS,
   DEFAULT_OPENAI_MODELS,
+  DEFAULT_MODEL_MAX_TOKENS_CAPS,
   getAiHistoryLimit,
   getGroqVisionModels,
   resolveGroqKey,
   getConfiguredProviders,
   getPublicProviderSummary,
+  flattenToolMessagesForSynthesis,
   callChatCompletion
 };

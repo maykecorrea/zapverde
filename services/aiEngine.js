@@ -8,6 +8,8 @@ const {
   phonesMatchBR,
   GROUPED_PHOTO_PROMISE_RE,
   stripInternalProductIds,
+  normalizeWhatsAppFormatting,
+  stripLeakedErpCodes,
   stripEmojisPreserveLines
 } = require('./textMatcher');
 const {
@@ -31,6 +33,9 @@ const {
   hasRetornavelFlag,
   hasComGasFlag,
   hasSemGasFlag,
+  hasLataOnlyFlag,
+  hasLongNeckFlag,
+  hasLitraoFlag,
   hasStrictCatalogCandidate,
   analyzeRequestedItemsAgainstCatalog,
   classifyQueryIntent,
@@ -1294,7 +1299,8 @@ async function callGroqChat({
   timeoutMs = null,
   providerOrder = null,
   models = null,
-  forceJsonWithTools = false
+  forceJsonWithTools = false,
+  omitTools = false
 } = {}) {
   return callChatCompletion({
     apiKey,
@@ -1309,7 +1315,8 @@ async function callGroqChat({
     timeoutMs,
     providerOrder,
     models,
-    forceJsonWithTools
+    forceJsonWithTools,
+    omitTools
   });
 }
 
@@ -2172,7 +2179,12 @@ function buildStructuredMultiItemReply(itemAnalysis, customerName = 'Cliente') {
   }
 
   if (missingItems.length > 0) {
-    const missingNames = missingItems.map(m => `*${m.requested}*`).join(', ');
+    const missingNames = missingItems
+      .map(m => {
+        const sp = splitLeadingQuantity(m.requested);
+        return sp.hadQty ? `${sp.qty}x *${sp.itemName}*` : `*${sp.itemName}*`;
+      })
+      .join(', ');
     lines.push('', `⏳ Sobre ${missingNames}, vou verificar rapidinho a disponibilidade e o valor com o responsável e já te retorno! 😊`);
   } else if (availItems.length > 0) {
     lines.push('', 'Quer que eu separe algum desses itens? Me confirma a quantidade, o endereço (ou retirada) e a forma de pagamento: *Pix*, *Dinheiro*, *Cartão* ou *Convênio (marcar na conta)*! 😊');
@@ -2195,8 +2207,10 @@ const LEARNED_ORDER_INTENT_RE = /\b(?:quero|queria|qro|qero|kero|manda|mande|mnd
 
 const MAX_TOOL_ROUNDS = 3;
 const DENIED_STOCK_RE = /\b(nao temos|n temos|num temos|nao tem|n tem|num tem|nao vendemos|nao trabalhamos|nao consta no|nao esta no menu|nao esta no catalogo|nao encontrei no catalogo|nao temos disponivel|sem estoque|esgotou|acabou|indisponivel|em falta|infelizmente nao)\b/;
+const OOM_DENIAL_EXTRA_RE = /\b(?:nao\s+encontrei(?:\s+(?:no\s+(?:catalogo|menu)|esse\s+(?:item|produto)|ess[ae]\s+marca|esse|essa|aqui))?|nao\s+achei(?:\s+no\s+(?:catalogo|menu))?|no\s+momento\s+nao\s+(?:temos|trabalhamos|vendemos|consta))\b/;
 const CLAIMED_CANCEL_RE = /\b(?:(?<!\bnenhum\s)pedido\s+(?:#?\d+\s+)?(?!(?:(?:ainda|ja)\s+)?(?:nao|n|num)\s+)(?:ja\s+)?(?:foi\s+|esta\s+|ta\s+)?cancelado|(?<!\b(?:nao|n|num)\s)ja\s+cancelei|(?<!\b(?:nao|n|num)\s)cancelamos(?:\s+(?:o\s+)?(?:seu\s+)?pedido)?|(?<!\b(?:nao|n|num)\s)cancelei\s+(?:o\s+)?(?:seu\s+)?pedido|(?<!\b(?:nao|n|num)(?:\s+(?:esta|ta|foi))?\s)tudo\s+cancelado|(?<!\b(?:nao|n|num)\s)deixei\s+(?:tudo\s+)?cancelado|cancelamento\s+(?!(?:(?:ainda|ja)\s+)?(?:nao|n|num)\s+)(?:concluido|efetuado|realizado))\b/;
-const PHOTO_PROMISE_RE = /(?:foto de cada item|cada op[cç][aã]o|todas as fotos|em ordem logo abaixo|a foto de cada|\bvou\s+(?:te\s+)?(?:mandar|enviar)\s+(?:a[s]?\s+)?foto|\bsegue[m]?\s+(?:a[s]?\s+)?foto|\benviando\s+(?:a[s]?\s+)?foto|\baqui\s+est[aã]o\s+(?:a[s]?\s+)?foto|\bmando\s+(?:a[s]?\s+)?foto)/i;
+const PHOTO_PROMISE_RE = /(?:foto de cada item|cada op[cç][aã]o|todas as fotos|em ordem logo abaixo|a foto de cada|\bvou\s+(?:te\s+)?(?:mandar|enviar)\s+(?:a[s]?\s+)?foto|\bsegue[m]?\s+(?:a[s]?\s+)?(?:foto|imagem|imagens)|\bsegue[m]?\s+em\s+anexo|\*?foto\*?\s*:\s*\*?\s*\(?\s*(?:segue|em\s+anexo|abaixo|enviando)|\bem\s+anexo\b|\benviando\s+(?:a[s]?\s+)?foto|\bfotos?\s+logo\s+abaixo|\baqui\s+est[aã]o\s+(?:a[s]?\s+)?foto|\bmando\s+(?:a[s]?\s+)?foto)/i;
+const PHOTO_OFFER_PREFIX_RE = /\b(?:se\s+quiser|caso\s+queira|quer\s+que\s+eu|gostaria\s+que\s+eu|posso\s+(?:te\s+)?(?:mandar|enviar)|e\s+so\s+pedir|é\s+só\s+pedir|precisar\s+de)\b/i;
 const PRICE_PENDING_MENTION_RE = /\b(confirmar\s+(?:o\s+)?(?:valor|preco)|sob\s+consulta|(?:valor|preco)\s+pendente|a\s+confirmar)\b/;
 const CONVENIO_BLOCKED_MENTION_RE = /\b(inativ[oa]|nao\s+(?:esta\s+)?ativ[oa]|bloquead[oa]|outra\s+forma|pix|dinheiro|cartao)\b/;
 const HOURS_OR_ADDR_ASK_RE = /\b(horario|horaro|hora|horas|abre|abert[oa]|fecha|fechamento|funciona|endereco|endrco|onde\s+fica|localizac[aã]o|rua|avenida|av\.|bairro|retira|retirada|telefone|whatsapp|zap|numero|contato)\b/;
@@ -2212,6 +2226,824 @@ const MEDIA_SUPPRESSED_INTENTS = new Set([
 const CATALOG_TOOL_NAMES = new Set([
   'search_catalog', 'get_category_overview', 'get_product_details', 'check_price_extreme', 'attach_product_photos'
 ]);
+
+const LEADING_UNIT_VALUE_RE = /^\d+(?:[.,]\d+)?\s*(?:ml|mls|l|lt|lts|litro|litros|kg|kgs|g|gr|grs|oz|cm|mm|m)\b/i;
+const LEADING_QTY_SPLIT_RE = /^(\d{1,3})(?:\s*[x×]\s*|\s+(?:(?:un|und|unid|unidade|unidades)\.?\s+)?)(.+)$/i;
+const NON_ITEM_AFTER_QTY_RE = /^(?:ml|mls|l|lt|lts|litro|litros|kg|kgs|g|gr|grs|reais|real|anos|dias|horas?|h|min|por|de\s+desconto|%\b)/i;
+
+function splitLeadingQuantity(raw = '') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { itemName: '', qty: 1, hadQty: false };
+  if (LEADING_UNIT_VALUE_RE.test(trimmed) || /^\d+[.,]\d+/.test(trimmed)) {
+    return { itemName: trimmed, qty: 1, hadQty: false };
+  }
+  const m = trimmed.match(LEADING_QTY_SPLIT_RE);
+  if (!m) return { itemName: trimmed, qty: 1, hadQty: false };
+  const qty = parseInt(m[1], 10);
+  const rest = String(m[2] || '').trim();
+  if (!(qty >= 1 && qty <= 999) || !rest) {
+    return { itemName: trimmed, qty: 1, hadQty: false };
+  }
+  if (NON_ITEM_AFTER_QTY_RE.test(rest) || !/[a-zA-ZÀ-ÿ]{2,}/.test(rest)) {
+    return { itemName: trimmed, qty: 1, hadQty: false };
+  }
+  if (qty === 51 && !/^\d+\s*[x×]/i.test(trimmed) && /^(?:ice|cacha[çc]a|ouro|reserva)\b/i.test(rest)) {
+    return { itemName: trimmed, qty: 1, hadQty: false };
+  }
+  return { itemName: rest, qty, hadQty: true };
+}
+
+function buildFlattenedSynthesisMessages(messages = []) {
+  const list = Array.isArray(messages) ? messages : [];
+  const hasToolArtifact = list.some(m => m && (m.role === 'tool' || (Array.isArray(m.tool_calls) && m.tool_calls.length > 0)));
+  if (!hasToolArtifact) return list.slice();
+
+  const callNameById = new Map();
+  const out = [];
+  let pendingToolNotes = [];
+
+  const flushToolNotes = (isFinal = false) => {
+    if (pendingToolNotes.length === 0) return;
+    const suffix = isFinal
+      ? '\n\nResponda agora ao cliente em texto puro natural para WhatsApp usando SOMENTE os dados exatos acima (sem chamar ferramentas).'
+      : '';
+    out.push({
+      role: 'user',
+      content: `[Resultados reais das ferramentas já executadas — use APENAS estes dados como verdade]:\n${pendingToolNotes.join('\n')}${suffix}`
+    });
+    pendingToolNotes = [];
+  };
+
+  for (const msg of list) {
+    if (!msg) continue;
+    if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      for (const tc of msg.tool_calls) {
+        if (tc?.id && tc?.function?.name) {
+          callNameById.set(tc.id, tc.function.name);
+        }
+      }
+      const textContent = typeof msg.content === 'string' ? msg.content.trim() : '';
+      if (textContent) {
+        flushToolNotes(false);
+        out.push({ role: 'assistant', content: textContent });
+      }
+      continue;
+    }
+    if (msg.role === 'tool') {
+      const tName = msg.name || callNameById.get(msg.tool_call_id) || 'tool';
+      let rawBody = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? {});
+      if (rawBody.length > 6000) rawBody = `${rawBody.slice(0, 6000)}...(truncado)`;
+      pendingToolNotes.push(`- ${tName}: ${rawBody}`);
+      continue;
+    }
+    flushToolNotes(false);
+    out.push({ role: msg.role, content: msg.content });
+  }
+  flushToolNotes(true);
+  return out;
+}
+
+function isStockDenialReply(norm = '') {
+  if (!norm) return false;
+  const cleaned = norm
+    .replace(/\b(?:nao|n|num)\s+tem\s+(?:problema|erro(?:\s+algum)?|taxa|frete|acrescimo|custo|pedido\s+minimo|minimo|acucar|alcool|gas|gluten|lactose|pressa|crise|desconto|como|jeito|duvida)\b/g, ' ');
+  return DENIED_STOCK_RE.test(cleaned) || OOM_DENIAL_EXTRA_RE.test(cleaned);
+}
+
+function hasAffirmativePhotoPromise(text = '') {
+  const raw = String(text || '');
+  if (!raw || !PHOTO_PROMISE_RE.test(raw)) return false;
+  // Ignore pure offers/questions like "Se quiser eu mando a foto!" or "Quer que eu mande a foto?"
+  const clauses = raw.split(/[\n.!?;]+/).map(c => c.trim()).filter(Boolean);
+  return clauses.some(clause => {
+    if (!PHOTO_PROMISE_RE.test(clause)) return false;
+    const isConditionalOrQuestion = PHOTO_OFFER_PREFIX_RE.test(clause) &&
+      !/\b(?:segue[m]?\s+em\s+anexo|em\s+anexo|fotos?\s+logo\s+abaixo|enviando\s+(?:a[s]?\s+)?foto|foto\s+de\s+cada|todas\s+as\s+fotos|em\s+ordem\s+logo\s+abaixo)\b/i.test(clause);
+    return !isConditionalOrQuestion;
+  });
+}
+
+function stripFalsePhotoClaims(replyText = '') {
+  const raw = String(replyText || '');
+  if (!raw) return '';
+  if (!hasAffirmativePhotoPromise(raw)) return raw;
+
+  const photoBulletLineRe = /^\s*(?:•|-|\*|\d+[.)])?\s*\*?(?:fotos?|imagens?)\*?\s*:\s*.*(?:anexo|segue|abaixo|enviando|logo|enviad[ao]).*$/i;
+  const photoOnlyLineRe = /^\s*(?:•|-|\*)?\s*(?:segue[m]?\s+(?:em\s+anexo|a[s]?\s+fotos?|a[s]?\s+imagens?|logo\s+abaixo)|enviando\s+(?:a[s]?\s+)?(?:fotos?|imagens?)|fotos?\s+logo\s+abaixo|a\s+foto\s+(?:segue|vai)\s+em\s+anexo|aqui\s+est[aã]o\s+(?:a[s]?\s+)?fotos?|vou\s+(?:te\s+)?(?:mandar|enviar)\s+(?:a[s]?\s+)?(?:fotos?|imagens?|foto\s+de\s+cada)[^.\n]*|mando\s+(?:a[s]?\s+)?fotos?\s+logo\s+abaixo)[^.\n]*[.!:]*\s*$/i;
+
+  const lines = raw.split(/\r?\n/);
+  const out = [];
+  for (const line of lines) {
+    if (!line.trim()) {
+      out.push('');
+      continue;
+    }
+    if (photoBulletLineRe.test(line) || photoOnlyLineRe.test(line)) {
+      continue;
+    }
+    let cleaned = line;
+    if (hasAffirmativePhotoPromise(cleaned)) {
+      cleaned = cleaned
+        .replace(/[ \t]*\(\s*(?:segue[m]?\s+)?em\s+anexo\s*\)/gi, '')
+        .replace(/[ \t]*[,–—-]?[ \t]*(?:e\s+)?(?:a\s+)?(?:foto|imagem)\s+segue[m]?\s+em\s+anexo[.!]?/gi, '')
+        .replace(/[ \t]*[,–—-]?[ \t]*segue[m]?\s+em\s+anexo(?:\s+(?:a[s]?\s+)?(?:fotos?|imagens?))?[.!]?/gi, '')
+        .replace(/\b(?:as\s+)?fotos?\s+e\s+(os\s+detalhes|as\s+op[cç][oõ]es|os\s+pre[cç]os|os\s+valores)/gi, '$1')
+        .replace(/[ \t]*[,–—-]?[ \t]*(?:e\s+)?(?:as\s+)?fotos?\s+logo\s+abaixo(?:\s*[:,.])?/gi, '')
+        .replace(/[ \t]*[,–—-]?[ \t]*enviando\s+(?:a[s]?\s+)?(?:fotos?|imagens?)(?:\s+logo\s+abaixo)?[.!]?/gi, '')
+        .replace(/[ \t]*[,–—-]?[ \t]*vou\s+(?:te\s+)?(?:mandar|enviar)\s+(?:a[s]?\s+)?(?:foto\s+de\s+cada\s+item|todas\s+as\s+fotos|a[s]?\s+fotos?)(?:\s+em\s+ordem\s+logo\s+abaixo)?[.!:]?/gi, '')
+        .replace(/[ \t]*[,–—-]?[ \t]*segue[m]?\s+(?:a[s]?\s+)?fotos?(?:\s+em\s+ordem\s+logo\s+abaixo|\s+logo\s+abaixo|\s+abaixo)?[.!:]?/gi, '')
+        .replace(/[ \t]*[,–—-]?[ \t]*aqui\s+est[aã]o\s+(?:a[s]?\s+)?fotos?[.!:]?/gi, '')
+        .replace(/[ \t]*[,–—-]?[ \t]*\*?foto\*?\s*:\s*\*?\s*\(?\s*(?:segue|em\s+anexo|abaixo|enviando)[^)\n]*\)?/gi, '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/[ \t]+([.,;:!?])/g, '$1')
+        .trim();
+      if (!cleaned || /^[:.,;–—-]+$/.test(cleaned)) continue;
+    }
+    out.push(cleaned);
+  }
+  const result = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return result || raw;
+}
+
+const MONEY_TOKEN_RE = /R\$\s*(\d{1,3}(?:\.\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)/gi;
+const MONEY_REFUSAL_CONTEXT_RE = /\b(?:n[aã]o\s+(?:posso|consigo|vendemos|fazemos|aceitamos|podemos|aplicamos|trabalho|trabalhamos)|proibid[oa]|imposs[ií]vel|recuso|desconto\s+arbitr[aá]rio)\b/i;
+const MONEY_KEY_RE = /^(?:price|pixPrice|min|max|minPrice|maxPrice|minFormatted|maxFormatted|unitPrice|subtotal|total|totalNumber|minNumber|maxNumber|ownerPrice|deliveryFee|fee|minOrder|amount)$/i;
+
+function toCents(val) {
+  const num = typeof val === 'number' ? val : parseMoneyVal(String(val || ''));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num * 100);
+}
+
+function collectMoneyCentsFromText(text = '', targetSet = new Set()) {
+  const raw = String(text || '');
+  if (!raw || !raw.includes('R$')) return targetSet;
+  let m;
+  MONEY_TOKEN_RE.lastIndex = 0;
+  while ((m = MONEY_TOKEN_RE.exec(raw)) !== null) {
+    const c = toCents(m[1]);
+    if (c > 0) targetSet.add(c);
+  }
+  // Also catch "R$ 10 e 12" -> no, stick to explicit R$ tokens plus bare formatted X,XX
+  return targetSet;
+}
+
+function collectMoneyCentsFromObject(obj, targetSet = new Set(), maxDepth = 6) {
+  if (!obj || maxDepth < 0) return targetSet;
+  if (typeof obj === 'string') {
+    collectMoneyCentsFromText(obj, targetSet);
+    return targetSet;
+  }
+  if (Array.isArray(obj)) {
+    for (const item of obj) collectMoneyCentsFromObject(item, targetSet, maxDepth - 1);
+    return targetSet;
+  }
+  if (typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj)) {
+      if (v === null || v === undefined) continue;
+      if (MONEY_KEY_RE.test(k) && (typeof v === 'number' || typeof v === 'string')) {
+        const c = toCents(v);
+        if (c > 0) targetSet.add(c);
+      } else {
+        collectMoneyCentsFromObject(v, targetSet, maxDepth - 1);
+      }
+    }
+  }
+  return targetSet;
+}
+
+function extractCitedMoneyTokens(text = '', { skipRefusal = true } = {}) {
+  const raw = String(text || '');
+  const out = [];
+  if (!raw) return out;
+  MONEY_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = MONEY_TOKEN_RE.exec(raw)) !== null) {
+    const cents = toCents(m[1]);
+    if (cents <= 0) continue;
+    if (skipRefusal) {
+      const before = raw.slice(Math.max(0, m.index - 65), m.index).split(/[\n.!?;]/).pop() || '';
+      if (MONEY_REFUSAL_CONTEXT_RE.test(before)) continue;
+    }
+    out.push({ token: m[0].trim(), cents, index: m.index });
+  }
+  return out;
+}
+
+const MALFORMED_CURRENCY_RE = /(?<![A-Za-zÀ-ÿ])R\?\s*\d+(?:[.,]\d{1,2})?|(?:^|[\s(*•–—\-:])r\?\s*\d+[.,]\d{2}/g;
+const GARBLED_UNIT_INLINE_RE = /\b\d+(?:[.,]\d+)?\s*(?:mls?|lts?|litros?|kgs?|grs?)\?(?=\s*(?:\*|\)|\(|\s*[-–—]\s*R[\$?]|[-–—]\s*\d|R[\$?]))/gi;
+const GARBLED_UNIT_ANY_RE = /\b\d+(?:[.,]\d+)?\s*(?:mls?|lts?|litros?|kgs?|grs?)\?/gi;
+const QUESTION_CONTEXT_RE = /\b(?:quer|queria|prefere|gostaria|leva|levar|manda|mandar|pode|poderia|seria|qual|quais|tem|temos|eh|ta|esta|ou|como|quantas|quantos|posso|confirma|confirmar|certo|tudo\s+bem|ok|deseja|escolhe|precisa|vai\s+querer|fico\s+com)\b/i;
+
+function findMalformedCurrencyAndUnits(replyText = '') {
+  const raw = String(replyText || '');
+  if (!raw) return { malformedCurrencies: [], garbledUnits: [] };
+  const malformedCurrencies = Array.from(new Set((raw.match(MALFORMED_CURRENCY_RE) || []).map(s => s.trim())));
+  const garbledSet = new Set();
+  for (const m of (raw.match(GARBLED_UNIT_INLINE_RE) || [])) {
+    garbledSet.add(m.trim());
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    const matches = line.match(GARBLED_UNIT_ANY_RE);
+    if (!matches) continue;
+    for (const tok of matches) {
+      const trimmedTok = tok.trim();
+      if (garbledSet.has(trimmedTok)) continue;
+      const idx = line.indexOf(tok);
+      const beforeClause = line.slice(Math.max(0, idx - 60), idx).split(/[.!;]/).pop() || '';
+      const afterLine = line.slice(idx + tok.length).trim();
+      const normBefore = normalizeSearchText(beforeClause);
+      if (afterLine && !/^(?:ou\b|\*?\s*$)/i.test(afterLine)) {
+        garbledSet.add(trimmedTok);
+      } else if (!QUESTION_CONTEXT_RE.test(normBefore)) {
+        garbledSet.add(trimmedTok);
+      }
+    }
+  }
+  return { malformedCurrencies, garbledUnits: Array.from(garbledSet) };
+}
+
+function findFormatConfusions(replyText = '', activeProducts = []) {
+  const raw = String(replyText || '');
+  if (!raw) return [];
+  const active = Array.isArray(activeProducts) ? activeProducts.filter(p => p && p.active !== false) : [];
+  const rules = [
+    {
+      re: /\blong\s*neck\b(?:\s*\(|\s*[-–—:]?\s*)(?:(?:de|em|com)\s+)?(473|500|550|600|630|750|1000)\s*ml\b|\blong\s*neck\b(?:\s*\(|\s*[-–—:]?\s*)(?:(?:de|em|com)\s+)?(1(?:[.,]0)?)\s*(?:l|lt|litro)s?\b|(600|1000)\s*ml\s*\(?\s*long\s*neck\b/gi,
+      checkValid: (m) => {
+        const sizeTok = m[1] ? `${m[1]}ml` : (m[2] ? '1l' : `${m[3]}ml`);
+        return active.some(p => hasLongNeckFlag(p.name || '') && extractSizes(p.name || '').includes(sizeTok));
+      }
+    },
+    {
+      re: /\blat[aã]o\b(?:\s*\(|\s*[-–—:]?\s*)(?:(?:de|em|com)\s+)?(200|220|250|269|300|310|330|350|355)\s*ml\b/gi,
+      checkValid: (m) => {
+        const sizeTok = `${m[1]}ml`;
+        return active.some(p => /\blat[aã]o\b/i.test(p.name || '') && extractSizes(p.name || '').includes(sizeTok));
+      }
+    },
+    {
+      re: /\blitr[aã]o\b(?:\s*\(|\s*[-–—:]?\s*)(?:(?:de|em|com)\s+)?(200|269|300|330|350|355|473|550|600)\s*ml\b/gi,
+      checkValid: (m) => {
+        const sizeTok = `${m[1]}ml`;
+        return active.some(p => hasLitraoFlag(p.name || '') && extractSizes(p.name || '').includes(sizeTok));
+      }
+    },
+    {
+      re: /\blata\b(?:\s*\(|\s*[-–—:]?\s*)(?:(?:de|em|com)\s+)?(600|1000)\s*ml\b|\blata\b(?:\s*\(|\s*[-–—:]?\s*)(?:(?:de|em|com)\s+)?(1(?:[.,]0)?)\s*(?:l|lt|litro)s?\b/gi,
+      checkValid: (m) => {
+        const sizeTok = m[1] ? `${m[1]}ml` : '1l';
+        return active.some(p => hasLataOnlyFlag(p.name || '') && extractSizes(p.name || '').includes(sizeTok));
+      }
+    }
+  ];
+  const hits = new Set();
+  for (const rule of rules) {
+    rule.re.lastIndex = 0;
+    let m;
+    while ((m = rule.re.exec(raw)) !== null) {
+      if (!rule.checkValid(m)) {
+        hits.add(m[0].trim());
+      }
+    }
+  }
+  return Array.from(hits);
+}
+
+function collectTrustedMoneyCents({
+  products = [],
+  toolLog = [],
+  recentOpenOrder = null,
+  historicalOrders = [],
+  matchedClient = null,
+  effectivePendingChecks = [],
+  validLearnedFaq = [],
+  biz = {},
+  filteredHistory = []
+} = {}) {
+  const allTrustedCents = new Set();
+  const overviewTrustedCents = new Set();
+  const bucketRanges = [];
+
+  for (const p of (Array.isArray(products) ? products : [])) {
+    if (!p || p.active === false) continue;
+    const pc = toCents(p.price);
+    const pixc = toCents(p.pixPrice);
+    if (pc > 0) allTrustedCents.add(pc);
+    if (pixc > 0) allTrustedCents.add(pixc);
+  }
+
+  for (const entry of (Array.isArray(toolLog) ? toolLog : [])) {
+    if (!entry?.result) continue;
+    collectMoneyCentsFromObject(entry.result, allTrustedCents);
+    collectMoneyCentsFromObject(entry.result, overviewTrustedCents);
+    if (entry.name === 'get_category_overview' && Array.isArray(entry.result.formatBuckets)) {
+      for (const b of entry.result.formatBuckets) {
+        const minC = toCents(b?.priceRange?.minFormatted ?? b?.priceRange?.min ?? b?.minPrice ?? b?.minFormatted);
+        const maxC = toCents(b?.priceRange?.maxFormatted ?? b?.priceRange?.max ?? b?.maxPrice ?? b?.maxFormatted);
+        if (minC > 0 || maxC > 0) {
+          bucketRanges.push({
+            key: String(b?.key || '').toLowerCase(),
+            label: String(b?.label || ''),
+            count: Number(b?.count || 0),
+            minCents: minC || maxC,
+            maxCents: maxC || minC
+          });
+        }
+      }
+    }
+  }
+
+  const addOrderCents = (order, targetSet) => {
+    if (!order) return;
+    const tc = toCents(order.total);
+    if (tc > 0) targetSet.add(tc);
+    for (const it of (Array.isArray(order.items) ? order.items : [])) {
+      const uc = toCents(it?.unitPrice);
+      const sc = toCents(it?.subtotal);
+      if (uc > 0) targetSet.add(uc);
+      if (sc > 0) targetSet.add(sc);
+    }
+  };
+  addOrderCents(recentOpenOrder, allTrustedCents);
+  addOrderCents(recentOpenOrder, overviewTrustedCents);
+  for (const ho of (Array.isArray(historicalOrders) ? historicalOrders : [])) addOrderCents(ho, allTrustedCents);
+
+  if (matchedClient) {
+    const dc = toCents(matchedClient.debtBalance);
+    if (dc > 0) allTrustedCents.add(dc);
+    for (const dh of (Array.isArray(matchedClient.debtHistory) ? matchedClient.debtHistory : [])) {
+      const ac = toCents(dh?.amount);
+      if (ac > 0) allTrustedCents.add(ac);
+    }
+    for (const it of (Array.isArray(matchedClient.items) ? matchedClient.items : [])) {
+      const ic = toCents(it?.price);
+      if (ic > 0) allTrustedCents.add(ic);
+    }
+  }
+
+  for (const chk of (Array.isArray(effectivePendingChecks) ? effectivePendingChecks : [])) {
+    const oc = toCents(chk?.ownerPrice);
+    if (oc > 0) {
+      allTrustedCents.add(oc);
+      overviewTrustedCents.add(oc);
+    }
+    collectMoneyCentsFromText(chk?.ownerReply || '', allTrustedCents);
+    collectMoneyCentsFromText(chk?.ownerReply || '', overviewTrustedCents);
+  }
+
+  for (const lf of (Array.isArray(validLearnedFaq) ? validLearnedFaq : [])) {
+    const lpc = toCents(lf?.price ?? lf?.ownerPrice);
+    if (lpc > 0) {
+      allTrustedCents.add(lpc);
+      overviewTrustedCents.add(lpc);
+    }
+    collectMoneyCentsFromText(lf?.a || '', allTrustedCents);
+    collectMoneyCentsFromText(lf?.a || '', overviewTrustedCents);
+  }
+
+  for (const field of ['deliveryFee', 'minOrder', 'faq', 'doRules', 'dontRules', 'paymentInfo', 'extraInfo', 'description', 'notes']) {
+    if (biz?.[field]) {
+      const val = biz[field];
+      if (field === 'deliveryFee' || field === 'minOrder') {
+        const fc = toCents(val);
+        if (fc > 0) {
+          allTrustedCents.add(fc);
+          overviewTrustedCents.add(fc);
+        }
+      }
+      collectMoneyCentsFromObject(val, allTrustedCents);
+      collectMoneyCentsFromObject(val, overviewTrustedCents);
+    }
+  }
+
+  for (const hm of (Array.isArray(filteredHistory) ? filteredHistory.slice(-12) : [])) {
+    if (!hm || hm.sender === 'customer') continue;
+    collectMoneyCentsFromText(hm.text || '', allTrustedCents);
+    const cards = Array.isArray(hm.productCards) ? hm.productCards : (Array.isArray(hm.matchedProducts) ? hm.matchedProducts : []);
+    for (const c of cards) {
+      const cc = toCents(c?.price);
+      const cp = toCents(c?.pixPrice);
+      if (cc > 0) allTrustedCents.add(cc);
+      if (cp > 0) allTrustedCents.add(cp);
+    }
+  }
+
+  return { allTrustedCents, overviewTrustedCents, bucketRanges };
+}
+
+function lineMatchesFormatBucket(normLine = '', sizes = [], bucketKey = '') {
+  if (!bucketKey) return false;
+  if (bucketKey === 'latao') return /\blatao\b/.test(normLine) || sizes.includes('473ml') || sizes.includes('550ml');
+  if (bucketKey === 'long_neck') return /\blong\s*neck\b/.test(normLine);
+  if (bucketKey === '600ml') return sizes.includes('600ml');
+  if (bucketKey === '350ml') return sizes.includes('350ml');
+  if (bucketKey === 'litrao') return /\blitrao\b/.test(normLine) || (sizes.includes('1l') && /\blitrao\b/.test(normLine));
+  return false;
+}
+
+function findPriceViolations(replyText = '', {
+  allTrustedCents = new Set(),
+  overviewTrustedCents = new Set(),
+  calledCategoryOverview = false,
+  bucketRanges = [],
+  activeProducts = [],
+  detectedOrder = null
+} = {}) {
+  const raw = String(replyText || '');
+  const ungroundedPrices = [];
+  const ungroundedOverviewPrices = [];
+  const mismatchedSkuPrices = [];
+  if (!raw) return { ungroundedPrices, ungroundedOverviewPrices, mismatchedSkuPrices };
+
+  const active = Array.isArray(activeProducts) ? activeProducts.filter(p => p && p.active !== false) : [];
+  const orderCents = new Set();
+  if (detectedOrder) {
+    if (toCents(detectedOrder.total) > 0) orderCents.add(toCents(detectedOrder.total));
+    for (const it of (Array.isArray(detectedOrder.items) ? detectedOrder.items : [])) {
+      if (toCents(it?.unitPrice) > 0) orderCents.add(toCents(it.unitPrice));
+      if (toCents(it?.subtotal) > 0) orderCents.add(toCents(it.subtotal));
+    }
+  }
+
+  const allCited = extractCitedMoneyTokens(raw, { skipRefusal: true });
+  for (const c of allCited) {
+    if (orderCents.has(c.cents)) continue;
+    if (allTrustedCents.size > 0 && !allTrustedCents.has(c.cents)) {
+      if (!ungroundedPrices.includes(c.token)) ungroundedPrices.push(c.token);
+    }
+    if (calledCategoryOverview && overviewTrustedCents.size > 0 && !overviewTrustedCents.has(c.cents)) {
+      if (!ungroundedOverviewPrices.includes(c.token)) ungroundedOverviewPrices.push(c.token);
+    }
+  }
+
+  // Build brand index from active catalog (excluding generic beverage nouns)
+  const brandEntries = new Map();
+  for (const p of active) {
+    const lbl = detectDisplayBrand(p);
+    const key = normalizeSearchText(lbl || '');
+    if (!key || key.length < 4 || GENERIC_BRAND_TOKENS.has(key)) continue;
+    if (!brandEntries.has(key)) brandEntries.set(key, { label: lbl, toks: canonicalizeQueryTokens(key), items: [] });
+    brandEntries.get(key).items.push(p);
+  }
+  const summarySkipRe = /\b(?:total|subtotal|troco|taxa|frete|entrega|desconto|economia|saldo|debito|credito|convenio|pedido|a\s+partir\s+de|desde|media)\b/;
+  const rangeCueRe = /(?:R\$\s*[\d.,]+\s*(?:a|at[eé]|[-–—])\s*R\$)/i;
+  const lines = raw.split(/\r?\n/);
+
+  let sectionSizes = [];
+  let sectionFormat = '';
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      sectionSizes = [];
+      sectionFormat = '';
+      continue;
+    }
+    const lineNorm = normalizeSearchText(trimmed);
+    const lineSizes = extractSizes(trimmed);
+    const lineFormat = /\blatao\b/.test(lineNorm)
+      ? 'latao'
+      : (/\blong\s*neck\b/.test(lineNorm)
+        ? 'long_neck'
+        : (/\blitrao\b/.test(lineNorm)
+          ? 'litrao'
+          : (/\blata\b/.test(lineNorm) ? 'lata' : '')));
+    const linePrices = extractCitedMoneyTokens(trimmed, { skipRefusal: true });
+
+    if (linePrices.length === 0) {
+      if (lineSizes.length > 0 || lineFormat) {
+        sectionSizes = lineSizes;
+        sectionFormat = lineFormat;
+      }
+      continue;
+    }
+    if (summarySkipRe.test(lineNorm) || rangeCueRe.test(trimmed)) continue;
+
+    // Multi-price non-range lines (e.g., "R$ 4,50 (Pix: R$ 4,00)" or "1x R$ 13,00 = R$ 39,00") check individually only when unambiguous
+    const uniqueCents = Array.from(new Set(linePrices.map(lp => lp.cents)));
+    if (uniqueCents.length !== 1) continue;
+    const citedToken = linePrices[0].token;
+    const citedCents = uniqueCents[0];
+    if (orderCents.has(citedCents)) continue;
+
+    const qtyMatch = trimmed.match(/(?:^|[•\-*\s])(\d{1,3})\s*x\b/i);
+    const qtyMult = qtyMatch ? Math.max(1, parseInt(qtyMatch[1], 10) || 1) : 1;
+    const matchesSkuPrice = (p) => {
+      const pc = toCents(p.price);
+      const pixc = toCents(p.pixPrice);
+      return citedCents === pc || citedCents === pixc || (qtyMult > 1 && (citedCents === pc * qtyMult || citedCents === pixc * qtyMult));
+    };
+
+    // 1. Exact active product name match on the line
+    let exactMatches = active.filter(p => {
+      const pn = normalizeSearchText(p.name || '');
+      return pn.length >= 5 && (` ${lineNorm} `).includes(` ${pn} `);
+    });
+    if (exactMatches.length > 0) {
+      const maxLen = Math.max(...exactMatches.map(p => normalizeSearchText(p.name || '').length));
+      exactMatches = exactMatches.filter(p => normalizeSearchText(p.name || '').length === maxLen);
+      if (!exactMatches.some(matchesSkuPrice)) {
+        const expected = Array.from(new Set(exactMatches.map(p => p.price).filter(Boolean))).slice(0, 3).map(x => `R$ ${x}`).join('/');
+        if (expected) {
+          mismatchedSkuPrices.push(`${exactMatches[0].name}: citado ${citedToken}, real ${expected}`);
+        }
+      }
+      continue;
+    }
+
+    // 2. Mentioned brand(s) + explicit size or format (line or inherited heading)
+    const effSizes = lineSizes.length > 0 ? lineSizes : sectionSizes;
+    const effFormat = lineFormat || sectionFormat;
+    const isPackLine = /\b(?:pack|fardo|caixa|cx|engradado)\b/.test(lineNorm);
+    const mentionedBrands = [];
+    for (const [bKey, entry] of brandEntries.entries()) {
+      if ((` ${lineNorm} `).includes(` ${bKey} `)) {
+        mentionedBrands.push(entry);
+      }
+    }
+
+    if (mentionedBrands.length > 0 && (effSizes.length > 0 || effFormat)) {
+      for (const bEntry of mentionedBrands) {
+        const matchingPool = bEntry.items.filter(p => {
+          const pName = String(p.name || '');
+          const pSizes = extractSizes(pName);
+          const pNorm = normalizeSearchText(pName);
+          const pIsPack = /\b(?:pack|fardo|caixa|cx|engradado)\b/.test(pNorm) || /\bc\s*\/\s*\d+\b/i.test(pName);
+          if (!isPackLine && pIsPack) return false;
+          if (effSizes.length > 0) {
+            if (!effSizes.some(sz => pSizes.includes(sz))) return false;
+          } else if (effFormat) {
+            if (effFormat === 'latao' && !(/\blatao\b/.test(pNorm) || pSizes.includes('473ml') || pSizes.includes('550ml'))) return false;
+            if (effFormat === 'long_neck' && !hasLongNeckFlag(pName)) return false;
+            if (effFormat === 'litrao' && !hasLitraoFlag(pName)) return false;
+            if (effFormat === 'lata' && !hasLataOnlyFlag(pName)) return false;
+          }
+          return true;
+        });
+        if (matchingPool.length === 0) continue;
+        if (!matchingPool.some(matchesSkuPrice)) {
+          const expected = Array.from(new Set(matchingPool.map(p => p.price).filter(Boolean))).slice(0, 3).map(x => `R$ ${x}`).join('/');
+          const sizeLbl = effSizes.length > 0 ? effSizes.join('/') : effFormat;
+          if (expected) {
+            mismatchedSkuPrices.push(`${bEntry.label} ${sizeLbl}: citado ${citedToken}, real ${expected}`);
+          }
+        }
+      }
+      continue;
+    }
+
+    // 3. Overview format-bucket collapsed single price check (no brand named)
+    if (calledCategoryOverview && bucketRanges.length > 0) {
+      for (const br of bucketRanges) {
+        if (lineMatchesFormatBucket(lineNorm, lineSizes, br.key)) {
+          if (br.minCents !== br.maxCents || citedCents !== br.minCents) {
+            const minS = (br.minCents / 100).toFixed(2).replace('.', ',');
+            const maxS = (br.maxCents / 100).toFixed(2).replace('.', ',');
+            const rangeLbl = br.minCents === br.maxCents ? `R$ ${minS}` : `R$ ${minS} a R$ ${maxS}`;
+            mismatchedSkuPrices.push(`${br.label}: citado ${citedToken}, faixa real ${rangeLbl}`);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    ungroundedPrices,
+    ungroundedOverviewPrices,
+    mismatchedSkuPrices: Array.from(new Set(mismatchedSkuPrices)).slice(0, 8)
+  };
+}
+
+function buildDeterministicCategoryOverviewFallback(toolLog = [], activeProducts = [], customerName = 'Cliente', noEmoji = false) {
+  const overviewEntries = (Array.isArray(toolLog) ? toolLog : []).filter(t => t?.name === 'get_category_overview' && t?.result);
+  const last = overviewEntries[overviewEntries.length - 1]?.result;
+  if (!last) return null;
+  const hi = getCustomerFirstGreeting(customerName);
+
+  const fmtMoneyClean = (val = '') => {
+    const clean = String(val || '').replace(/^R\$\s*/i, '').trim();
+    return clean ? `R$ ${clean}` : '';
+  };
+
+  if (Array.isArray(last.formatBuckets) && last.formatBuckets.length > 0) {
+    const catLabel = last.category || 'produtos';
+    const bucketLines = last.formatBuckets.map(b => {
+      const minRaw = fmtMoneyClean(b.priceRange?.minFormatted ?? b.priceRange?.min ?? b.minPrice ?? b.minFormatted ?? '');
+      const maxRaw = fmtMoneyClean(b.priceRange?.maxFormatted ?? b.priceRange?.max ?? b.maxPrice ?? b.maxFormatted ?? '');
+      let pricePart = '';
+      if (minRaw && maxRaw && minRaw !== maxRaw) pricePart = ` — ${minRaw} a ${maxRaw}`;
+      else if (minRaw) pricePart = ` — ${minRaw}`;
+      const brandsPart = Array.isArray(b.brands) && b.brands.length > 0 ? ` (${b.brands.slice(0, 5).join(', ')})` : '';
+      return `• *${b.label}*${brandsPart}${pricePart}`;
+    });
+
+    const sampleItems = [];
+    const seenIds = new Set();
+    const pushSample = (it) => {
+      const rawPrice = String(it?.price || it?.priceFormatted || '').replace(/^R\$\s*/i, '').trim();
+      if (!it?.name || !rawPrice || /sob consulta/i.test(rawPrice)) return;
+      const key = it.id || normalizeSearchText(it.name);
+      if (seenIds.has(key)) return;
+      seenIds.add(key);
+      sampleItems.push({ ...it, price: rawPrice });
+    };
+    if (Array.isArray(last.flagshipSamples)) last.flagshipSamples.forEach(pushSample);
+    for (const b of last.formatBuckets) {
+      if (Array.isArray(b.samples)) b.samples.forEach(pushSample);
+      if (Array.isArray(b.items)) b.items.forEach(pushSample);
+    }
+
+    const lines = [`${hi} Temos estas opções de *${catLabel}* por formato:`, '', ...bucketLines];
+    if (sampleItems.length > 0) {
+      lines.push('', 'Alguns exemplos com preço:', ...sampleItems.slice(0, 8).map(p => formatCompactPriceBullet(p)));
+    }
+    lines.push('', `Qual formato ou marca você procura?${noEmoji ? '' : ' 😊'}`);
+    return lines.join('\n');
+  }
+
+  if (Array.isArray(last.categories) && last.categories.length > 0) {
+    const catLines = last.categories.map(c => {
+      const minStr = fmtMoneyClean(c.priceRange?.minFormatted ?? c.priceRange?.min ?? '');
+      const maxStr = fmtMoneyClean(c.priceRange?.maxFormatted ?? c.priceRange?.max ?? '');
+      const pr = minStr && maxStr
+        ? (minStr === maxStr ? ` — ${minStr}` : ` — ${minStr} a ${maxStr}`)
+        : (minStr ? ` — ${minStr}` : '');
+      return `• *${c.category}* (${c.dedupedCount || c.count || 0} opções)${pr}`;
+    });
+    return `${hi} Trabalhamos com estas categorias:\n\n${catLines.join('\n')}\n\nQual você quer ver primeiro?${noEmoji ? '' : ' 😊'}`;
+  }
+  return null;
+}
+
+function extractUnmatchedSearchQueries(toolLog = [], { products = [], recentOpenOrder = null } = {}) {
+  const rawQueries = [];
+  const seen = new Set();
+  const addQ = (q) => {
+    const clean = String(q || '').trim();
+    const norm = normalizeSearchText(clean);
+    if (!clean || !norm || seen.has(norm)) return;
+    seen.add(norm);
+    rawQueries.push(clean);
+  };
+
+  for (const entry of (Array.isArray(toolLog) ? toolLog : [])) {
+    if (entry?.name !== 'search_catalog' || !entry?.result) continue;
+    const res = entry.result;
+    if (Array.isArray(res.unmatchedQueries)) {
+      res.unmatchedQueries.forEach(addQ);
+    }
+    const inspectSingle = (sub) => {
+      if (!sub || typeof sub !== 'object') return;
+      if (Array.isArray(sub.unmatchedQueries)) sub.unmatchedQueries.forEach(addQ);
+      if (Array.isArray(sub.multiItems)) {
+        for (const mi of sub.multiItems) {
+          if (mi && (mi.isOutOfMenu || mi.status === 'not_found') && mi.requested) {
+            addQ(mi.requested);
+          }
+        }
+      }
+      const noHits = (Array.isArray(sub.results) ? sub.results.length === 0 : true) && Number(sub.totalMatches || 0) === 0;
+      if (noHits && sub.query && !Array.isArray(sub.multiItems)) {
+        addQ(sub.query);
+      }
+    };
+    if (Array.isArray(res.multi)) {
+      res.multi.forEach(inspectSingle);
+    } else {
+      inspectSingle(res);
+    }
+  }
+
+  return rawQueries.filter(q => {
+    const sp = splitLeadingQuantity(q);
+    const label = sp.itemName || q;
+    if (isSuspiciousStockItemLabel(label)) return false;
+    if (isKnownActiveCatalogItem(products, label, recentOpenOrder)) return false;
+    return true;
+  });
+}
+
+function didLearnedFaqDenyAvailability(toolLog = []) {
+  for (const entry of (Array.isArray(toolLog) ? toolLog : [])) {
+    if (entry?.name !== 'search_learned_faq' || !entry?.result) continue;
+    const r = entry.result;
+    const candidates = [];
+    if (r.found && r.entry) candidates.push(r.entry);
+    if (Array.isArray(r.matches)) candidates.push(...r.matches);
+    if (Array.isArray(r.results)) candidates.push(...r.results);
+    for (const c of candidates) {
+      if (c && c.kind === 'stock' && c.available === false) return true;
+      if (c && c.available === false && c.a) return true;
+    }
+  }
+  return false;
+}
+
+const ALT_SKU_POLARITY_RE = /(?:^|[\s,(*•–—/-])([A-Za-zÀ-ÿ0-9\u2011'-]{3,}(?:[ \t]+(?:cola|antarctica|ant[áa]rtica|laranja|uva|lim[aã]o|guaran[aá]|t[oô]nica|beats|zero|diet|light))?)[ \t]+(zero|diet|light|sem[ \t]+a[çc][uú]car|sem[ \t]+[áa]lcool|0[.,]0%?)(?=$|[\s,.;:!?()/*])/gi;
+const ALT_GENERIC_BEFORE_POLARITY = new Set([
+  'refrigerante', 'refri', 'refrigerantes', 'cerveja', 'cervejas', 'bebida', 'bebidas',
+  'opcao', 'opcoes', 'alguma', 'algum', 'outra', 'outro', 'versao', 'versoes', 'linha',
+  'sabor', 'sabores', 'item', 'itens', 'produto', 'produtos', 'tipo', 'tipos', 'qual',
+  'como', 'lata', 'latao', 'garrafa', 'pet', 'vidro', 'litrao', 'agua', 'suco', 'tonica',
+  'acucar', 'alcool', 'gas', 'troco', 'desconto', 'taxa', 'frete', 'custo', 'valor',
+  'preco', 'tempo', 'espera', 'caloria', 'calorias', 'sodio', 'sub', 'subzero',
+  'temos', 'trabalhamos', 'vendemos', 'quer', 'prefere', 'tem', 'com', 'sem', 'para',
+  'uma', 'uns', 'umas', 'sua', 'seu', 'essa', 'esse', 'esta', 'este', 'aqui', 'voce',
+  'disponivel', 'encontrei', 'achei', 'confirmar', 'verificar', 'sobre', 'de', 'da', 'do'
+]);
+
+function findUnverifiedAlternativeSkus(replyText = '', { activeProducts = [], incomingText = '', unmatchedQueries = [] } = {}) {
+  const raw = String(replyText || '').replace(/\u2011/g, '-');
+  if (!raw) return [];
+  const active = Array.isArray(activeProducts) ? activeProducts.filter(p => p && p.active !== false) : [];
+  const skipNorms = [
+    normalizeSearchText(incomingText.replace(/\u2011/g, ' ')),
+    ...(Array.isArray(unmatchedQueries) ? unmatchedQueries.map(q => normalizeSearchText(String(q || '').replace(/\u2011/g, ' '))) : [])
+  ].filter(Boolean);
+
+  const found = [];
+  const seen = new Set();
+  ALT_SKU_POLARITY_RE.lastIndex = 0;
+  let m;
+  while ((m = ALT_SKU_POLARITY_RE.exec(raw)) !== null) {
+    let brandRaw = String(m[1] || '').replace(/^\*+|\*+$/g, '').trim();
+    const polarityRaw = String(m[2] || '').replace(/^\*+|\*+$/g, '').trim();
+    // Strip leading filler words from captured brand phrase
+    const brandWords = brandRaw.split(/\s+/).filter(Boolean);
+    while (brandWords.length > 0 && ALT_GENERIC_BEFORE_POLARITY.has(normalizeSearchText(brandWords[0]))) {
+      brandWords.shift();
+    }
+    if (brandWords.length === 0) continue;
+    brandRaw = brandWords.join(' ');
+    const brandNorm = normalizeSearchText(brandRaw.replace(/-/g, ' '));
+    const polNorm = normalizeSearchText(polarityRaw);
+    if (!brandNorm || brandNorm.length < 3 || ALT_GENERIC_BEFORE_POLARITY.has(brandNorm)) continue;
+    if (brandNorm === 'sub') continue; // Guard "Sub Zero" beer brand
+
+    const fullMention = `${brandRaw} ${polarityRaw}`.replace(/-/g, '‑');
+    const fullNorm = normalizeSearchText(`${brandNorm} ${polNorm}`);
+    if (seen.has(fullNorm)) continue;
+
+    // Skip if this exact brand+polarity is the item the customer asked about / unmatched query being handled by OOM guard
+    if (skipNorms.some(sn => sn.includes(fullNorm) || (brandNorm.length >= 4 && sn.includes(brandNorm) && /\b(zero|diet|light|sem\s+acucar|sem\s+alcool|0\s*0)\b/.test(sn)))) {
+      continue;
+    }
+
+    const brandToks = canonicalizeQueryTokens(brandNorm).filter(t => t.length >= 2 && !['zero', 'diet', 'light'].includes(t));
+    if (brandToks.length === 0) continue;
+
+    const hasMatchingSku = active.some(p => {
+      const pName = String(p.name || '');
+      const pNorm = normalizeSearchText(pName);
+      let polOk = false;
+      if (polNorm === 'diet') polOk = /\bdiet\b/.test(pNorm);
+      else if (polNorm === 'light') polOk = /\blight\b/.test(pNorm);
+      else polOk = hasZeroFlag(pName);
+      if (!polOk) return false;
+      const pToks = canonicalizeQueryTokens(pName);
+      const pSet = new Set(pToks);
+      return brandToks.every(bt => pSet.has(bt) || pToks.some(pt => bt.length >= 4 && fuzzyTokenMatch(bt, pt, { protectExact: true })));
+    });
+
+    if (!hasMatchingSku) {
+      seen.add(fullNorm);
+      found.push(`${brandRaw} ${polarityRaw}`);
+    }
+  }
+  return found;
+}
+
+function stripUnverifiedAlternativeMentions(replyText = '', unverifiedAlts = []) {
+  let out = String(replyText || '');
+  if (!out || !Array.isArray(unverifiedAlts) || unverifiedAlts.length === 0) return out;
+  for (const alt of unverifiedAlts) {
+    const escaped = alt
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/[-\u2011\s]+/g, '[-\\u2011\\s]+');
+    out = out
+      .replace(new RegExp(`[ \\t]*(?:,\\s*como|\\bou|,|\\be)[ \\t]+\\*?${escaped}\\*?(?=[?!.,;:\\n]|$)`, 'gi'), '')
+      .replace(new RegExp(`\\*?${escaped}\\*?`, 'gi'), '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/[ \t]+([.,;:!?])/g, '$1')
+      .replace(/,\s*\?/g, '?')
+      .replace(/como\s*\?/gi, '?')
+      .trim();
+  }
+  return out;
+}
+
+function buildOwnerCheckFallbackReply(itemNames = [], customerName = 'Cliente', noEmoji = false) {
+  const hi = getCustomerFirstGreeting(customerName);
+  const formatted = itemNames
+    .map(name => {
+      const sp = splitLeadingQuantity(name);
+      return sp.hadQty ? `${sp.qty}x *${sp.itemName}*` : `*${sp.itemName}*`;
+    })
+    .join(', ');
+  return `${hi} Vou confirmar rapidinho a disponibilidade e o valor de ${formatted} com o responsável e já te retorno!${noEmoji ? '' : ' 😊'}`;
+}
 
 function formatHistoryCardTag(msg) {
   if (!msg || msg.sender !== 'assistant') return '';
@@ -2517,10 +3349,16 @@ async function generateAssistantReply(args) {
   if (out && out.reply) {
     out.reply = unwrapRawJsonReply(out.reply);
     out.reply = stripInternalProductIds(out.reply);
+    out.reply = stripLeakedErpCodes(out.reply);
     out.reply = sanitizeDualOptionPhrase(out.reply);
+    out.reply = normalizeWhatsAppFormatting(out.reply);
+    if (!Array.isArray(out.matchedProducts) || out.matchedProducts.length === 0) {
+      out.reply = stripFalsePhotoClaims(out.reply);
+    }
     if (hasEmojiForbidden(args?.workspace?.business?.dontRules)) {
       out.reply = stripEmojisPreserveLines(out.reply);
     }
+    out.reply = normalizeWhatsAppFormatting(out.reply);
   }
   return out;
 }
@@ -2722,12 +3560,13 @@ async function generateAssistantReplyInner({
 Hoje é ${todayStr}. Tom: ${biz.tone || 'Simpática, acolhedora, clara e objetiva'}.
 
 REGRAS DO ATENDENTE:
-- Responda em **texto puro natural para WhatsApp** (PT-BR caloroso, conciso, zero cara de URA/menu robótico como "Seguem os detalhes:"). Use *negrito* simples e "•" quando listar; nunca use ### nem JSON.
-- NUNCA revele IDs internos ([ID: ...], (ID: ...), prod_...).
-- NUNCA invente preços, produtos, descontos, prazos, horários ou endereços. Não aceite desconto arbitrário ou "de graça".
+- Responda em *texto puro natural para WhatsApp* (PT-BR caloroso e direto). Use *negrito* com ASTERISCO SIMPLES (NUNCA **duplo**), espaços comuns e "•" para listar; nunca use ### nem JSON.
+- Fale como gente de verdade: evite frases engessadas/robóticas como "Segue os detalhes", "Seguem os detalhes", "Aguardamos sua confirmação", "Obrigada pelo contato!" ou "Estou à disposição".
+- NUNCA revele IDs internos ([ID: ...], (ID: ...), prod_...) nem repita códigos ERP de descrições (Cód:, (código 1800), EAN, SKU).
+- NUNCA invente preços, volumes/formatos (não misture Long Neck 269–355ml com Garrafa 600ml nem colapse preços diferentes num valor só), descontos, prazos, horários ou endereços. Copie apenas nomes, volumes e valores R$ exatos retornados pelas ferramentas. Não aceite desconto arbitrário ou "de graça".
 - Só mencione horário/endereço/telefone se o cliente perguntar (chame get_store_info).
 - Catálogo e ações (sempre use ferramentas em vez de chutar):
-  • Produto/marca/tamanho/lista: search_catalog (use \`queries\` para listas misturadas, ex.: ["coca 2l", "gas p13", "budweiser"]).
+  • Produto/marca/tamanho/lista: search_catalog. Em mensagem com vários itens, envie TODOS em UMA única chamada via \`queries\` (ex.: ["coca 2l", "gas p13", "budweiser"]).
   • Categoria inteira ou visão geral ("o que vc tem?", "cervejas", "refrigerantes"): get_category_overview.
   • Detalhes completos / variações irmãs: get_product_details.
   • Mais barato / mais caro / comparação: check_price_extreme.
@@ -2735,8 +3574,9 @@ REGRAS DO ATENDENTE:
   • Horário, endereço, telefones, pagamento ou regras da loja: get_store_info.
   • ${learnedNote}
   • Item realmente ausente (somente após checar search_catalog!) ou dúvida não coberta pela loja/FAQ/memória: escalate_to_owner. Em lista mista, confirme os disponíveis com preço real e escale SÓ os ausentes.
-  • Fotos: sempre que o cliente pedir fotos ou quando listar opções visuais (hasPhoto: true), chame attach_product_photos com os IDs exatos na ordem da sua resposta (grouped: true para 4+ ou pedido de várias fotos). Nunca diga que não envia foto se hasPhoto: true.
-- NUNCA diga "não temos" / "não vendemos" / "esgotado" sem antes conferir via search_catalog.
+  • Fotos: só diga que enviou/segue foto se realmente chamou attach_product_photos com IDs que têm hasPhoto: true (grouped: true para 4+ ou pedido de várias fotos); nunca escreva "segue em anexo" ou "fotos logo abaixo" sem anexar foto. Nunca diga que não envia foto se hasPhoto: true.
+- NUNCA diga "não temos" / "não vendemos" / "em falta" / "esgotado" sem antes conferir via search_catalog — e se não encontrar (sem negativa prévia no FAQ), chame escalate_to_owner e diga naturalmente que vai confirmar rapidinho com o responsável.
+- NUNCA sugira alternativas (outra marca ou versão zero/diet/sem açúcar) sem antes confirmar que existem no retorno de search_catalog.
 - NUNCA diga que o pedido foi cancelado no sistema (request_cancel exige confirmação do responsável).
 - NUNCA diga "qual das duas" para 3+ opções (use "qual dessas opções").
 - Reações curtas ("kkk", "?", "que?", "vidro", "descartável", "a 2ª", "essas 5", "manda foto"): resolva pelo histórico e pelas tags [Produtos exibidos: ...], sem escalar.${audioNote}${extraFeatures ? `\n- ${extraFeatures}` : ''}${ownerRulesBlock}${clientHistoryBlock}${openOrderHintBlock}${pendingStockBlock}`;
@@ -2786,6 +3626,9 @@ REGRAS DO ATENDENTE:
     let hasConvenioBlocked = false;
     let calledGetStoreInfo = false;
     let calledCatalogTool = false;
+    let calledCategoryOverview = false;
+    let escalateBlockedDuringTurn = false;
+    let autoPendingStockCheckOut = null;
     let storeInfoOnlyPayment = false;
     let replyText = '';
     let lastModel = 'agent';
@@ -2815,6 +3658,8 @@ REGRAS DO ATENDENTE:
         }
         toolLog.push({ name: tc.name, args: tc.args || {}, result: toolOut });
         if (CATALOG_TOOL_NAMES.has(tc.name)) calledCatalogTool = true;
+        if (tc.name === 'get_category_overview' && toolOut?.ok !== false) calledCategoryOverview = true;
+        if (tc.name === 'escalate_to_owner' && toolOut?.blocked === true) escalateBlockedDuringTurn = true;
         if (tc.name === 'get_store_info' && toolOut?.ok !== false) {
           calledGetStoreInfo = true;
           if (String(tc.args?.topic || '').toLowerCase() === 'payment') {
@@ -2867,16 +3712,18 @@ REGRAS DO ATENDENTE:
       break;
     }
 
-    // If all 3 rounds emitted tool calls without a plain-text reply, run 1 final text synthesis turn
+    // If all 3 rounds emitted tool calls without a plain-text reply, run 1 final text synthesis turn WITHOUT tools
     if (!replyText && toolLog.length > 0) {
+      const synthMessages = buildFlattenedSynthesisMessages(messages);
       const synthRes = await callGroqChat({
         apiKey: workspace.apiKeys?.groqKey,
-        messages,
+        messages: synthMessages,
         temperature: 0.35,
         maxTokens: 1100,
         jsonMode: false,
-        tools: AI_TOOL_DEFINITIONS,
-        toolChoice: 'none'
+        omitTools: true,
+        tools: undefined,
+        toolChoice: undefined
       });
       lastModel = synthRes.model || lastModel;
       lastProvider = synthRes.provider || lastProvider;
@@ -2892,7 +3739,7 @@ REGRAS DO ATENDENTE:
       if (isMetaComplaint && !openOrderFollowUp && !replacementSpec) {
         detOrder = null;
       }
-      const pendOut = ts.pendingStockCheckOut || null;
+      const pendOut = ts.pendingStockCheckOut || autoPendingStockCheckOut || null;
       let intent = 'lead';
       if (pendOut) {
         intent = pendOut.kind === 'faq' ? 'ask_owner' : 'stock_check';
@@ -2933,7 +3780,7 @@ REGRAS DO ATENDENTE:
         raw &&
         state.finalIntentType === 'lead' &&
         state.media.matchedProducts.length === 0 &&
-        PHOTO_PROMISE_RE.test(raw) &&
+        hasAffirmativePhotoPromise(raw) &&
         hasAttachableCandidate
       );
       const missingPricePending = Boolean(
@@ -2946,6 +3793,68 @@ REGRAS DO ATENDENTE:
       );
       const emptyText = !raw;
 
+      const { malformedCurrencies, garbledUnits } = raw
+        ? findMalformedCurrencyAndUnits(raw)
+        : { malformedCurrencies: [], garbledUnits: [] };
+      const formatConfusions = raw ? findFormatConfusions(raw, products) : [];
+      const trustedMoney = collectTrustedMoneyCents({
+        products,
+        toolLog,
+        recentOpenOrder,
+        historicalOrders,
+        matchedClient,
+        effectivePendingChecks,
+        validLearnedFaq,
+        biz,
+        filteredHistory
+      });
+      const priceCheck = raw
+        ? findPriceViolations(raw, {
+            allTrustedCents: trustedMoney.allTrustedCents,
+            overviewTrustedCents: trustedMoney.overviewTrustedCents,
+            calledCategoryOverview,
+            bucketRanges: trustedMoney.bucketRanges,
+            activeProducts: products,
+            detectedOrder: state.detectedOrder
+          })
+        : { ungroundedPrices: [], ungroundedOverviewPrices: [], mismatchedSkuPrices: [] };
+
+      const unmatchedQueries = extractUnmatchedSearchQueries(toolLog, { products, recentOpenOrder });
+      const alreadyEscalated = Boolean(
+        state.pendingStockCheckOut ||
+        toolLog.some(t => t.name === 'escalate_to_owner' && (t.result?.escalated === true || t.result?.alreadyPending === true))
+      );
+      const faqDeniedStock = didLearnedFaqDenyAvailability(toolLog);
+      const oomDenialWithoutEscalation = Boolean(
+        raw &&
+        contradictedSkus.length === 0 &&
+        unmatchedQueries.length > 0 &&
+        !alreadyEscalated &&
+        !escalateBlockedDuringTurn &&
+        !faqDeniedStock &&
+        !isConfusionCue &&
+        !isPureCancel &&
+        !isMetaComplaint &&
+        isStockDenialReply(norm)
+      );
+
+      const unverifiedAlternatives = raw
+        ? findUnverifiedAlternativeSkus(raw, {
+            activeProducts: products,
+            incomingText,
+            unmatchedQueries
+          })
+        : [];
+
+      const hasPriceOrFormatIssue = Boolean(
+        malformedCurrencies.length > 0 ||
+        garbledUnits.length > 0 ||
+        formatConfusions.length > 0 ||
+        priceCheck.ungroundedPrices.length > 0 ||
+        priceCheck.ungroundedOverviewPrices.length > 0 ||
+        priceCheck.mismatchedSkuPrices.length > 0
+      );
+
       return {
         claimedCancelled,
         contradictedSkus,
@@ -2953,7 +3862,26 @@ REGRAS DO ATENDENTE:
         missingPricePending,
         missingConvenioBlocked,
         emptyText,
-        any: claimedCancelled || contradictedSkus.length > 0 || promisedPhotosWithoutAttach || missingPricePending || missingConvenioBlocked || emptyText
+        malformedCurrencies,
+        garbledUnits,
+        formatConfusions,
+        ungroundedPrices: priceCheck.ungroundedPrices,
+        ungroundedOverviewPrices: priceCheck.ungroundedOverviewPrices,
+        mismatchedSkuPrices: priceCheck.mismatchedSkuPrices,
+        bucketRanges: trustedMoney.bucketRanges,
+        unmatchedQueries,
+        oomDenialWithoutEscalation,
+        unverifiedAlternatives,
+        hasPriceOrFormatIssue,
+        any: claimedCancelled ||
+          contradictedSkus.length > 0 ||
+          promisedPhotosWithoutAttach ||
+          missingPricePending ||
+          missingConvenioBlocked ||
+          emptyText ||
+          hasPriceOrFormatIssue ||
+          oomDenialWithoutEscalation ||
+          unverifiedAlternatives.length > 0
       };
     };
 
@@ -2962,6 +3890,8 @@ REGRAS DO ATENDENTE:
 
     // At most 1 natural repair nudge when a critical truth/safety invariant is violated
     if (violations.any) {
+      const initialHadOomDenial = violations.oomDenialWithoutEscalation;
+      const initialUnmatchedQueries = violations.unmatchedQueries.slice();
       const notes = [];
       if (violations.emptyText) {
         notes.push('Sua resposta veio vazia. Responda agora de forma curta, clara e natural para o cliente.');
@@ -2984,25 +3914,54 @@ REGRAS DO ATENDENTE:
       if (violations.missingConvenioBlocked) {
         notes.push('O Convênio (marcar na conta) deste cliente está INATIVO (convenioBlocked: true). Reescreva recusando educadamente marcar no convênio e pedindo Pix, Dinheiro ou Cartão.');
       }
+      if (violations.malformedCurrencies.length > 0 || violations.garbledUnits.length > 0) {
+        const badTokens = [...violations.malformedCurrencies, ...violations.garbledUnits].join(', ');
+        notes.push(`Há erro de digitação em moeda/unidade (${badTokens}). Use sempre "R$ X,XX" e volumes exatos retornados pelas ferramentas (sem "?" no meio).`);
+      }
+      if (violations.formatConfusions.length > 0) {
+        notes.push(`Há confusão de embalagem/volume (${violations.formatConfusions.join(', ')}). Nunca chame garrafa 600ml de Long Neck nem misture formatos (Long Neck é 269–355ml, Garrafa é 600ml, Litrão é 1L, Latão é 473ml/550ml).`);
+      }
+      if (violations.ungroundedPrices.length > 0 || violations.ungroundedOverviewPrices.length > 0 || violations.mismatchedSkuPrices.length > 0) {
+        const badParts = [];
+        if (violations.ungroundedPrices.length > 0) badParts.push(`valores não encontrados: ${violations.ungroundedPrices.join(', ')}`);
+        if (violations.ungroundedOverviewPrices.length > 0) badParts.push(`valores fora do retorno das ferramentas: ${violations.ungroundedOverviewPrices.join(', ')}`);
+        if (violations.mismatchedSkuPrices.length > 0) badParts.push(`preços trocados: ${violations.mismatchedSkuPrices.join(' | ')}`);
+        const exactSamples = Array.from(catalogSeenMap.values())
+          .slice(0, 10)
+          .map(p => `${p.name}: R$ ${p.price || 'sob consulta'}`)
+          .join('; ');
+        const bucketHint = violations.bucketRanges
+          .map(b => `${b.label}: R$ ${(b.minCents / 100).toFixed(2).replace('.', ',')} a R$ ${(b.maxCents / 100).toFixed(2).replace('.', ',')}`)
+          .join('; ');
+        notes.push(`Preços incorretos ou não comprovados (${badParts.join('; ')}). Reescreva copiando SOMENTE preços exatos reais.${bucketHint ? ` Faixas reais: ${bucketHint}.` : ''}${exactSamples ? ` Exemplos reais: ${exactSamples}.` : ''}`);
+      }
+      if (violations.oomDenialWithoutEscalation) {
+        const cleanMiss = violations.unmatchedQueries.map(q => splitLeadingQuantity(q).itemName || q);
+        notes.push(`Você disse "não temos"/"não encontrei" sem acionar escalate_to_owner para: ${cleanMiss.join(', ')}. Chame escalate_to_owner (kind: "stock", itemName sem quantidade na frente e qty separado se houver) agora e reescreva de forma natural avisando que vai confirmar rapidinho a disponibilidade e o valor com o responsável (PROIBIDO dizer "não temos", "não vendemos", "em falta" ou "infelizmente não").`);
+      }
+      if (violations.unverifiedAlternatives.length > 0) {
+        notes.push(`Você sugeriu produto(s) NÃO confirmados no catálogo ativo: ${violations.unverifiedAlternatives.join(', ')}. PROIBIDO sugerir marcas ou versões zero/diet/sem açúcar que não retornaram em search_catalog. Remova essas sugestões.`);
+      }
 
       if (replyText) {
         messages.push({ role: 'assistant', content: replyText });
       }
       messages.push({
         role: 'user',
-        content: `[Correção interna obrigatória — não mencione este aviso ao cliente]: ${notes.join(' ')} Mantenha tom natural de WhatsApp, sem IDs internos${noEmoji ? ' e sem emojis' : ''}.`
+        content: `[Correção interna obrigatória — não mencione este aviso ao cliente]: ${notes.join(' ')} Use *negrito* com asterisco simples (nunca **duplo**), tom natural de WhatsApp, sem IDs internos nem códigos Cód:${noEmoji ? ' e sem emojis' : ''}.`
       });
 
       try {
-        const allowRepairTools = violations.promisedPhotosWithoutAttach;
+        const allowRepairTools = violations.promisedPhotosWithoutAttach || violations.oomDenialWithoutEscalation;
         const repairRes = await callGroqChat({
           apiKey: workspace.apiKeys?.groqKey,
-          messages,
+          messages: allowRepairTools ? messages : buildFlattenedSynthesisMessages(messages),
           temperature: 0.25,
           maxTokens: 1100,
           jsonMode: false,
-          tools: allowRepairTools ? AI_TOOL_DEFINITIONS : (toolLog.length > 0 ? AI_TOOL_DEFINITIONS : null),
-          toolChoice: allowRepairTools ? 'auto' : (toolLog.length > 0 ? 'none' : undefined)
+          ...(allowRepairTools
+            ? { tools: AI_TOOL_DEFINITIONS, toolChoice: 'auto' }
+            : { omitTools: true, tools: undefined, toolChoice: undefined })
         });
         lastModel = repairRes.model || lastModel;
         lastProvider = repairRes.provider || lastProvider;
@@ -3011,12 +3970,13 @@ REGRAS DO ATENDENTE:
           recordToolBatch(repairRes.toolCalls, repairRes);
           const postRepairRes = await callGroqChat({
             apiKey: workspace.apiKeys?.groqKey,
-            messages,
+            messages: buildFlattenedSynthesisMessages(messages),
             temperature: 0.25,
             maxTokens: 1100,
             jsonMode: false,
-            tools: AI_TOOL_DEFINITIONS,
-            toolChoice: 'none'
+            omitTools: true,
+            tools: undefined,
+            toolChoice: undefined
           });
           lastModel = postRepairRes.model || lastModel;
           lastProvider = postRepairRes.provider || lastProvider;
@@ -3034,7 +3994,32 @@ REGRAS DO ATENDENTE:
       derived = computeDerivedState(replyText);
       violations = inspectViolations(replyText, derived);
 
-      // Minimal safe fixes ONLY if retry STILL violates critical invariants (a)/(b)/(d)/(d2)/(e)
+      // Auto-record pending stock_check when OOM denial occurred and escalate_to_owner wasn't called (or blocked)
+      if (initialHadOomDenial && !derived.pendingStockCheckOut && !escalateBlockedDuringTurn && initialUnmatchedQueries.length > 0 && !didLearnedFaqDenyAvailability(toolLog)) {
+        if (initialUnmatchedQueries.length === 1) {
+          const sp = splitLeadingQuantity(initialUnmatchedQueries[0]);
+          autoPendingStockCheckOut = {
+            kind: 'stock',
+            itemName: sp.itemName || initialUnmatchedQueries[0],
+            question: String(incomingText || '').trim().slice(0, 240),
+            qty: sp.qty || 1,
+            notes: ''
+          };
+        } else {
+          const cleanNames = initialUnmatchedQueries.map(q => splitLeadingQuantity(q).itemName || q);
+          autoPendingStockCheckOut = {
+            kind: 'stock',
+            isMultiItem: true,
+            itemName: cleanNames.join(', ').slice(0, 120),
+            question: String(incomingText || '').trim().slice(0, 240),
+            qty: 1,
+            notes: ''
+          };
+        }
+        derived = computeDerivedState(replyText);
+      }
+
+      // Minimal safe fixes ONLY if retry STILL violates critical invariants
       if (violations.claimedCancelled) {
         replyText = buildHonestCancelReply(customerName, recentOpenOrder);
       } else if (violations.contradictedSkus.length > 0) {
@@ -3052,6 +4037,28 @@ REGRAS DO ATENDENTE:
         } else {
           replyText = buildCompactProductsFallbackText(violations.contradictedSkus, customerName, noEmoji);
         }
+      } else if (violations.oomDenialWithoutEscalation && initialUnmatchedQueries.length > 0) {
+        replyText = buildOwnerCheckFallbackReply(initialUnmatchedQueries, customerName, noEmoji);
+      } else if (violations.hasPriceOrFormatIssue) {
+        if (calledCategoryOverview) {
+          const safeOverview = buildDeterministicCategoryOverviewFallback(toolLog, products, customerName, noEmoji);
+          if (safeOverview) replyText = safeOverview;
+        } else if (catalogSeenMap.size > 0) {
+          replyText = buildCompactProductsFallbackText(Array.from(catalogSeenMap.values()), customerName, noEmoji);
+        } else {
+          const safeDet = buildDeterministicCatalogReply({
+            products,
+            retrieval,
+            customerName,
+            business: biz,
+            whatsapp: workspace.whatsapp || {},
+            incomingText,
+            noEmoji
+          });
+          if (safeDet.intentType === 'lead' && Array.isArray(safeDet.matchedProducts) && safeDet.matchedProducts.length > 0) {
+            replyText = safeDet.reply;
+          }
+        }
       } else if (violations.emptyText) {
         const safeDet = buildDeterministicCatalogReply({
           products,
@@ -3065,6 +4072,9 @@ REGRAS DO ATENDENTE:
         replyText = safeDet.reply;
       }
 
+      if (violations.unverifiedAlternatives.length > 0) {
+        replyText = stripUnverifiedAlternativeMentions(replyText, violations.unverifiedAlternatives);
+      }
       if (violations.missingPricePending) {
         replyText = `${replyText.trim()}\n\n${noEmoji ? '' : '⚠️ '}*Valor a confirmar:* um ou mais itens ainda estão sem preço confirmado — vamos confirmar antes de finalizar.`.trim();
       }
@@ -3293,7 +4303,12 @@ REGRAS DO ATENDENTE:
     if (isMultiOrContinued && itemAnalysis && (itemAnalysis.availableMatches.length > 0 || itemAnalysis.soldOutMatches.length > 0)) {
       const validMissing = (itemAnalysis.missingItems || []).filter(m => !isSuspiciousStockItemLabel(m.requested));
       const hasMissing = validMissing.length > 0;
-      const missingLabel = validMissing.map(m => m.requested).join(', ').slice(0, 120);
+      const splitMissing = validMissing.map(m => splitLeadingQuantity(m.requested));
+      const singleMissing = splitMissing.length === 1 ? splitMissing[0] : null;
+      const missingLabel = singleMissing
+        ? String(singleMissing.itemName || validMissing[0].requested).slice(0, 120)
+        : splitMissing.map(s => s.hadQty ? `${s.qty}x ${s.itemName}` : s.itemName).join(', ').slice(0, 120);
+      const missingQty = singleMissing ? (singleMissing.qty || 1) : 1;
       return {
         intentType: hasMissing ? 'stock_check' : 'lead',
         queryIntent,
@@ -3301,7 +4316,7 @@ REGRAS DO ATENDENTE:
         reply: buildStructuredMultiItemReply(itemAnalysis, customerName),
         leadStatus: hasMissing ? 'aguardando_resposta' : 'quente',
         leadSummary: hasMissing
-          ? `⏳ Verificar com o dono: ${missingLabel}`.slice(0, 80)
+          ? `⏳ Verificar com o dono: ${singleMissing && singleMissing.hadQty ? `${missingQty}x ` : ''}${missingLabel}`.slice(0, 80)
           : `Consultou ${itemAnalysis.availableMatches.length} item(ns) do catálogo`,
         matchedProducts: [],
         pendingStockCheck: hasMissing
@@ -3310,7 +4325,7 @@ REGRAS DO ATENDENTE:
               isMultiItem: validMissing.length > 1,
               itemName: missingLabel,
               question: itemAnalysis.effectiveText.slice(0, 240),
-              qty: 1,
+              qty: missingQty,
               notes: ''
             }
           : null,
@@ -3703,5 +4718,19 @@ module.exports = {
   hasEmojiForbidden,
   sanitizeDualOptionPhrase,
   stripInternalProductIds,
+  normalizeWhatsAppFormatting,
+  stripLeakedErpCodes,
+  stripFalsePhotoClaims,
+  splitLeadingQuantity,
+  buildFlattenedSynthesisMessages,
+  findMalformedCurrencyAndUnits,
+  findFormatConfusions,
+  collectTrustedMoneyCents,
+  findPriceViolations,
+  buildDeterministicCategoryOverviewFallback,
+  extractUnmatchedSearchQueries,
+  findUnverifiedAlternativeSkus,
+  stripUnverifiedAlternativeMentions,
+  isStockDenialReply,
   generateAssistantReply
 };
