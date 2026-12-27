@@ -273,6 +273,30 @@ function makeMockGroqResponse(jsonObj) {
   };
 }
 
+function makeMockToolCallResponse(toolCalls, model = 'openai/gpt-oss-120b', content = null) {
+  const normalized = toolCalls.map((tc, idx) => ({
+    id: tc.id || `call_typo_${idx + 1}`,
+    type: 'function',
+    function: {
+      name: tc.name,
+      arguments: typeof tc.args === 'string' ? tc.args : JSON.stringify(tc.args || {})
+    }
+  }));
+  const payload = {
+    choices: [{
+      finish_reason: 'tool_calls',
+      message: { role: 'assistant', content, tool_calls: normalized }
+    }],
+    model
+  };
+  return {
+    ok: true,
+    status: 200,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload)
+  };
+}
+
 function randomNonNeighborChar(ch, seed) {
   const letters = 'bcdfghjklmnpqrstvwxz';
   const avoid = new Set([ch, ...(QWERTY_NEIGHBORS[ch] || '')]);
@@ -1491,22 +1515,31 @@ async function runSuite() {
       assert.strictEqual(spec.newQty, 3);
       assert.strictEqual(spec.newProduct.id, aquatuba.id);
 
-      // Simulate buggy LLM response keeping both items (R$ 93,00) without replaceItems
-      global.fetch = async () => makeMockGroqResponse({
-        intentType: 'order',
-        reply: 'Adicionei Aquátuba! Seu pedido ficou R$ 93,00.',
-        matchedProductIds: [aquatuba.id],
-        detectedOrder: {
-          isUpdateToOpenOrder: false,
-          items: [
-            { productId: levity.id, product: levity.name, qty: 3, unitPrice: '18,00' },
-            { productId: aquatuba.id, product: aquatuba.name, qty: 3, unitPrice: '13,00' }
-          ],
-          paymentMethod: 'A combinar',
-          deliveryAddress: 'Rua das Flores, 100',
-          notes: ''
+      // Option B agentic mock: LLM calls manage_open_order(replace_item), receives tool result (R$ 39,00), replies in plain text
+      const toolResults = [];
+      let llmRound = 0;
+      global.fetch = async (_url, opts) => {
+        llmRound++;
+        const reqBody = JSON.parse(opts.body);
+        if (llmRound === 1) {
+          return makeMockToolCallResponse([{
+            id: 'call_replace_levity',
+            name: 'manage_open_order',
+            args: {
+              action: 'replace_item',
+              replaceOldProduct: 'Levity',
+              replaceNewProduct: 'acquatuba'
+            }
+          }]);
         }
-      });
+        const toolMsg = reqBody.messages.find(m => m.role === 'tool' && m.tool_call_id === 'call_replace_levity');
+        assert.ok(toolMsg, 'Expected manage_open_order tool result in round 2');
+        const parsedTool = JSON.parse(toolMsg.content);
+        toolResults.push(parsedTool);
+        return makeMockGroqResponse(
+          `Prontinho! Atualizei seu pedido #001: troquei Levity 20lt por 3x ${parsedTool.newItem.product} — Total R$ ${parsedTool.total}.`
+        );
+      };
 
       const ws = {
         id: 'ws_order_replace',
@@ -1529,6 +1562,9 @@ async function runSuite() {
         ]
       });
 
+      assert.strictEqual(toolResults.length, 1, 'Expected manage_open_order tool result');
+      assert.strictEqual(toolResults[0].ok, true, `Tool failed: ${JSON.stringify(toolResults[0])}`);
+      assert.strictEqual(toolResults[0].replaceItems, true);
       const det = out.detectedOrder;
       assert.ok(det, 'Expected detectedOrder on replacement');
       assert.strictEqual(det.isUpdateToOpenOrder, true, 'Expected isUpdateToOpenOrder=true');
@@ -1540,6 +1576,68 @@ async function runSuite() {
       const totalNum = det.items.reduce((s, it) => s + (Number(it.subtotal) || 0), 0);
       assert.strictEqual(totalNum, 39, `Expected total 39, got ${totalNum}`);
       assert.ok(/39[,.]00/.test(out.reply) && !/93[,.]00/.test(out.reply), `Reply should state R$ 39,00 and not R$ 93,00: "${out.reply}"`);
+    });
+
+    await check('P0-ORD', 'Repair nudge triggers when LLM lies "não temos Levity" after seeing active SKU (and keeps manage_open_order hint)', async () => {
+      const levity = products.find(p => /levity/i.test(p.name) && /20/.test(p.name));
+      assert.ok(levity, 'Need Levity 20lt in catalog');
+      const recentOrder = {
+        id: 'ord_002',
+        orderNumber: 2,
+        customerName: 'Maria Antonia',
+        customerPhone: '5517999990001',
+        status: 'novo',
+        paymentMethod: 'A combinar',
+        deliveryAddress: 'Rua das Flores, 100',
+        items: [{ productId: levity.id, product: levity.name, qty: 3, unitPrice: '18,00', subtotal: 54 }],
+        total: 54,
+        createdAt: new Date().toISOString()
+      };
+      const ws = {
+        id: 'ws_order_repair',
+        business: { name: 'Top Beer', hours: '08h às 22h', paymentMethods: 'Pix, Dinheiro, Cartão, Convênio', dontRules: '- Não enviar emojis' },
+        apiKeys: { groqKey: 'gsk_offline_mock' },
+        products,
+        orders: [recentOrder],
+        learnedFaq: []
+      };
+
+      let round = 0;
+      let sawRepairNudge = false;
+      let sawOpenOrderHint = false;
+      global.fetch = async (_url, opts) => {
+        round++;
+        const reqBody = JSON.parse(opts.body);
+        const sys = reqBody.messages?.[0]?.content || '';
+        if (/PEDIDO EM ABERTO/i.test(sys) && /replace_item/i.test(sys)) {
+          sawOpenOrderHint = true;
+        }
+        if (round === 1) {
+          return makeMockToolCallResponse([{ id: 'call_s_lev', name: 'search_catalog', args: { query: 'levity 20l' } }]);
+        }
+        if (round === 2) {
+          // Bad LLM forgets manage_open_order and lies that active Levity is unavailable
+          return makeMockGroqResponse('Infelizmente não temos Levity 20lt disponível no momento.');
+        }
+        const lastUser = reqBody.messages[reqBody.messages.length - 1]?.content || '';
+        if (/Correção interna obrigatória/i.test(lastUser) && /levity/i.test(lastUser)) {
+          sawRepairNudge = true;
+        }
+        return makeMockGroqResponse('Conferi aqui e temos *Levity 20lt* disponível por *R$ 18,00* sim! Quer manter 3 unidades no pedido #002?');
+      };
+
+      const out = await ai.generateAssistantReply({
+        workspace: ws,
+        customerName: 'Maria Antonia',
+        customerPhone: '5517999990001',
+        incomingText: 'troca pela levity 20l',
+        history: [{ sender: 'customer', text: 'quero 3 aguas 20l', timestamp: new Date().toISOString() }]
+      });
+
+      assert.strictEqual(sawOpenOrderHint, true, 'System prompt must expose open-order replace_item hint');
+      assert.strictEqual(sawRepairNudge, true, 'Repair nudge must fire when LLM denies active Levity returned by tool');
+      assert.strictEqual(round, 3, `Expected 3 calls (tool -> bad text -> repair), got ${round}`);
+      assert.ok(/18[,.]00/.test(out.reply) && !/n[aã]o temos/i.test(out.reply), `Unexpected repaired reply: "${out.reply}"`);
     });
 
     await check('P0-WHISP', 'buildWhisperVocabularyPrompt includes key Top Beer brands & <= 180 est tok', () => {

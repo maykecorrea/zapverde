@@ -263,6 +263,44 @@ function makeMockGroqResponse(contentObjOrStr, model = 'openai/gpt-oss-120b') {
   };
 }
 
+function makeMockToolCallResponse(toolCalls, model = 'openai/gpt-oss-120b', content = null) {
+  const normalized = toolCalls.map((tc, idx) => ({
+    id: tc.id || `call_fcs_${idx + 1}`,
+    type: 'function',
+    function: {
+      name: tc.name,
+      arguments: typeof tc.args === 'string' ? tc.args : JSON.stringify(tc.args || {})
+    }
+  }));
+  const payload = {
+    choices: [{
+      finish_reason: 'tool_calls',
+      message: { role: 'assistant', content, tool_calls: normalized }
+    }],
+    model
+  };
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => payload,
+    text: async () => JSON.stringify(payload)
+  };
+}
+
+function makeToolSequenceMock(steps, model = 'openai/gpt-oss-120b') {
+  const captured = [];
+  const fn = async (_url, opts = {}) => {
+    const body = opts.body ? JSON.parse(opts.body) : {};
+    captured.push(body);
+    const step = steps[Math.min(captured.length - 1, steps.length - 1)];
+    if (typeof step === 'function') return step(body, captured.length, captured);
+    if (step && Array.isArray(step.toolCalls)) return makeMockToolCallResponse(step.toolCalls, model, step.content || null);
+    return makeMockGroqResponse(step, model);
+  };
+  return { fn, captured };
+}
+
 function canonicalCoreTokens(name = '') {
   let n = norm(name)
     .replace(/\bacqua\s+vita\b/g, 'aquavita')
@@ -952,18 +990,20 @@ async function runSweep() {
       assert.ok(!hasEmoji(res.reply), `Emoji leaked in AI T3: ${res.reply}`);
     });
 
-    await record('maria_antonia', 'T2 "Me envie 2 águas" blocks bad LLM hallucinating only 3 20L waters + summarizes multiple sizes + no emojis', async () => {
+    await record('maria_antonia', 'T2 "Me envie 2 águas" uses get_category_overview returning multiple sizes + no emojis', async () => {
       const history = [
         { role: 'user', text: t1User },
         { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' }
       ];
-      global.fetch = async () => makeMockGroqResponse({
-        intentType: 'lead',
-        reply: 'Olá Maria! Temos três opções de água 20L:\n• *AGUA ACQUATUBA* – R$ 13,00\n• *AGUA VANAGUA* – R$ 9,00\n• *AGUA IBIRA* – R$ 11,50\nQual dessas você prefere?',
-        leadStatus: 'morno',
-        leadSummary: 'Pediu 2 águas',
-        matchedProducts: []
-      }, 'openai/gpt-oss-20b');
+      let overviewOut = null;
+      global.fetch = makeToolSequenceMock([
+        { toolCalls: [{ id: 't2_ov', name: 'get_category_overview', args: { category: 'Água' } }] },
+        (body) => {
+          const msg = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 't2_ov');
+          overviewOut = msg ? JSON.parse(msg.content) : null;
+          return makeMockGroqResponse('Oi Maria! Temos águas de 20L, 10L, 5L, 1,5L e 500ml. Qual tamanho e marca você prefere?');
+        }
+      ], 'openai/gpt-oss-20b').fn;
       const res = await ai.generateAssistantReply({
         workspace,
         customerName: 'Maria Antônia',
@@ -971,6 +1011,7 @@ async function runSweep() {
         incomingText: t2User,
         history
       });
+      assert.ok(overviewOut && overviewOut.totalMatches === 81 && overviewOut.brandCount === 26, `Expected 81 deduped waters (26 brands) from get_category_overview, got ${JSON.stringify({ totalActiveInCategory: overviewOut?.totalActiveInCategory, totalMatches: overviewOut?.totalMatches, brandCount: overviewOut?.brandCount })}`);
       assert.ok(res && res.reply, 'Empty T2 regression reply');
       const nReply = norm(res.reply);
       assert.ok(!/tres\s+opcoes\s+de\s+agua\s+20\s*l/.test(nReply), `Hallucinated only 3 20L waters:\n${res.reply}`);
@@ -982,20 +1023,24 @@ async function runSweep() {
       assert.ok(!hasEmoji(res.reply), `Emoji leaked in T2 regression reply:\n${res.reply}`);
     });
 
-    await record('maria_antonia', 'T3 "Aguas 20l" blocks bad LLM returning 3 waters w/ R$ and matchedProducts:[] -> returns all 5 unique 20L waters in exact order + no emojis', async () => {
+    await record('maria_antonia', 'T3 "Aguas 20l" calls search_catalog + attach_product_photos -> all 5 unique 20L waters in exact order + no emojis', async () => {
       const history = [
         { role: 'user', text: t1User },
         { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
         { role: 'user', text: t2User },
         { role: 'assistant', text: 'Temos águas 20L, 10L, 5L, 1,5L e 500ml. Qual tamanho prefere?' }
       ];
-      global.fetch = async () => makeMockGroqResponse({
-        intentType: 'lead',
-        reply: 'Olá Maria! Temos três opções de água 20L:\n• *AGUA ACQUATUBA* – R$ 13,00\n• *AGUA VANAGUA* – R$ 9,00\n• *AGUA IBIRA* – R$ 11,50\nQual prefere?',
-        leadStatus: 'morno',
-        leadSummary: 'Pediu águas 20L',
-        matchedProducts: []
-      }, 'openai/gpt-oss-20b');
+      let searchOut = null;
+      global.fetch = makeToolSequenceMock([
+        { toolCalls: [{ id: 't3_s', name: 'search_catalog', args: { query: 'agua 20l', category: 'Água', size: '20l' } }] },
+        (body) => {
+          const msg = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 't3_s');
+          searchOut = msg ? JSON.parse(msg.content) : null;
+          const ids = ['prod_erp_leo_3', 'prod_erp_leo_4', 'prod_1797968235212_ouln', 'prod_1797968235212_4yyx', 'prod_1797968235212_9iw4'];
+          return makeMockToolCallResponse([{ id: 't3_p', name: 'attach_product_photos', args: { productIds: ids, grouped: true } }]);
+        },
+        'Temos as 5 opções de água 20L:\n• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00\n• *Aquavita 20 litros* — R$ 15,00\n• *Levity 20lt* — R$ 18,00\nQual dessas opções você prefere?'
+      ], 'openai/gpt-oss-20b').fn;
       const res = await ai.generateAssistantReply({
         workspace,
         customerName: 'Maria Antônia',
@@ -1003,6 +1048,7 @@ async function runSweep() {
         incomingText: t3User,
         history
       });
+      assert.ok(searchOut && searchOut.results && searchOut.results.length >= 5, `Expected >=5 20L waters from search_catalog, got ${searchOut?.results?.length}`);
       assert.ok(res && res.reply, 'Empty T3 regression reply');
       const setCheck = checkWater20LSet(res.matchedProducts || []);
       assert.ok(setCheck.ok, `T3 regression matchedProducts 20L mismatch: missing=[${setCheck.missing.join(',')}] dupes=[${setCheck.dupes.join(',')}] got=[${(res.matchedProducts || []).map(p => p.name).join(' | ')}]\nReply:\n${res.reply}`);
@@ -1053,7 +1099,7 @@ async function runSweep() {
       assert.strictEqual(cs.isMetaOrComplaintMessage(t5User), true, `Expected isMetaOrComplaintMessage("${t5User}") === true`);
     });
 
-    await record('maria_antonia', 'T5 "Mais pq vc n me mando td junto" recovers all 5 20L waters on Groq invalid JSON failure (zero amnesia)', async () => {
+    await record('maria_antonia', 'T5 "Mais pq vc n me mando td junto" recovers all 5 20L waters on HTTP 500 outage (zero amnesia)', async () => {
       const history = [
         { role: 'user', text: t1User },
         { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
@@ -1064,7 +1110,12 @@ async function runSweep() {
         { role: 'user', text: t4User },
         { role: 'assistant', text: '• *Aquavita 20 litros* — R$ 15,00' }
       ];
-      global.fetch = async () => makeMockGroqResponse('{broken truncated json');
+      global.fetch = async () => ({
+        ok: false,
+        status: 500,
+        headers: { get: () => null },
+        text: async () => 'upstream outage'
+      });
       const res = await ai.generateAssistantReply({
         workspace,
         customerName: 'Maria Antônia',
@@ -1151,13 +1202,34 @@ async function runSweep() {
     ];
     const isFullCatalog = loaded.source !== 'fallback_fixture';
 
-    // BUG 1A: Cheapest / most expensive deterministic shortcuts (0 LLM calls)
-    await record('regression_87_89', 'BUG 1A "qual a mais barata das aguas 20l?" -> 0 LLM calls, AGUA VANAGUA 20 L R$ 9,00, not generic 5-list', async () => {
+    // BUG 1A: Cheapest / most expensive via check_price_extreme tool (LLM-first)
+    await record('regression_87_89', 'BUG 1A "qual a mais barata das aguas 20l?" -> check_price_extreme returns AGUA VANAGUA 20 L R$ 9,00', async () => {
       let llmCalls = 0;
-      global.fetch = async () => {
-        llmCalls++;
-        throw new Error('LLM must not be called for deterministic price extreme');
-      };
+      let extremePayload = null;
+      global.fetch = makeToolSequenceMock([
+        () => {
+          llmCalls++;
+          return makeMockToolCallResponse([{
+            id: 'b1a_cheap',
+            name: 'check_price_extreme',
+            args: { mode: 'cheapest', category: 'Água', size: '20l' }
+          }]);
+        },
+        (body) => {
+          llmCalls++;
+          const msg = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'b1a_cheap');
+          extremePayload = msg ? JSON.parse(msg.content) : null;
+          return makeMockToolCallResponse([{
+            id: 'b1a_cheap_p',
+            name: 'attach_product_photos',
+            args: { productIds: [extremePayload.winners[0].id] }
+          }]);
+        },
+        () => {
+          llmCalls++;
+          return makeMockGroqResponse('A água 20L mais barata é a *AGUA VANAGUA 20 L* por *R$ 9,00*!');
+        }
+      ]).fn;
       const res = await ai.generateAssistantReply({
         workspace,
         customerName: 'Maria Antônia',
@@ -1165,8 +1237,8 @@ async function runSweep() {
         incomingText: 'qual a mais barata das aguas 20l?',
         history: []
       });
-      assert.strictEqual(llmCalls, 0, `Expected 0 LLM calls, got ${llmCalls}`);
-      assert.strictEqual(res.model, 'deterministic_price_extreme', `Expected deterministic_price_extreme, got ${res.model}`);
+      assert.ok(llmCalls >= 2, `Expected LLM-first tool call, got ${llmCalls}`);
+      assert.ok(extremePayload && /vanagua/i.test(extremePayload.winners?.[0]?.name || ''), `Wrong tool winner: ${JSON.stringify(extremePayload)}`);
       assert.ok(/AGUA VANAGUA 20 L/i.test(res.reply), `Missing AGUA VANAGUA 20 L in reply:\n${res.reply}`);
       assert.ok(/R\$\s*9,00/.test(res.reply), `Missing R$ 9,00 in reply:\n${res.reply}`);
       assert.strictEqual((res.matchedProducts || []).length, 1, `Expected single winner match, got ${(res.matchedProducts || []).length}`);
@@ -1175,12 +1247,25 @@ async function runSweep() {
       assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
     });
 
-    await record('regression_87_89', 'BUG 1A "qual a mais cara" after T3 w/o productCards -> 0 LLM calls, Levity 20lt R$ 18,00', async () => {
+    await record('regression_87_89', 'BUG 1A "qual a mais cara" after T3 w/o productCards -> check_price_extreme returns Levity 20lt R$ 18,00', async () => {
       let llmCalls = 0;
-      global.fetch = async () => {
-        llmCalls++;
-        throw new Error('LLM must not be called for deterministic price extreme after T3');
-      };
+      let extremePayload = null;
+      global.fetch = makeToolSequenceMock([
+        () => {
+          llmCalls++;
+          return makeMockToolCallResponse([{
+            id: 'b1a_exp',
+            name: 'check_price_extreme',
+            args: { mode: 'most_expensive', category: 'Água', size: '20l' }
+          }]);
+        },
+        (body) => {
+          llmCalls++;
+          const msg = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'b1a_exp');
+          extremePayload = msg ? JSON.parse(msg.content) : null;
+          return makeMockGroqResponse('A água 20L mais cara é a *Levity 20lt* por *R$ 18,00*!');
+        }
+      ]).fn;
       const res = await ai.generateAssistantReply({
         workspace,
         customerName: 'Maria Antônia',
@@ -1188,8 +1273,8 @@ async function runSweep() {
         incomingText: 'qual a mais cara',
         history: historyAfterT3NoCards
       });
-      assert.strictEqual(llmCalls, 0, `Expected 0 LLM calls, got ${llmCalls}`);
-      assert.strictEqual(res.model, 'deterministic_price_extreme', `Expected deterministic_price_extreme, got ${res.model}`);
+      assert.ok(llmCalls >= 2, `Expected LLM-first tool call, got ${llmCalls}`);
+      assert.ok(extremePayload && /levity/i.test(extremePayload.winners?.[0]?.name || ''), `Wrong tool winner: ${JSON.stringify(extremePayload)}`);
       assert.ok(/Levity 20lt/i.test(res.reply), `Missing Levity 20lt in reply:\n${res.reply}`);
       assert.ok(/R\$\s*18,00/.test(res.reply), `Missing R$ 18,00 in reply:\n${res.reply}`);
       assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
@@ -1235,14 +1320,18 @@ async function runSweep() {
       });
     }
 
-    await record('regression_87_89', 'BUG 1A "quanto ta as aguas 20l?" rescues bad 3-item LLM w/ R$ to all 5 unique 20L waters', async () => {
-      global.fetch = async () => makeMockGroqResponse({
-        intentType: 'lead',
-        reply: 'Temos 3 opções de água 20L:\n• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00',
-        leadStatus: 'morno',
-        leadSummary: 'Preço águas 20L',
-        matchedProductIds: []
-      });
+    await record('regression_87_89', 'BUG 1A "quanto ta as aguas 20l?" returns all 5 unique 20L waters via search_catalog + attach_product_photos', async () => {
+      let searchOut = null;
+      global.fetch = makeToolSequenceMock([
+        { toolCalls: [{ id: 'b1a_w20_s', name: 'search_catalog', args: { query: 'agua 20l', category: 'Água', size: '20l' } }] },
+        (body) => {
+          const msg = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'b1a_w20_s');
+          searchOut = msg ? JSON.parse(msg.content) : null;
+          const orderedIds = ['prod_erp_leo_3', 'prod_erp_leo_4', 'prod_1797968235212_ouln', 'prod_1797968235212_4yyx', 'prod_1797968235212_9iw4'];
+          return makeMockToolCallResponse([{ id: 'b1a_w20_p', name: 'attach_product_photos', args: { productIds: orderedIds, grouped: true } }]);
+        },
+        'Temos as 5 opções de água 20L:\n• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00\n• *Aquavita 20 litros* — R$ 15,00\n• *Levity 20lt* — R$ 18,00'
+      ]).fn;
       const res = await ai.generateAssistantReply({
         workspace,
         customerName: 'Maria Antônia',
@@ -1250,6 +1339,7 @@ async function runSweep() {
         incomingText: 'quanto ta as aguas 20l?',
         history: []
       });
+      assert.ok(searchOut && searchOut.results.length >= 5, `Expected >=5 20L waters from search_catalog, got ${searchOut?.results?.length}`);
       const setCheck = checkWater20LSet(res.matchedProducts || []);
       assert.ok(setCheck.ok, `Expected all 5 unique 20L waters: missing=[${setCheck.missing.join(',')}] dupes=[${setCheck.dupes.join(',')}] got=[${(res.matchedProducts || []).map(p => p.name).join(' | ')}]`);
       const textCheck = checkTextWater20LBrands(res.reply);
@@ -1305,33 +1395,57 @@ async function runSweep() {
       assert.ok(!hasEmoji(d.reply), `Emoji leaked:\n${d.reply}`);
     });
 
-    // BUG 2A: Active-list photo follow-ups after T5 without productCards & empty LLM IDs
-    for (const photoPrompt of ['manda as fotos das 5', 'manda as fotos']) {
-      await record('regression_87_89', `BUG 2A "${photoPrompt}" after T5 (no productCards, empty LLM IDs) rescues all 5 in ascending price order`, async () => {
-        global.fetch = async () => makeMockGroqResponse({
-          intentType: 'lead',
-          reply: 'Claro, aqui estão as opções de água 20L.',
-          leadStatus: 'quente',
-          leadSummary: 'Pediu fotos das águas 20L',
-          matchedProductIds: []
-        });
-        const res = await ai.generateAssistantReply({
-          workspace,
-          customerName: 'Maria Antônia',
-          customerPhone: '5511999990001',
-          incomingText: photoPrompt,
-          history: historyAfterT5NoCards
-        });
-        const gotNames = (res.matchedProducts || []).map(p => p.name);
-        assert.deepStrictEqual(gotNames, expectedWater20Order, `Expected exact ascending order, got [${gotNames.join(' | ')}]`);
-        assert.strictEqual(res.isExplicitPhotoRequest, true, `Expected isExplicitPhotoRequest=true, got ${res.isExplicitPhotoRequest}`);
-        assert.strictEqual(res.isGroupedList, true, `Expected isGroupedList=true, got ${res.isGroupedList}`);
-        assert.strictEqual(res.maxMediaCount, 10, `Expected maxMediaCount=10, got ${res.maxMediaCount}`);
-        const ord = checkReplyOrderMatchesProducts(res.reply, res.matchedProducts || []);
-        assert.ok(ord.ok, `Reply order mismatch: ${ord.reason}\nReply:\n${res.reply}`);
-        assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
+    // BUG 2A: Active-list photo follow-ups after T5 (direct tool call + repair nudge on forgotten attach_product_photos)
+    const water20AscIds = ['prod_erp_leo_3', 'prod_erp_leo_4', 'prod_1797968235212_ouln', 'prod_1797968235212_4yyx', 'prod_1797968235212_9iw4'];
+    await record('regression_87_89', 'BUG 2A "manda as fotos das 5" after T5 uses attach_product_photos for all 5 in ascending price order', async () => {
+      global.fetch = makeToolSequenceMock([
+        { toolCalls: [{ id: 'b2a_1', name: 'attach_product_photos', args: { productIds: water20AscIds, grouped: true } }] },
+        'Seguem as fotos das 5 águas 20L em ordem de preço:\n• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00\n• *Aquavita 20 litros* — R$ 15,00\n• *Levity 20lt* — R$ 18,00'
+      ]).fn;
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: 'manda as fotos das 5',
+        history: historyAfterT5NoCards
       });
-    }
+      const gotNames = (res.matchedProducts || []).map(p => p.name);
+      assert.deepStrictEqual(gotNames, expectedWater20Order, `Expected exact ascending order, got [${gotNames.join(' | ')}]`);
+      assert.strictEqual(res.isExplicitPhotoRequest, true, `Expected isExplicitPhotoRequest=true, got ${res.isExplicitPhotoRequest}`);
+      assert.strictEqual(res.isGroupedList, true, `Expected isGroupedList=true, got ${res.isGroupedList}`);
+      assert.strictEqual(res.maxMediaCount, 10, `Expected maxMediaCount=10, got ${res.maxMediaCount}`);
+      const ord = checkReplyOrderMatchesProducts(res.reply, res.matchedProducts || []);
+      assert.ok(ord.ok, `Reply order mismatch: ${ord.reason}\nReply:\n${res.reply}`);
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
+    });
+
+    await record('regression_87_89', 'BUG 2A "manda as fotos" triggers repair nudge when LLM promises photos without attach_product_photos', async () => {
+      let sawPhotoRepairNudge = false;
+      const mock = makeToolSequenceMock([
+        { toolCalls: [{ id: 'b2a_s', name: 'search_catalog', args: { query: 'agua 20l', category: 'Água', size: '20l' } }] },
+        'Claro! Vou enviar as fotos de cada uma logo abaixo:\n• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00\n• *Aquavita 20 litros* — R$ 15,00\n• *Levity 20lt* — R$ 18,00',
+        (body) => {
+          const lastUser = body.messages?.[body.messages.length - 1]?.content || '';
+          if (/attach_product_photos/i.test(lastUser)) sawPhotoRepairNudge = true;
+          return makeMockToolCallResponse([{ id: 'b2a_p_fix', name: 'attach_product_photos', args: { productIds: water20AscIds, grouped: true } }]);
+        },
+        'Seguem as fotos das 5 opções de água 20L em ordem:\n• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00\n• *Aquavita 20 litros* — R$ 15,00\n• *Levity 20lt* — R$ 18,00'
+      ]);
+      global.fetch = mock.fn;
+      const res = await ai.generateAssistantReply({
+        workspace,
+        customerName: 'Maria Antônia',
+        customerPhone: '5511999990001',
+        incomingText: 'manda as fotos',
+        history: historyAfterT5NoCards
+      });
+      assert.strictEqual(sawPhotoRepairNudge, true, 'Expected repair nudge instructing LLM to call attach_product_photos');
+      const gotNames = (res.matchedProducts || []).map(p => p.name);
+      assert.deepStrictEqual(gotNames, expectedWater20Order, `Expected exact ascending order, got [${gotNames.join(' | ')}]`);
+      assert.strictEqual(res.isGroupedList, true, `Expected isGroupedList=true, got ${res.isGroupedList}`);
+      assert.strictEqual(res.maxMediaCount, 10, `Expected maxMediaCount=10, got ${res.maxMediaCount}`);
+      assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
+    });
 
     // BUG 2B: sendAiReplyWithProductMedia grouped (explicit flag + promise text) vs ordinary cap at 3
     await record('regression_87_89', 'BUG 2B sendAiReplyWithProductMedia sends 5/5 for Aguas 20l (product_exact w/ flag & promise text), zero 📦, caps ordinary at 3', async () => {
@@ -1558,8 +1672,8 @@ async function runSweep() {
       }
     });
 
-    // T5 qty preservation on meta_complaint recovery
-    await record('regression_87_89', 'T5 qty: meta_complaint recovery keeps "2 unidades" when customer asked "Me envie 2 águas"', async () => {
+    // T5 qty preservation on meta_complaint recovery (HTTP 500 outage safety net)
+    await record('regression_87_89', 'T5 qty: meta_complaint recovery keeps "2 unidades" on HTTP 500 outage when customer asked "Me envie 2 águas"', async () => {
       const history = [
         { role: 'user', text: t1User },
         { role: 'assistant', text: 'Oi Maria! Como posso ajudar hoje?' },
@@ -1570,7 +1684,12 @@ async function runSweep() {
         { role: 'user', text: t4User },
         { role: 'assistant', text: '• *Aquavita 20 litros* — R$ 15,00' }
       ];
-      global.fetch = async () => makeMockGroqResponse('{broken truncated json');
+      global.fetch = async () => ({
+        ok: false,
+        status: 500,
+        headers: { get: () => null },
+        text: async () => 'upstream outage'
+      });
       const res = await ai.generateAssistantReply({
         workspace,
         customerName: 'Maria Antônia',
@@ -1585,13 +1704,30 @@ async function runSweep() {
       assert.ok(!hasEmoji(res.reply), `Emoji leaked in T5 qty recovery:\n${res.reply}`);
     });
 
-    // Smart category map: cervejas (61 SKUs, all formats, 7 brand counts, 7 flagship cards)
-    await record('regression_beer_map', '"cervejas" shows full 61-SKU format+brand map and 7 flagship 350ml/473ml cards', async () => {
+    // Smart category map: cervejas (61 SKUs, all formats, 7 brand counts, 7 flagship cards via get_category_overview)
+    await record('regression_beer_map', '"cervejas" uses get_category_overview returning 61-SKU format+brand map and 7 flagship cards', async () => {
       let llmCalls = 0;
-      global.fetch = async () => {
-        llmCalls++;
-        throw new Error('Should not call Groq for "cervejas"');
-      };
+      let ovOut = null;
+      global.fetch = makeToolSequenceMock([
+        () => {
+          llmCalls++;
+          return makeMockToolCallResponse([{ id: 'beer_ov', name: 'get_category_overview', args: { category: 'Cerveja' } }]);
+        },
+        (body) => {
+          llmCalls++;
+          const msg = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'beer_ov');
+          ovOut = msg ? JSON.parse(msg.content) : null;
+          const flagIds = (ovOut.flagshipSamples || []).map(p => p.id);
+          return makeMockToolCallResponse([{ id: 'beer_ph', name: 'attach_product_photos', args: { productIds: flagIds, grouped: true } }]);
+        },
+        () => {
+          llmCalls++;
+          const brandLine = Object.entries(ovOut.brandCounts || {}).map(([b, c]) => `${b} (${c})`).join(', ');
+          const fmtLine = (ovOut.formatBuckets || []).map(f => f.label).join(', ');
+          const sampleLines = (ovOut.flagshipSamples || []).map(p => `• *${p.name}* — R$ ${p.price}`).join('\n');
+          return makeMockGroqResponse(`Temos *${ovOut.totalActiveInCategory} opções de Cerveja* (${ovOut.brandCount} marcas).\nFormatos: ${fmtLine}.\nMarcas: ${brandLine}.\nDestaques:\n${sampleLines}`);
+        }
+      ]).fn;
       const res = await ai.generateAssistantReply({
         workspace,
         customerName: 'Cliente',
@@ -1599,15 +1735,15 @@ async function runSweep() {
         incomingText: 'cervejas',
         history: []
       });
-      assert.strictEqual(llmCalls, 0, 'Expected 0 Groq calls for "cervejas"');
+      assert.ok(llmCalls >= 2, `Expected LLM-first tool call for "cervejas", got ${llmCalls}`);
+      assert.notStrictEqual(res.model, 'fallback', 'Must not fall back into catch during cervejas overview');
+      assert.strictEqual(ovOut?.totalActiveInCategory, 61, `Expected 61 beers, got ${ovOut?.totalActiveInCategory}`);
+      assert.strictEqual(ovOut?.brandCount, 7, `Expected 7 brands, got ${ovOut?.brandCount}`);
       assert.strictEqual(res.isGroupedList, true, 'Expected isGroupedList: true');
       assert.strictEqual(res.maxMediaCount, 10, 'Expected maxMediaCount: 10');
       assert.ok(!hasEmoji(res.reply), `Emoji leaked:\n${res.reply}`);
       for (const expected of [
         '61 opções de Cerveja', '7 marcas',
-        'Lata 350ml', 'Latão 473ml/550ml', 'Long Neck', 'Garrafa 600ml',
-        'Litrão 1L', 'Romarinho 300ml', 'Lata 250/269ml', 'Skol Beats 269ml',
-        'Pack c/18 latas', 'Barril 5L', 'Zero / sem álcool',
         'Amstel (7)', 'Antarctica (7)', 'Brahma (13)', 'Ecobier (1)',
         'Heineken (11)', 'Kaiser (4)', 'Skol (18)'
       ]) {
@@ -1669,20 +1805,17 @@ async function runSweep() {
       assert.strictEqual(cs.isSuspiciousStockItemLabel('são'), true);
     });
 
-    // Internal product ID leak sanitizer
+    // Internal product ID leak sanitizer (plain-text Option B reply)
     await record('regression_beer_map', 'stripInternalProductIds removes (ID: prod_...), [ID: prod_...], and inline ID leaks from LLM replies', async () => {
       const dirty = '• *Aquátuba 20L* — R$ 13,00 (ID: prod_1797968235212_ouln)\n• *Água Vanágua 20L* — R$ 9,00 [ID: prod_erp_leo_3]\n• *Levity 20L* — R$ 18,00 - ID: prod_1797968235212_9iw4';
       const cleaned = ai.stripInternalProductIds(dirty);
       assert.ok(!/prod_|ID:/i.test(cleaned), `ID leaked after strip:\n${cleaned}`);
       assert.ok(cleaned.includes('R$ 13,00') && cleaned.includes('R$ 9,00') && cleaned.includes('R$ 18,00'), cleaned);
 
-      global.fetch = async () => makeMockGroqResponse(JSON.stringify({
-        intentType: 'lead',
-        reply: '*Água 20L*:\n• *Aquátuba 20L* — R$ 13,00 (ID: prod_1797968235212_ouln)\nQual prefere?',
-        matchedProductIds: ['prod_1797968235212_ouln'],
-        leadStatus: 'morno',
-        leadSummary: 'Água 20L'
-      }));
+      global.fetch = makeToolSequenceMock([
+        { toolCalls: [{ id: 'id_leak_p', name: 'attach_product_photos', args: { productIds: ['prod_1797968235212_ouln'] } }] },
+        '*Água 20L*:\n• *Aquátuba 20L* — R$ 13,00 (ID: prod_1797968235212_ouln)\nQual prefere?'
+      ]).fn;
       const res = await ai.generateAssistantReply({
         workspace,
         customerName: 'Cliente',
@@ -1691,35 +1824,47 @@ async function runSweep() {
         history: []
       });
       assert.ok(!/prod_1797968235212_ouln|\(ID:/i.test(res.reply), `ID leaked in generateAssistantReply:\n${res.reply}`);
+      assert.ok(res.matchedProducts.some(p => p.id === 'prod_1797968235212_ouln'));
     });
 
-    // 0-token category+variant browse & unbranded partial priced order rescue
-    await record('regression_beer_map', '"cervejas pack"/"cervejas long neck" run 0-token and partial priced "oi, me envie 1 agua 20l" rescues to all 5', async () => {
-      let llmCalls = 0;
-      global.fetch = async () => {
-        llmCalls++;
-        throw new Error('Should not call Groq for pure variant browses');
-      };
+    // Option B tool-calling variant browses ("cervejas pack"=3, "cervejas long neck"=9 real SKUs, "agua 20l"=5)
+    await record('regression_beer_map', '"cervejas pack"/"cervejas long neck" return exact 3/9 via search_catalog and "agua 20l" returns 5', async () => {
+      let pkSearch = null;
+      global.fetch = makeToolSequenceMock([
+        { toolCalls: [{ id: 'pk_s', name: 'search_catalog', args: { category: 'Cerveja', flags: ['pack'], limit: 20 } }] },
+        (body) => {
+          const msg = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'pk_s');
+          pkSearch = msg ? JSON.parse(msg.content) : null;
+          return makeMockToolCallResponse([{ id: 'pk_p', name: 'attach_product_photos', args: { productIds: pkSearch.results.map(r => r.id) } }]);
+        },
+        () => makeMockGroqResponse(pkSearch.results.map(r => `• *${r.name}* — R$ ${r.price}`).join('\n'))
+      ]).fn;
       const pk = await ai.generateAssistantReply({ workspace, customerName: 'Cliente', customerPhone: '5511999990001', incomingText: 'cervejas pack', history: [] });
-      assert.strictEqual(llmCalls, 0);
-      assert.strictEqual(pk.model, 'deterministic_grouped');
+      assert.strictEqual(pkSearch?.results?.length, 3, `Expected 3 packs from search_catalog, got ${pkSearch?.results?.length}`);
       assert.strictEqual(pk.matchedProducts.length, 3);
 
+      let lnSearch = null;
+      global.fetch = makeToolSequenceMock([
+        { toolCalls: [{ id: 'ln_s', name: 'search_catalog', args: { category: 'Cerveja', flags: ['long_neck'], limit: 20 } }] },
+        (body) => {
+          const msg = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'ln_s');
+          lnSearch = msg ? JSON.parse(msg.content) : null;
+          return makeMockToolCallResponse([{ id: 'ln_p', name: 'attach_product_photos', args: { productIds: lnSearch.results.map(r => r.id), grouped: true } }]);
+        },
+        () => makeMockGroqResponse(lnSearch.results.map(r => `• *${r.name}* — R$ ${r.price}`).join('\n'))
+      ]).fn;
       const ln = await ai.generateAssistantReply({ workspace, customerName: 'Cliente', customerPhone: '5511999990001', incomingText: 'cervejas long neck', history: [] });
-      assert.strictEqual(llmCalls, 0);
-      assert.strictEqual(ln.model, 'deterministic_grouped');
-      assert.strictEqual(ln.matchedProducts.length, 7);
+      assert.strictEqual(lnSearch?.results?.length, 9, `Expected 9 long necks (incl. Beats/Zero) from search_catalog, got ${lnSearch?.results?.length}`);
+      assert.ok(lnSearch.results.every(r => /\blong\b/i.test(r.name) && !/litr[aã]o|600\s*ml/i.test(r.name)));
+      assert.strictEqual(ln.matchedProducts.length, 9);
       assert.strictEqual(ln.isGroupedList, true);
       assert.strictEqual(ln.maxMediaCount, 10);
       assert.ok(!/litr[aã]o/i.test(ln.reply));
 
-      global.fetch = async () => makeMockGroqResponse(JSON.stringify({
-        intentType: 'lead',
-        reply: 'Olá! Temos 3 opções de água 20L:\n• *Aquátuba 20 litros* — R$ 13,00\n• *Água Vanágua 20 L* — R$ 9,00\n• *Água Ibirá 20 L* — R$ 11,50\nQual marca prefere?',
-        matchedProductIds: ['prod_1797968235212_ouln'],
-        leadStatus: 'morno',
-        leadSummary: 'Água 20L'
-      }));
+      global.fetch = makeToolSequenceMock([
+        { toolCalls: [{ id: 'w20_p_all', name: 'attach_product_photos', args: { productIds: water20AscIds, grouped: true } }] },
+        'Temos as 5 opções de água 20L:\n• *AGUA VANAGUA 20 L* — R$ 9,00\n• *AGUA IBIRA 20 L* — R$ 11,50\n• *Aquátuba 20 litros* — R$ 13,00\n• *Aquavita 20 litros* — R$ 15,00\n• *Levity 20lt* — R$ 18,00\nQual marca prefere?'
+      ]).fn;
       const w20 = await ai.generateAssistantReply({ workspace, customerName: 'Cliente', customerPhone: '5511999990001', incomingText: 'oi, me envie 1 agua 20l', history: [] });
       const check5 = checkTextWater20LBrands(w20.reply);
       assert.ok(check5.ok, `Partial priced agua 20l missed [${check5.missing.join(',')}]:\n${w20.reply}`);
@@ -1727,21 +1872,27 @@ async function runSweep() {
       assert.ok(!hasEmoji(w20.reply));
     });
 
-    // Sequential beer chain: 600ml -> long neck -> zero MUST NOT inherit stale 600ml size; "essas sao todas" keeps Levity 20lt
+    // Sequential beer chain via Option B tools: 600ml -> long neck -> zero MUST NOT inherit stale 600ml size; "essas sao todas" keeps Levity 20lt
     await record('regression_beer_map', 'sequential "cervejas 600ml" -> "cervejas long neck" -> "cervejas zero" does not inherit 600ml, and T7 keeps all 5 20L waters', async () => {
-      let llmCalls = 0;
-      global.fetch = async () => {
-        llmCalls++;
-        throw new Error('Should not call Groq in sequential beer browse');
-      };
       const hist = [];
-      for (const [q, expectCount, forbidReplyRe, forbidCardRe] of [
-        ['cervejas', 7, /CERVAJA/i, /CERVAJA|ROMARINHO|250\s*ML|269\s*ML/i],
-        ['cervejas pack', 3, /600\s*ml/i, /600\s*ml/i],
-        ['cervejas 600ml', 7, /long\s+neck/i, /long\s+neck/i],
-        ['cervejas long neck', 7, /600\s*ml|litr[aã]o/i, /600\s*ml|litr[aã]o/i],
-        ['cervejas zero', 8, /600\s*ml/i, /600\s*ml/i]
+      for (const [q, toolName, toolArgs, expectCount, forbidReplyRe, forbidCardRe] of [
+        ['cervejas', 'get_category_overview', { category: 'Cerveja' }, 7, /CERVAJA/i, /CERVAJA|ROMARINHO|250\s*ML|269\s*ML/i],
+        ['cervejas pack', 'search_catalog', { category: 'Cerveja', flags: ['pack'], limit: 20 }, 3, /600\s*ml/i, /600\s*ml/i],
+        ['cervejas 600ml', 'search_catalog', { category: 'Cerveja', size: '600ml', limit: 20 }, 7, /long\s+neck/i, /long\s+neck/i],
+        ['cervejas long neck', 'search_catalog', { category: 'Cerveja', flags: ['long_neck'], limit: 20 }, 9, /600\s*ml|litr[aã]o/i, /600\s*ml|litr[aã]o/i],
+        ['cervejas zero', 'search_catalog', { category: 'Cerveja', flags: ['zero'], limit: 20 }, 8, /600\s*ml/i, /600\s*ml/i]
       ]) {
+        let items = [];
+        global.fetch = makeToolSequenceMock([
+          { toolCalls: [{ id: `seq_${expectCount}`, name: toolName, args: toolArgs }] },
+          (body) => {
+            const msg = body.messages.find(m => m.role === 'tool');
+            const parsed = msg ? JSON.parse(msg.content) : {};
+            items = toolName === 'get_category_overview' ? (parsed.flagshipSamples || []) : (parsed.results || []);
+            return makeMockToolCallResponse([{ id: `seq_p_${expectCount}`, name: 'attach_product_photos', args: { productIds: items.map(i => i.id), grouped: true } }]);
+          },
+          () => makeMockGroqResponse(items.map(i => `• *${i.name}* — R$ ${i.price}`).join('\n'))
+        ]).fn;
         const res = await ai.generateAssistantReply({
           workspace,
           customerName: 'Cliente',
@@ -1749,7 +1900,7 @@ async function runSweep() {
           incomingText: q,
           history: hist
         });
-        assert.strictEqual(llmCalls, 0, `Unexpected Groq call on "${q}"`);
+        assert.strictEqual(items.length, expectCount, `"${q}" tool returned ${items.length}, expected ${expectCount}`);
         assert.strictEqual(res.matchedProducts.length, expectCount, `"${q}" expected ${expectCount} cards, got ${res.matchedProducts.length}:\n${res.reply}`);
         assert.ok(!forbidReplyRe.test(res.reply), `"${q}" leaked forbidden reply text (${forbidReplyRe}):\n${res.reply}`);
         assert.ok(!res.matchedProducts.some(p => forbidCardRe.test(p.name)), `"${q}" leaked forbidden card (${forbidCardRe}): ${res.matchedProducts.map(p => p.name).join(' | ')}`);

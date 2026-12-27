@@ -47,6 +47,197 @@ const conversationQueues = new Map();
 const heldQueueKeysAls = new AsyncLocalStorage();
 const MAX_STORED_PRODUCT_CARDS = 12;
 
+// Burst coalescing & human-grade UX pacing defaults (configurable via env)
+const DEFAULT_BURST_DEBOUNCE_MS = 1800;
+const DEFAULT_BURST_MAX_WAIT_MS = 5000;
+const DEFAULT_PHOTO_PACING_MS = 550;
+const DEFAULT_TYPING_REFRESH_MS = 8000;
+
+function readNonNegativeIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.floor(n);
+}
+
+function resolveMsOption(val, fallback) {
+  const raw = typeof val === 'function' ? val() : val;
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.floor(n);
+}
+
+function shouldBypassBurstDebounce({ details = null, text = '', isFromOwner = false, isSimulation = false, debounceMs = DEFAULT_BURST_DEBOUNCE_MS } = {}) {
+  if (resolveMsOption(debounceMs, DEFAULT_BURST_DEBOUNCE_MS) === 0) return true;
+  if (isSimulation || isFromOwner) return true;
+  if (details && details.kind && details.kind !== 'text') return true;
+  const trimmed = String(text || details?.rawCaption || details?.text || '').trim();
+  if (!trimmed) return true;
+  if (/^#\s*\d+\b/.test(trimmed)) return true;
+  if (/^(?:resp|responder|responda)\b(?:\s*#\s*\d+\b)?/i.test(trimmed)) return true;
+  if (/^r\s*#\s*\d+\b/i.test(trimmed)) return true;
+  return false;
+}
+
+function createBurstCoalescer({
+  debounceMs = DEFAULT_BURST_DEBOUNCE_MS,
+  maxWaitMs = DEFAULT_BURST_MAX_WAIT_MS,
+  onFlush,
+  now = () => Date.now()
+} = {}) {
+  if (typeof onFlush !== 'function') {
+    throw new TypeError('createBurstCoalescer requires an onFlush callback');
+  }
+  const pending = new Map();
+
+  const flush = (rawKey) => {
+    const key = String(rawKey || 'default');
+    const entry = pending.get(key);
+    if (!entry) return Promise.resolve(null);
+    pending.delete(key);
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    let promise;
+    try {
+      promise = Promise.resolve(onFlush(key, entry.items));
+    } catch (err) {
+      promise = Promise.reject(err);
+    }
+    promise.then(
+      (res) => { for (const w of entry.waiters) w.resolve(res); },
+      (err) => { for (const w of entry.waiters) w.reject(err); }
+    );
+    return promise;
+  };
+
+  const enqueue = (rawKey, item) => {
+    const key = String(rawKey || 'default');
+    const effDebounce = resolveMsOption(debounceMs, DEFAULT_BURST_DEBOUNCE_MS);
+    const effMaxWait = resolveMsOption(maxWaitMs, DEFAULT_BURST_MAX_WAIT_MS);
+
+    if (effDebounce === 0) {
+      const existing = pending.get(key);
+      if (existing) {
+        existing.items.push(item);
+        return flush(key);
+      }
+      try {
+        return Promise.resolve(onFlush(key, [item]));
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    }
+
+    const ts = now();
+    let entry = pending.get(key);
+    if (!entry) {
+      entry = {
+        items: [],
+        firstAt: ts,
+        timer: null,
+        waiters: []
+      };
+      pending.set(key, entry);
+    } else if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+
+    entry.items.push(item);
+
+    const waiterPromise = new Promise((resolve, reject) => {
+      entry.waiters.push({ resolve, reject });
+    });
+
+    const elapsed = Math.max(0, ts - entry.firstAt);
+    if (effMaxWait > 0 && elapsed >= effMaxWait) {
+      flush(key);
+      return waiterPromise;
+    }
+
+    const waitMs = effMaxWait > 0
+      ? Math.min(effDebounce, Math.max(0, effMaxWait - elapsed))
+      : effDebounce;
+
+    entry.timer = setTimeout(() => {
+      flush(key);
+    }, waitMs);
+
+    return waiterPromise;
+  };
+
+  const flushAll = () => {
+    const keys = Array.from(pending.keys());
+    return Promise.allSettled(keys.map(k => flush(k)));
+  };
+
+  const cancel = (rawKey) => {
+    const key = String(rawKey || 'default');
+    const entry = pending.get(key);
+    if (!entry) return false;
+    pending.delete(key);
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    for (const w of entry.waiters) w.resolve(null);
+    return true;
+  };
+
+  return {
+    enqueue,
+    flush,
+    flushAll,
+    cancel,
+    hasPending: (rawKey) => pending.has(String(rawKey || 'default')),
+    pendingSize: () => pending.size
+  };
+}
+
+async function safeSendPresenceUpdate(sock, state, remoteJid) {
+  if (!sock || typeof sock.sendPresenceUpdate !== 'function' || !remoteJid) return false;
+  try {
+    await sock.sendPresenceUpdate(state, remoteJid);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function withTypingPresence(sock, remoteJid, workFn, { refreshMs = DEFAULT_TYPING_REFRESH_MS } = {}) {
+  const canSend = Boolean(sock && typeof sock.sendPresenceUpdate === 'function' && remoteJid);
+  if (!canSend) {
+    return workFn();
+  }
+  await safeSendPresenceUpdate(sock, 'composing', remoteJid);
+  let interval = null;
+  if (refreshMs > 0) {
+    interval = setInterval(() => {
+      safeSendPresenceUpdate(sock, 'composing', remoteJid).catch(() => {});
+    }, refreshMs);
+    if (typeof interval.unref === 'function') interval.unref();
+  }
+  try {
+    return await workFn();
+  } finally {
+    if (interval) {
+      clearInterval(interval);
+      interval = null;
+    }
+    await safeSendPresenceUpdate(sock, 'paused', remoteJid);
+  }
+}
+
+const incomingBurstCoalescer = createBurstCoalescer({
+  debounceMs: () => readNonNegativeIntEnv('WA_BURST_DEBOUNCE_MS', DEFAULT_BURST_DEBOUNCE_MS),
+  maxWaitMs: () => readNonNegativeIntEnv('WA_BURST_MAX_WAIT_MS', DEFAULT_BURST_MAX_WAIT_MS),
+  onFlush: (burstKey, items) => enqueueConversationTask(burstKey, () => flushCustomerTextBurst(items))
+});
+
 // Recent bot-sent WhatsApp message IDs (waMsgId -> expiry ms) to suppress Baileys fromMe echoes
 const SENT_WA_ID_TTL_MS = 5 * 60 * 1000;
 const recentlySentWaIds = new Map();
@@ -1189,6 +1380,12 @@ async function runProcessIncomingMessage({
   skipAi = false,
   msgId = '',
   isSimulation = false,
+  skipCustomerAppend = false,
+  burstMsgIds = null,
+  burstCount = 0,
+  onPersistResult = null,
+  presenceSock = null,
+  presenceJid = '',
   replyCallback,
   markUnreadCallback = null
 }) {
@@ -1202,8 +1399,11 @@ async function runProcessIncomingMessage({
   upsertContactInWorkspace(ws, { jid: customerJid, phone: cleanPhone, notify: customerName, lid: cleanLid });
   const conv = findOrCreateConversation(ws, { jid: customerJid, phone: cleanPhone, customerName, lid: cleanLid });
 
-  // Deduplicate by msgId if present
-  if (msgId && conv.messages.some(m => m.waMsgId === msgId || (Array.isArray(m.extraWaMsgIds) && m.extraWaMsgIds.includes(msgId)))) {
+  // Deduplicate by msgId if present (skip when messages were already persisted during burst coalescing)
+  if (!skipCustomerAppend && msgId && conv.messages.some(m => m.waMsgId === msgId || (Array.isArray(m.extraWaMsgIds) && m.extraWaMsgIds.includes(msgId)))) {
+    if (typeof onPersistResult === 'function') {
+      onPersistResult({ persisted: false, duplicate: true, aiBlocked: false, convId: conv.id });
+    }
     return null;
   }
 
@@ -1233,8 +1433,7 @@ async function runProcessIncomingMessage({
     customerLid
   ].some(ref => ref && isPhoneIgnored(ws, ref));
   const untranscribedAudio = Boolean(isAudio && !effectiveTranscribed);
-  const aiBlocked = Boolean(
-    skipAi ||
+  const aiPolicyBlocked = Boolean(
     untranscribedAudio ||
     trialBlocked ||
     phoneIsIgnored ||
@@ -1242,38 +1441,50 @@ async function runProcessIncomingMessage({
     !ws.automations?.aiAttendant?.enabled ||
     conv.aiPaused
   );
+  const aiBlocked = Boolean(skipAi || aiPolicyBlocked);
 
-  conv.lastMessageAt = msgIsoTs;
-  if (!isSimulation) {
-    conv.unreadCount = Number(conv.unreadCount || 0) + 1;
-  }
+  if (!skipCustomerAppend) {
+    conv.lastMessageAt = msgIsoTs;
+    if (!isSimulation) {
+      conv.unreadCount = Number(conv.unreadCount || 0) + 1;
+    }
 
-  conv.messages.push({
-    sender: 'customer',
-    kind: effectiveKind,
-    text: storedText,
-    isAudio: Boolean(isAudio),
-    transcribed: Boolean(isAudio && effectiveTranscribed),
-    audioTranscript: (isAudio && effectiveTranscribed) ? cleanTranscript : '',
-    waMsgId: msgId || undefined,
-    timestamp: msgIsoTs
-  });
-  if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
-    conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
-  }
+    conv.messages.push({
+      sender: 'customer',
+      kind: effectiveKind,
+      text: storedText,
+      isAudio: Boolean(isAudio),
+      transcribed: Boolean(isAudio && effectiveTranscribed),
+      audioTranscript: (isAudio && effectiveTranscribed) ? cleanTranscript : '',
+      waMsgId: msgId || undefined,
+      timestamp: msgIsoTs
+    });
+    if (conv.messages.length > MAX_ACTIVE_CONV_MESSAGES) {
+      conv.messages = conv.messages.slice(-MAX_ACTIVE_CONV_MESSAGES);
+    }
 
-  // Move conversation to top of inbox (like WhatsApp Web)
-  ws.conversations = [conv, ...ws.conversations.filter(c => c.id !== conv.id)];
+    // Move conversation to top of inbox (like WhatsApp Web)
+    ws.conversations = [conv, ...ws.conversations.filter(c => c.id !== conv.id)];
 
-  if (!isSimulation && isAudio && effectiveTranscribed && !aiBlocked) {
-    ws.stats.audiosTranscribed = Number(ws.stats.audiosTranscribed || 0) + 1;
+    if (!isSimulation && isAudio && effectiveTranscribed && !aiBlocked) {
+      ws.stats.audiosTranscribed = Number(ws.stats.audiosTranscribed || 0) + 1;
+    }
   }
 
   if (aiBlocked) {
-    pruneExpiredPendingChecksForConv(conv);
-    pruneWorkspaceKeepingProductCards(ws);
-    saveDB(db);
+    if (!skipCustomerAppend) {
+      pruneExpiredPendingChecksForConv(conv);
+      pruneWorkspaceKeepingProductCards(ws);
+      saveDB(db);
+    }
+    if (typeof onPersistResult === 'function') {
+      onPersistResult({ persisted: !skipCustomerAppend, duplicate: false, aiBlocked: aiPolicyBlocked, convId: conv.id });
+    }
     return null;
+  }
+
+  if (typeof onPersistResult === 'function') {
+    onPersistResult({ persisted: !skipCustomerAppend, duplicate: false, aiBlocked: false, convId: conv.id });
   }
 
   if (!conv.crm || typeof conv.crm !== 'object') conv.crm = {};
@@ -1295,15 +1506,39 @@ async function runProcessIncomingMessage({
     }
   }
 
-  const aiResult = await generateAssistantReply({
-    workspace: ws,
-    customerName: conv.customerName,
-    customerPhone: conv.customerPhone,
-    incomingText: storedText,
-    history: conv.messages.slice(0, -1),
-    isAudio,
-    pendingStockCheck: conv.crm?.pendingStockCheck || null
-  });
+  let historySlice;
+  if (skipCustomerAppend) {
+    const idSet = new Set((Array.isArray(burstMsgIds) ? burstMsgIds : []).filter(Boolean));
+    if (idSet.size > 0) {
+      const missingIdsCount = Math.max(0, Number(burstCount || 0) - idSet.size);
+      let filtered = conv.messages.filter(m => !(m.sender === 'customer' && m.waMsgId && idSet.has(m.waMsgId)));
+      if (missingIdsCount > 0) {
+        filtered = filtered.slice(0, Math.max(0, filtered.length - missingIdsCount));
+      }
+      historySlice = filtered;
+    } else {
+      historySlice = conv.messages.slice(0, Math.max(0, conv.messages.length - Math.max(0, Number(burstCount || 0))));
+    }
+  } else {
+    historySlice = conv.messages.slice(0, -1);
+  }
+
+  const activePresenceSock = isSimulation ? null : presenceSock;
+  const activePresenceJid = presenceJid || customerJid || conv.jid || '';
+  const aiResult = await withTypingPresence(
+    activePresenceSock,
+    activePresenceJid,
+    () => generateAssistantReply({
+      workspace: ws,
+      customerName: conv.customerName,
+      customerPhone: conv.customerPhone,
+      incomingText: storedText,
+      history: historySlice,
+      isAudio,
+      pendingStockCheck: conv.crm?.pendingStockCheck || null,
+      pendingChecks: conv.crm?.pendingChecks || []
+    })
+  );
 
   let stockCheckAlertToOwner = null;
 
@@ -1761,7 +1996,7 @@ async function runProcessIncomingMessage({
   return aiResult;
 }
 
-async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult, { onLastSent, noEmoji = false } = {}) {
+async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult, { onLastSent, noEmoji = false, photoPacingMs } = {}) {
   const sentIds = [];
   const notifyLastSent = (info) => {
     if (info?.key?.id && typeof onLastSent === 'function') {
@@ -1799,15 +2034,35 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
     withExistingFiles.push({ product: p, filePath });
   }
 
+  const rawRequestedCap = aiResult?.maxMediaCount;
+  const hasExplicitCap =
+    rawRequestedCap !== undefined &&
+    rawRequestedCap !== null &&
+    rawRequestedCap !== '' &&
+    Number.isFinite(Number(rawRequestedCap)) &&
+    Number(rawRequestedCap) > 0;
+  const explicitCap = hasExplicitCap
+    ? Math.min(10, Math.max(1, Math.floor(Number(rawRequestedCap))))
+    : null;
+
   const uniqueCount = withExistingFiles.length;
   const isGroupedList =
     aiResult?.isGroupedList === true ||
     ['category_list', 'brand_list'].includes(aiResult?.queryIntent) ||
-    (Number(aiResult?.maxMediaCount) > 3) ||
+    (explicitCap !== null && explicitCap > 3) ||
     (uniqueCount >= 4 && GROUPED_PHOTO_PROMISE_RE.test(String(replyText || '')));
-  const maxMediaCount = isGroupedList
-    ? Math.min(10, Math.max(3, Number(aiResult?.maxMediaCount) || 10))
-    : 3;
+  const maxMediaCount = explicitCap !== null
+    ? explicitCap
+    : (isGroupedList ? 10 : 3);
+
+  const effectivePhotoPacingMs = (
+    photoPacingMs !== undefined &&
+    photoPacingMs !== null &&
+    Number.isFinite(Number(photoPacingMs)) &&
+    Number(photoPacingMs) >= 0
+  )
+    ? Math.floor(Number(photoPacingMs))
+    : readNonNegativeIntEnv('WA_PHOTO_PACING_MS', DEFAULT_PHOTO_PACING_MS);
 
   // Case 1: Single matched product with image -> send ONE crisp WhatsApp image with the full organized reply as caption!
   if (matched.length === 1 && withExistingFiles.length === 1) {
@@ -1840,7 +2095,9 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
   // ...then send each unique product photo + caption underneath strictly in matchedProducts order!
   for (const item of withExistingFiles.slice(0, maxMediaCount)) {
     try {
-      await new Promise(r => setTimeout(r, 300));
+      if (effectivePhotoPacingMs > 0) {
+        await new Promise(r => setTimeout(r, effectivePhotoPacingMs));
+      }
       const rawCaption = formatProductCardCaption(item.product, { noEmoji: effectiveNoEmoji });
       const caption = effectiveNoEmoji ? stripEmojisPreserveLines(rawCaption) : rawCaption;
       const imgInfo = await sock.sendMessage(remoteJid, {
@@ -1859,6 +2116,60 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
   }
 
   return sentIds;
+}
+
+async function flushCustomerTextBurst(items) {
+  const valid = (Array.isArray(items) ? items : []).filter(it => it && String(it.text || '').trim());
+  if (valid.length === 0) return null;
+  const latest = valid[valid.length - 1];
+  const combinedText = valid.map(it => String(it.text || '').trim()).join('\n');
+  const burstMsgIds = valid.map(it => it.waId).filter(Boolean);
+  const { userId, sock, remoteJid, convTargetJid, rawLid, resolvedPhone, pushName, msgIsoTs, waId, waMsg, kind } = latest;
+  const liveSession = activeSessions.get(userId);
+  const activeSock = (liveSession?.status === 'connected' && liveSession?.sock) ? liveSession.sock : sock;
+  const fallbackWs = loadDB().workspaces?.[userId] || null;
+  let lastSentTextReply = null;
+  return processIncomingMessage({
+    userId,
+    customerJid: convTargetJid,
+    customerLid: rawLid,
+    customerPhone: resolvedPhone,
+    customerName: pushName || (resolvedPhone ? `+${resolvedPhone}` : ''),
+    text: combinedText,
+    kind: kind || 'text',
+    isAudio: false,
+    transcribed: false,
+    timestamp: msgIsoTs,
+    msgId: waId,
+    _alreadyQueued: true,
+    skipCustomerAppend: true,
+    burstMsgIds,
+    burstCount: valid.length,
+    presenceSock: activeSock,
+    presenceJid: remoteJid,
+    replyCallback: async (replyText, aiResult) => {
+      const latestWs = loadDB().workspaces?.[userId] || fallbackWs;
+      return sendAiReplyWithProductMedia(
+        activeSock,
+        remoteJid,
+        replyText,
+        aiResult,
+        {
+          onLastSent: (info) => { lastSentTextReply = info; },
+          noEmoji: hasEmojiForbidden(latestWs?.business?.dontRules)
+        }
+      );
+    },
+    markUnreadCallback: async (targetConvId) => {
+      if (lastSentTextReply) await new Promise(r => setTimeout(r, 500));
+      const latestDb = loadDB();
+      const latestConv = latestDb.workspaces[userId]?.conversations?.find(c => c.id === targetConvId);
+      if (!latestConv || !hasAwaitingOwnerCheck(latestConv)) {
+        return { ok: false, reason: 'resolved_before_mark_unread' };
+      }
+      return markChatUnreadOnWhatsApp(activeSock, remoteJid, lastSentTextReply || { key: waMsg.key, messageTimestamp: waMsg.messageTimestamp });
+    }
+  });
 }
 
 async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0 } = {}) {
@@ -2256,6 +2567,9 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
 
             // 1. AUDIO MESSAGES
             if (details.kind === 'audio' && details.audioMessage) {
+              if (incomingBurstCoalescer.hasPending(queueKey)) {
+                await incomingBurstCoalescer.flush(queueKey);
+              }
               const accessUser = (db.users || []).find(u => u.id === userId) || null;
               const trialBlocked = computeAccessStatus(ws, accessUser).blocked;
               const phoneIsIgnored = [
@@ -2351,6 +2665,8 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                 timestamp: msgIsoTs,
                 msgId: waId,
                 _alreadyQueued: true,
+                presenceSock: sock,
+                presenceJid: remoteJid,
                 replyCallback: async (replyText, aiResult) => {
                   const latestWs = loadDB().workspaces?.[userId] || ws;
                   return sendAiReplyWithProductMedia(
@@ -2399,6 +2715,59 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                 }
               }
 
+              const bypassBurst = shouldBypassBurstDebounce({
+                details,
+                text: trimmedIncoming,
+                isFromOwner,
+                isSimulation: false,
+                debounceMs: readNonNegativeIntEnv('WA_BURST_DEBOUNCE_MS', DEFAULT_BURST_DEBOUNCE_MS)
+              });
+
+              if (!bypassBurst) {
+                let persistMeta = { persisted: false, duplicate: false, aiBlocked: false, convId: '' };
+                await processIncomingMessage({
+                  userId,
+                  customerJid: convTargetJid,
+                  customerLid: rawLid,
+                  customerPhone: resolvedPhone,
+                  customerName: pushName || (resolvedPhone ? `+${resolvedPhone}` : ''),
+                  text: trimmedIncoming,
+                  kind: details.kind,
+                  isAudio: false,
+                  transcribed: false,
+                  timestamp: msgIsoTs,
+                  skipAi: true,
+                  msgId: waId,
+                  _alreadyQueued: true,
+                  onPersistResult: (info) => { persistMeta = info; }
+                });
+                if (!persistMeta.persisted || persistMeta.duplicate || persistMeta.aiBlocked) {
+                  return;
+                }
+                const flushPromise = incomingBurstCoalescer.enqueue(queueKey, {
+                  userId,
+                  sock,
+                  remoteJid,
+                  convTargetJid,
+                  rawLid,
+                  resolvedPhone,
+                  pushName,
+                  text: trimmedIncoming,
+                  kind: details.kind,
+                  msgIsoTs,
+                  waId,
+                  waMsg: msg
+                });
+                flushPromise.catch((burstErr) => {
+                  console.error('[EternityArcana Burst Flush Error]:', burstErr?.message || burstErr);
+                });
+                return;
+              }
+
+              if (!isFromOwner && incomingBurstCoalescer.hasPending(queueKey)) {
+                await incomingBurstCoalescer.flush(queueKey);
+              }
+
               let lastSentTextReply = null;
               await processIncomingMessage({
                 userId,
@@ -2413,6 +2782,8 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                 timestamp: msgIsoTs,
                 msgId: waId,
                 _alreadyQueued: true,
+                presenceSock: sock,
+                presenceJid: remoteJid,
                 replyCallback: async (replyText, aiResult) => {
                   const latestWs = loadDB().workspaces?.[userId] || ws;
                   return sendAiReplyWithProductMedia(
@@ -2441,6 +2812,9 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
 
             // 3. MEDIA WITHOUT CAPTION (stickers, photos, videos, docs, locations, contacts) -> save visibly for human inbox WITHOUT invoking AI!
             if (details.text) {
+              if (incomingBurstCoalescer.hasPending(queueKey)) {
+                await incomingBurstCoalescer.flush(queueKey);
+              }
               await processIncomingMessage({
                 userId,
                 customerJid: convTargetJid,
@@ -3544,6 +3918,10 @@ module.exports = {
   isPendingCheckExpired,
   pruneExpiredPendingChecksForWorkspace,
   enqueueConversationTask,
+  createBurstCoalescer,
+  shouldBypassBurstDebounce,
+  flushCustomerTextBurst,
+  withTypingPresence,
   getSessionState,
   startQrSession,
   disconnectQrSession,

@@ -31,7 +31,8 @@ const {
   brPhoneticKey,
   SHORT_SAFE_ALIASES,
   fuzzyTokenMatch,
-  phonesMatchBR
+  phonesMatchBR,
+  hasEmojiForbidden
 } = require('./textMatcher');
 
 const PENDING_STATE_TTL_MS = 30 * 60 * 1000;
@@ -47,6 +48,25 @@ const ORDER_STATUS_LABELS = {
 const LONG_MESSAGE_CHAR_LIMIT = 280;
 const LONG_MESSAGE_LINE_LIMIT = 5;
 const SENSITIVE_MESSAGE_RE = /(?:\b(?:estorn|reembols|devolv|cancel|cobran[cç]|protest|advogad|bloque|negativ|demit|perdo|pix\s+errad)[a-zà-ú]*|\b(?:descontos?|gra[cç]a|gr[aá]tis|d[ií]vidas?|juros|multas?|processo|procon|judicial|cpf|cnpj|senha|chave\s+pix|banco|ag[eê]ncia|conta\s+corrente|(?:dados|n[uú]mero|clonad\w*|recusad\w*)\s+d[eo]\s+cart[aã]o|cart[aã]o\s+(?:clonad\w*|recusad\w*|bloquead\w*)|spc|scr|serasa|perd[aã]o|abono|fiado|boleto|acordo)\b)/i;
+
+function readPositiveIntEnv(name, fallback, min = 1, max = 100) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const parsed = parseInt(String(raw).trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
+function getClaraContextLimits() {
+  return {
+    convLimit: readPositiveIntEnv('CLARA_CONV_LIMIT', 25, 1, 100),
+    orderLimit: readPositiveIntEnv('CLARA_ORDER_LIMIT', 20, 1, 100),
+    faqLimit: readPositiveIntEnv('CLARA_FAQ_LIMIT', 40, 1, 200),
+    productSample: readPositiveIntEnv('CLARA_PRODUCT_SAMPLE', 25, 1, 100),
+    historyLimit: readPositiveIntEnv('CLARA_HISTORY_LIMIT', 16, 2, 60),
+    botHistoryLimit: readPositiveIntEnv('CLARA_BOT_HISTORY_LIMIT', 10, 2, 40)
+  };
+}
 
 // Lightweight per-user in-memory state so Clara and the Bot remember pending clarifications across turns
 const claraUserState = new Map();
@@ -604,28 +624,32 @@ function syncInactiveConvenioIds(ws) {
   else delete ws.business.inactiveConvenioClientIds;
 }
 
-function buildOrderStatusWhatsAppMessage(ws, ord) {
+function buildOrderStatusWhatsAppMessage(ws, ord, opts = {}) {
+  const noEmoji = opts && typeof opts.noEmoji === 'boolean'
+    ? opts.noEmoji
+    : hasEmojiForbidden(ws?.business?.dontRules);
+  const e = (icon) => (noEmoji ? '' : `${icon} `);
   const numStr = `#${String(ord.orderNumber || 1).padStart(3, '0')}`;
   const bizName = ws.business?.name || 'nosso atendimento';
   const itemsText = (ord.items || []).map(it => `• ${it.qty || 1}x *${it.product}* — R$ ${it.unitPrice || '0,00'}`).join('\n');
   const totalStr = formatBrMoneyShort(ord.total);
 
   const statusHeadlines = {
-    novo: `Oi *${ord.customerName}*! ✅ Recebemos o seu pedido *${numStr}* na *${bizName}*!`,
-    preparando: `Oi *${ord.customerName}*! 🍳 Seu pedido *${numStr}* já está sendo *preparado* aqui na *${bizName}*!`,
-    saiu_entrega: `Oi *${ord.customerName}*! 🛵 Boa notícia: seu pedido *${numStr}* acabou de *sair para entrega*!`,
-    concluido: `Oi *${ord.customerName}*! 💚 Seu pedido *${numStr}* foi *concluído*! Muito obrigado pela preferência na *${bizName}*!`,
+    novo: `Oi *${ord.customerName}*! ${e('✅')}Recebemos o seu pedido *${numStr}* na *${bizName}*!`,
+    preparando: `Oi *${ord.customerName}*! ${e('🍳')}Seu pedido *${numStr}* já está sendo *preparado* aqui na *${bizName}*!`,
+    saiu_entrega: `Oi *${ord.customerName}*! ${e('🛵')}Boa notícia: seu pedido *${numStr}* acabou de *sair para entrega*!`,
+    concluido: `Oi *${ord.customerName}*! ${e('💚')}Seu pedido *${numStr}* foi *concluído*! Muito obrigado pela preferência na *${bizName}*!`,
     cancelado: `Oi *${ord.customerName}*! Informamos que o pedido *${numStr}* na *${bizName}* foi cancelado. Se precisar de algo, estamos à disposição!`
   };
 
   const lines = [statusHeadlines[ord.status] || statusHeadlines.novo];
   if (itemsText) lines.push('', itemsText);
-  lines.push('', `💰 *Total:* R$ ${totalStr} (${ord.paymentMethod || 'A combinar'})`);
+  lines.push('', `${e('💰')}*Total:* R$ ${totalStr} (${ord.paymentMethod || 'A combinar'})`);
   if (isConvenioPayment(ord.paymentMethod)) {
     const holder = ord.convenioClientName || extractConvenioAccountName(ord.notes || '') || ord.customerName;
-    lines.push(`📒 *Convênio (Marcar):* registrado no débito da conta de *${holder}*.`);
+    lines.push(`${e('📒')}*Convênio (Marcar):* registrado no débito da conta de *${holder}*.`);
   }
-  if (ord.deliveryAddress) lines.push(`📍 *Entrega:* ${ord.deliveryAddress}`);
+  if (ord.deliveryAddress) lines.push(`${e('📍')}*Entrega:* ${ord.deliveryAddress}`);
   return lines.join('\n');
 }
 
@@ -1113,6 +1137,7 @@ function resolveUnambiguousProduct(candidates, { explicitProductId = '', explici
 }
 
 function buildWorkspaceSnapshot(ws, userId, activeChatId = '') {
+  const limits = getClaraContextLimits();
   const wa = isWhatsAppReady(ws, userId);
   const pending = buildPendingChecksList(ws);
   const allProducts = (ws?.products || []).filter(Boolean);
@@ -1137,8 +1162,8 @@ function buildWorkspaceSnapshot(ws, userId, activeChatId = '') {
   }));
 
   const rawFaq = Array.isArray(ws?.business?.learnedFaq) ? ws.business.learnedFaq : [];
-  const faqOffset = Math.max(0, rawFaq.length - 25);
-  const learnedFaq = rawFaq.slice(-25).map((it, i) => ({
+  const faqOffset = Math.max(0, rawFaq.length - limits.faqLimit);
+  const learnedFaq = rawFaq.slice(-limits.faqLimit).map((it, i) => ({
     index: faqOffset + i + 1,
     id: it?.id || '',
     kind: it?.kind || 'faq',
@@ -1155,7 +1180,7 @@ function buildWorkspaceSnapshot(ws, userId, activeChatId = '') {
       : { id: it?.id || '', phone: it?.phone || '', label: String(it?.label || it?.name || '').slice(0, 30) }
   ));
 
-  const convs = (ws?.conversations || []).slice(0, 12).map(c => {
+  const convs = (ws?.conversations || []).slice(0, limits.convLimit).map(c => {
     const freshPending = isFreshAwaitingOwnerCheck(c.crm?.pendingStockCheck);
     return {
       id: c.id,
@@ -1173,7 +1198,7 @@ function buildWorkspaceSnapshot(ws, userId, activeChatId = '') {
 
   const sortedOrders = [...(ws?.orders || [])].filter(Boolean)
     .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-  const recentOrders = sortedOrders.slice(0, 8).map(o => ({
+  const recentOrders = sortedOrders.slice(0, limits.orderLimit).map(o => ({
     id: o.id || '',
     num: o.orderNumber,
     customer: String(o.customerName || 'Cliente').slice(0, 40),
@@ -1204,7 +1229,7 @@ function buildWorkspaceSnapshot(ws, userId, activeChatId = '') {
       unpricedCount,
       soldOutCount,
       lowStockCount,
-      sample: activeProducts.slice(0, 10).map(p => ({
+      sample: activeProducts.slice(0, limits.productSample).map(p => ({
         id: p.id,
         name: String(p.name || '').slice(0, 40),
         price: p.price || '',
@@ -1249,10 +1274,11 @@ function buildLiveStatusReport(ws, userId, targetCandidates = [], productCandida
   return lines.join('\n');
 }
 
-function sanitizeHistory(history = []) {
+function sanitizeHistory(history = [], limit = getClaraContextLimits().historyLimit) {
   if (!Array.isArray(history)) return [];
+  const cap = Math.max(1, Number(limit) || 16);
   return history
-    .slice(-12)
+    .slice(-cap)
     .filter(m => m && m.text)
     .map(m => ({
       role: m.role === 'assistant' ? 'assistant' : 'user',
@@ -1376,36 +1402,45 @@ async function runBotReviewAndExecute({
   if (action === 'cancel_pending') {
     if (pendingState) {
       return {
+        action: 'cancel_pending',
         decision: 'executed',
         replyToClara: 'Beleza! Cancelei a ação pendente — nenhuma mensagem foi enviada e nada foi alterado.',
         executedActions: [{ type: 'cancel_pending', ok: true }],
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
     return {
+      action: 'cancel_pending',
       decision: 'discuss',
       replyToClara: 'Não há nenhuma ação em rascunho para cancelar agora. Se quiser cancelar um pedido, me informe o número (#) ou o nome do cliente.',
       executedActions: [],
       pendingStateUpdate: null,
-      skipSynthesis: true
+      skipSynthesis: false
     };
   }
 
-  // Fast path 1: inspect_status is strictly read-only, deterministic (0 extra LLM calls), and NEVER sets pendingState!
+  // Fast path 1: inspect_status is strictly read-only, keeps deterministic report as grounding/fallback, and NEVER sets pendingState!
   if (action === 'inspect_status') {
     return {
+      action: 'inspect_status',
       decision: 'executed',
       replyToClara: buildLiveStatusReport(ws, userId, targetCandidates, productCandidates, pendingChecks),
       executedActions: [],
       pendingStateUpdate: null,
-      skipSynthesis: true
+      inspectMeta: {
+        targetCandidates: targetCandidates.slice(0, 4).map(t => ({ name: t.name, phone: t.phone })),
+        productCandidates: productCandidates.slice(0, 4).map(p => ({ name: p.name, price: p.price })),
+        pendingChecksCount: pendingChecks.length
+      },
+      skipSynthesis: false
     };
   }
 
   // Safety guard: vague "pausa tudo" confirms scope before pausing global bot
   if (action === 'toggle_bot_pause' && isVaguePauseAllCommand(ownerMessage) && !isSamePendingPauseConfirm) {
     return {
+      action: 'toggle_bot_pause',
       decision: 'discuss',
       replyToClara: 'Quer que eu pause as respostas automáticas do *bot global* no WhatsApp? A conexão e seus pedidos continuam normais. Responda *sim* para pausar ou me diga se é só em uma conversa específica.',
       executedActions: [],
@@ -1418,7 +1453,7 @@ async function runBotReviewAndExecute({
     };
   }
 
-  // Fast path 2: explicit boolean toggle_bot_pause (or confirmed vague pause) skips the extra Bot Executor LLM call
+  // Fast path 2: explicit boolean toggle_bot_pause (or confirmed vague pause) skips the extra Bot Executor LLM call, then synthesizes naturally
   if (action === 'toggle_bot_pause' && (typeof directive?.paused === 'boolean' || isSamePendingPauseConfirm)) {
     const desired = isSamePendingPauseConfirm ? true : directive.paused;
     const db = loadDB();
@@ -1434,13 +1469,14 @@ async function runBotReviewAndExecute({
     );
     saveDB(db);
     return {
+      action: 'toggle_bot_pause',
       decision: 'executed',
       replyToClara: desired
         ? 'Pronto! Pausei minhas respostas automáticas no WhatsApp.'
         : 'Pronto! Voltei a atender automaticamente no WhatsApp.',
       executedActions: [{ type: 'toggle_bot_pause', paused: desired, ok: true }],
       pendingStateUpdate: null,
-      skipSynthesis: true
+      skipSynthesis: false
     };
   }
 
@@ -1709,7 +1745,7 @@ JSON EXATO (omita campos vazios):
       apiKey: ws.apiKeys?.groqKey,
       messages: [
         { role: 'system', content: botSystemPrompt },
-        ...sanitizeHistory(history).slice(-4),
+        ...sanitizeHistory(history, getClaraContextLimits().botHistoryLimit),
         { role: 'user', content: `Pedido original do dono: "${ownerMessage}"` }
       ],
       temperature: 0.25,
@@ -1772,11 +1808,12 @@ JSON EXATO (omita campos vazios):
       saveDB(db);
       executedActions.push({ type: 'toggle_bot_pause', paused: desired, ok: true });
       return {
+        action: 'toggle_bot_pause',
         decision: 'executed',
         replyToClara: desired ? 'Pronto! Pausei minhas respostas automáticas no WhatsApp.' : 'Pronto! Voltei a atender automaticamente no WhatsApp.',
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
@@ -1811,11 +1848,12 @@ JSON EXATO (omita campos vazios):
       saveDB(db);
       executedActions.push({ type: 'toggle_chat_ai', convId: target.convId, targetName: target.name, aiPaused: desired, ok: true });
       return {
+        action: 'toggle_chat_ai',
         decision: 'executed',
         replyToClara: `Feito! ${desired ? 'Pausei' : 'Reativei'} a IA na conversa de ${target.name}.`,
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
@@ -1847,11 +1885,12 @@ JSON EXATO (omita campos vazios):
       saveDB(db);
       executedActions.push({ type: 'teach_memory', entry: saved.entry, index: saved.index, ok: true });
       return {
+        action: 'teach_memory',
         decision: 'executed',
         replyToClara: `Aprendido! Registrei "${q || itemName}" na memória (#${saved.index}) e já vou usar nas próximas conversas.`,
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
@@ -1921,11 +1960,12 @@ JSON EXATO (omita campos vazios):
         ok: true
       });
       return {
+        action: 'forget_memory',
         decision: 'executed',
         replyToClara: `Pronto! Esqueci a memória #${rmIdx + 1} ("${removedLabel}"). Da próxima vez eu te pergunto de novo.`,
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
@@ -1997,11 +2037,12 @@ JSON EXATO (omita campos vazios):
       saveDB(db);
       executedActions.push({ type: 'toggle_client_convenio', clientId: cl.id, clientName, convenioActive: nextActive, ok: true });
       return {
+        action: 'toggle_client_convenio',
         decision: 'executed',
         replyToClara: `Pronto! Convênio de **${clientName}** ${nextActive ? 'ATIVADO' : 'DESATIVADO'}.`,
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
@@ -2084,15 +2125,17 @@ JSON EXATO (omita campos vazios):
         price: freshProd.price,
         oldPixPrice,
         pixPrice: freshProd.pixPrice,
+        ...(freshProd.active === false ? { paused: true } : {}),
         ok: true
       });
       const pausedNote = freshProd.active === false ? ' (obs.: este produto está pausado no catálogo)' : '';
       return {
+        action: 'update_product_price',
         decision: 'executed',
         replyToClara: `Atualizei *${freshProd.name}*${parsedPrice ? ` para R$ ${freshProd.price}` : ''}${parsedPix ? ` (Pix: R$ ${freshProd.pixPrice})` : ''}!${pausedNote}`,
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
@@ -2159,7 +2202,9 @@ JSON EXATO (omita campos vazios):
         if (!wa.ready) {
           waReason = 'WhatsApp desconectado';
         } else {
-          const statusMsg = buildOrderStatusWhatsAppMessage(ws, { ...targetOrder, status: nextStatus });
+          const statusMsg = buildOrderStatusWhatsAppMessage(ws, { ...targetOrder, status: nextStatus }, {
+            noEmoji: hasEmojiForbidden(ws?.business?.dontRules)
+          });
           try {
             const sr = await sendWhatsAppMessage(userId, targetOrder.customerPhone, statusMsg, { recordInChat: true });
             waSent = Boolean(sr?.sent);
@@ -2194,6 +2239,7 @@ JSON EXATO (omita campos vazios):
         status: nextStatus,
         notifyWhatsApp: Boolean(notifyWhatsApp),
         waSent,
+        ...(notifyWhatsApp && !waSent && waReason ? { waReason } : {}),
         ok: true
       });
       const waNote = notifyWhatsApp
@@ -2202,11 +2248,12 @@ JSON EXATO (omita campos vazios):
           : (waSent ? ' Já avisei o cliente no WhatsApp!' : ` Porém NÃO consegui avisar no WhatsApp (${waReason}).`))
         : '';
       return {
+        action: 'update_order_status',
         decision: 'executed',
         replyToClara: `Pedido *${numStr}* (${freshOrd.customerName}) atualizado de *${ORDER_STATUS_LABELS[previousStatus] || previousStatus}* para *${label}*!${waNote}`,
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
@@ -2309,11 +2356,12 @@ JSON EXATO (omita campos vazios):
         ok: true
       });
       return {
+        action: 'send_message',
         decision: 'executed',
         replyToClara: `Mensagem enviada no WhatsApp para ${target.name} (${sendRes.phone || target.phone}): "${finalMessage}"`,
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
@@ -2400,11 +2448,12 @@ JSON EXATO (omita campos vazios):
         ok: true
       });
       return {
+        action: 'send_product',
         decision: 'executed',
         replyToClara: `Enviei o card de *${prod.name}* (R$ ${prod.price || 'sob consulta'}) para ${target.name}!`,
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
@@ -2452,6 +2501,7 @@ JSON EXATO (omita campos vazios):
         ...(paymentMethod ? { paymentMethod } : {})
       });
       const waSent = Boolean(res?.sendRes?.sent);
+      const waReason = !waSent ? String(res?.sendRes?.reason || '').trim() : '';
       const orderNum = res?.createdOrder?.orderNumber || null;
       executedActions.push({
         type: 'resolve_pending',
@@ -2462,24 +2512,27 @@ JSON EXATO (omita campos vazios):
         ...(parsedQty !== null ? { qty: parsedQty } : {}),
         ...(paymentMethod ? { paymentMethod } : {}),
         waSent,
+        ...(waReason ? { waReason } : {}),
         ok: true
       });
       const orderNote = orderNum ? ` e abri o pedido *#${String(orderNum).padStart(3, '0')}*` : '';
       return {
+        action: 'resolve_pending',
         decision: 'executed',
-        replyToClara: `Pendência #${matchingCheck.code} (${matchingCheck.customerName}) resolvida${orderNote}! ${waSent ? 'Já avisei o cliente no WhatsApp' : 'Registrei no histórico e na memória (WhatsApp desconectado ou envio não concluído)'}.`,
+        replyToClara: `Pendência #${matchingCheck.code} (${matchingCheck.customerName}) resolvida${orderNote}! ${waSent ? 'Já avisei o cliente no WhatsApp' : `Registrei no histórico e na memória, mas NÃO consegui avisar no WhatsApp (${waReason || 'WhatsApp desconectado ou envio não concluído'})`}.`,
         executedActions,
         pendingStateUpdate: null,
-        skipSynthesis: true
+        skipSynthesis: false
       };
     }
 
     return {
+      action,
       decision: 'executed',
       replyToClara: replyToClara || 'Consulta verificada, sem ação pendente para executar.',
       executedActions: [],
       pendingStateUpdate: null,
-      skipSynthesis: true
+      skipSynthesis: false
     };
   } catch (execErr) {
     const isDraftAction = ['send_message', 'send_product', 'resolve_pending'].includes(action);
@@ -2498,6 +2551,206 @@ JSON EXATO (omita campos vazios):
   }
 }
 
+function looksLikeRawJson(text = '') {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return false;
+  if (/^```(?:json)?\s*[\[{]/i.test(trimmed)) return true;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      JSON.parse(trimmed);
+      return true;
+    } catch (_) {
+      if (/^\{\s*"(?:analysis|mode|decision|reasoning|botDirective|replyToClara)"\s*:/i.test(trimmed)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function stripEmojisIfNeeded(text = '', noEmoji = false) {
+  const str = String(text || '');
+  if (!noEmoji) return str;
+  return str
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/[\uFE0F\u200D]/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/^ +| +$/gm, '')
+    .trim();
+}
+
+function hasPrecedingNegation(clause = '', matchIndex = 0) {
+  const prefix = clause.slice(Math.max(0, matchIndex - 32), matchIndex);
+  return /\b(?:nao|n|nem|nunca|sem|nenhum|nenhuma|nada|ninguem|impossivel|falh\w*)\b/.test(prefix);
+}
+
+function isHistoricalOrHypotheticalClause(clause = '') {
+  return /\b(?:antes|estava|deixou\s+de|ao\s+inves|em\s+vez|se\s+quiser|quando\s+quiser|caso\s+queira|agora\s+nao\s+esta\s+mais)\b/.test(clause);
+}
+
+function isSynthesisFactuallySafe(rawCandidate, { botOutcome = {}, executedActions = [], ws = null } = {}) {
+  const candidate = String(rawCandidate || '').trim();
+  if (!candidate) return false;
+  if (looksLikeRawJson(candidate)) return false;
+
+  const fallback = String(botOutcome?.replyToClara || '');
+  if (fallback.length <= 1000 && candidate.length > 1500) return false;
+
+  const norm = normalizeSearchText(candidate);
+  const clauses = norm.split(/[.;!\n—]+/).map(c => c.trim()).filter(Boolean);
+  const actions = Array.isArray(executedActions) ? executedActions : [];
+
+  // 1. Honesty guard: when WhatsApp send/notification failed, NEVER hide it or claim it was sent!
+  const failedWaOrder = actions.find(a => a && a.type === 'update_order_status' && a.notifyWhatsApp && a.waSent === false);
+  const failedWaPending = actions.find(a => a && a.type === 'resolve_pending' && a.waSent === false);
+  if (failedWaOrder || failedWaPending) {
+    const mentionsFailure = /\b(?:nao\s+(?:consegui|foi\s+(?:possivel|enviad\w*|avisad\w*|notificad\w*)|avisei|enviei|mandei|notifiquei)|desconectad\w*|falh\w*|sem\s+(?:envio|telefone|whatsapp|conexao)|nao\s+concluid\w*|pendente\s+de\s+envio|avise\s+(?:manualmente|por\s+fora)|avisar\s+manualmente|depois\s+que\s+conectar)\b/.test(norm);
+    if (!mentionsFailure) return false;
+    const posSendRe = /\b(?:ja\s+(?:avisei|enviei|mandei|notifiquei)|cliente\s+(?:ja\s+)?foi\s+(?:avisad\w*|notificad\w*)|avisei\s+(?:o|a)\s+cliente|mensagem\s+(?:foi\s+)?enviada|enviado\s+no\s+whatsapp)\b/g;
+    for (const clause of clauses) {
+      let m;
+      posSendRe.lastIndex = 0;
+      while ((m = posSendRe.exec(clause)) !== null) {
+        if (!hasPrecedingNegation(clause, m.index)) return false;
+      }
+    }
+  }
+
+  // 2. Empty executedActions guard: never claim a WhatsApp send, order cancel, or mutation happened!
+  if (actions.length === 0) {
+    const falseClaimRe = /\b(?:ja\s+(?:avisei|enviei|mandei|notifiquei)|mensagem\s+(?:foi\s+)?enviada|(?:enviei|mandei|disparei)\s+(?:a\s+mensagem|o\s+card|no\s+whatsapp|pro\s+cliente|para\s+o\s+cliente)|cancelei\s+(?:o\s+)?pedido|alterei\s+(?:o\s+)?preco|atualizei\s+(?:o\s+)?pedido)\b/g;
+    for (const clause of clauses) {
+      let m;
+      falseClaimRe.lastIndex = 0;
+      while ((m = falseClaimRe.exec(clause)) !== null) {
+        if (!hasPrecedingNegation(clause, m.index)) return false;
+      }
+    }
+  }
+
+  // 3. Global bot status consistency (keep BotGlobal separate from per-chat IA status!)
+  const pauseAct = actions.find(a => a && a.type === 'toggle_bot_pause');
+  if (ws && (pauseAct || botOutcome?.action === 'inspect_status')) {
+    const globalPaused = pauseAct ? Boolean(pauseAct.paused) : Boolean(ws.botPaused);
+    const aiEnabled = ws.aiAttendant?.enabled !== false;
+    if (pauseAct) {
+      if (globalPaused && !/\b(?:paus\w*|par(?:ei|ad\w*)|deslig\w*|desativ\w*|manual|sem\s+respostas?\s+automaticas?)\b/.test(norm)) {
+        return false;
+      }
+      if (!globalPaused && !/\b(?:ativ\w*|reativ\w*|retom\w*|despaus\w*|volt\w*|ligad\w*|normal)\b/.test(norm)) {
+        return false;
+      }
+    }
+    const activeClaimRe = /\b(?:global_ativo|bot(?:\s+global)?\s+(?:ja\s+|esta\s+|segue\s+|continua\s+|ficou\s+)?(?:ativ\w*|ligad\w*|retomad\w*|normal|respondendo\s+automaticamente|atendendo\s+automaticamente))\b/g;
+    const pausedClaimRe = /\b(?:global_pausado|bot(?:\s+global)?\s+(?:ja\s+|esta\s+|segue\s+|continua\s+|ficou\s+)?(?:pausad\w*|desligad\w*|desativad\w*))\b/g;
+    for (const clause of clauses) {
+      if (isHistoricalOrHypotheticalClause(clause)) continue;
+      if (globalPaused) {
+        let m;
+        activeClaimRe.lastIndex = 0;
+        while ((m = activeClaimRe.exec(clause)) !== null) {
+          if (!hasPrecedingNegation(clause, m.index)) return false;
+        }
+      } else if (aiEnabled) {
+        let m;
+        pausedClaimRe.lastIndex = 0;
+        while ((m = pausedClaimRe.exec(clause)) !== null) {
+          if (!hasPrecedingNegation(clause, m.index)) return false;
+        }
+      }
+    }
+  }
+
+  // 4. Preserve exact order numbers, prices, paused-SKU warnings, and target names
+  for (const a of actions) {
+    if (!a) continue;
+    if (a.type === 'update_order_status' && a.orderNumber) {
+      const num = parseInt(String(a.orderNumber), 10);
+      if (Number.isFinite(num) && num > 0) {
+        const orderNumRe = new RegExp(`(?:#|pedido\\s*#?\\s*|n[º°o.]?\\s*)0*${num}(?!\\d)|\\b0*${num}\\b`, 'i');
+        if (!orderNumRe.test(candidate)) return false;
+      }
+    }
+    if (a.type === 'update_product_price') {
+      if (a.price && fallback.includes(a.price)) {
+        const dot = a.price.replace(',', '.');
+        if (!candidate.includes(a.price) && !candidate.includes(dot)) return false;
+      }
+      if (a.pixPrice && fallback.includes(a.pixPrice)) {
+        const dot = a.pixPrice.replace(',', '.');
+        if (!candidate.includes(a.pixPrice) && !candidate.includes(dot)) return false;
+      }
+      if (a.paused && !/\b(?:pausad\w*|inativ\w*|ocult\w*|desativad\w*)\b/.test(norm)) {
+        return false;
+      }
+    }
+    if (['send_message', 'send_product', 'toggle_chat_ai'].includes(a.type) && a.targetName) {
+      const words = normalizeSearchText(a.targetName).split(/\s+/).filter(w => w.length >= 3 && !TARGET_FILLER_STOPWORDS.has(w));
+      const digits = String(a.phone || '').replace(/\D/g, '');
+      const hasName = words.length > 0 && words.some(w => norm.includes(w));
+      const hasDigits = digits.length >= 4 && candidate.replace(/\D/g, '').includes(digits.slice(-4));
+      if ((words.length > 0 || digits.length >= 4) && !hasName && !hasDigits) return false;
+    }
+  }
+
+  // 5. Preserve matched target names on inspect_status
+  const inspectedTargets = botOutcome?.inspectMeta?.targetCandidates;
+  if (botOutcome?.action === 'inspect_status' && Array.isArray(inspectedTargets) && inspectedTargets.length > 0) {
+    const mentionsAny = inspectedTargets.some(t => {
+      const words = normalizeSearchText(t?.name || '').split(/\s+/).filter(w => w.length >= 3 && !TARGET_FILLER_STOPWORDS.has(w));
+      const digits = String(t?.phone || '').replace(/\D/g, '');
+      return words.some(w => norm.includes(w)) || (digits.length >= 4 && candidate.replace(/\D/g, '').includes(digits.slice(-4)));
+    });
+    if (!mentionsAny) return false;
+  }
+
+  return true;
+}
+
+async function runClaraSynthesis({ apiKey, question, botOutcome, executedActions = [], ws = null, userId = '' }) {
+  const fallback = String(botOutcome?.replyToClara || '').trim();
+  const wa = ws ? isWhatsAppReady(ws, userId) : { ready: false, qrConnected: false, metaReady: false };
+  const botGlobalNow = ws
+    ? (ws.botPaused ? 'PAUSADO' : (ws.aiAttendant?.enabled === false ? 'IA_DESATIVADA' : 'ATIVO'))
+    : 'DESCONHECIDO';
+  const noEmoji = hasEmojiForbidden(ws?.business?.dontRules);
+
+  try {
+    const synthRes = await callGroqChat({
+      apiKey,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'Você é a Clara, assistente de confiança do dono no painel Eternity Arcana IA.',
+            'Responda em português do Brasil natural, direto e acolhedor (1 a 3 frases curtas, ou tópicos enxutos apenas se houver vários dados de status). Sem tom robótico e NUNCA retorne JSON.',
+            'REGRAS DE VERDADE ABSOLUTA:',
+            '- Use SOMENTE fatos reais do resultado verificado e das ações executadas; nunca invente IDs, telefones, preços, estoque ou prazos.',
+            '- Diferencie claramente BotGlobal (respostas automáticas gerais) de IA pausada em uma conversa específica.',
+            '- Preserve exatamente números de pedido (#N), valores em R$, contagens e nomes de contato/produto.',
+            '- Se notifyWhatsApp/resolve_pending tiver waSent:false, avise claramente que o WhatsApp NÃO foi notificado e diga o motivo.',
+            '- Se executedActions estiver vazio, nunca diga que enviou mensagem, cancelou pedido ou alterou algo.',
+            noEmoji ? '- NÃO use emojis.' : ''
+          ].filter(Boolean).join('\n')
+        },
+        {
+          role: 'user',
+          content: `Pedido do dono: "${question}"\nEstado real agora: BotGlobal=${botGlobalNow} | WhatsApp=${wa.ready ? (wa.qrConnected ? 'conectado (QR)' : 'conectado (Meta)') : 'desconectado'}\nResultado (${botOutcome.decision}): ${fallback}\nAções executadas: ${JSON.stringify(executedActions)}`
+        }
+      ],
+      temperature: 0.35,
+      maxTokens: 380
+    });
+    const cleaned = stripEmojisIfNeeded(String(synthRes?.text || '').trim(), noEmoji);
+    if (!isSynthesisFactuallySafe(cleaned, { botOutcome, executedActions, ws })) {
+      return fallback;
+    }
+    return cleaned;
+  } catch (_) {
+    return fallback;
+  }
+}
+
 async function runClaraCoordinator({
   userId,
   question,
@@ -2511,6 +2764,7 @@ async function runClaraCoordinator({
     throw new Error('Workspace não encontrado.');
   }
 
+  const limits = getClaraContextLimits();
   const snapshot = buildWorkspaceSnapshot(ws, userId, activeChatId);
   const pendingState = getPendingState(userId);
   const dialogTrace = [];
@@ -2548,13 +2802,13 @@ REGRAS CRÍTICAS:
 - Português do Brasil natural, curto e honesto. Nunca invente dados.
 
 ESTADO: WA=${snapshot.wa.ready ? `ON(${snapshot.wa.qrConnected ? 'QR' : 'Meta'}${snapshot.wa.phoneNumber ? ` +${snapshot.wa.phoneNumber}` : ''})` : 'OFF'} | BotGlobal=${snapshot.botPaused ? 'PAUSADO' : (snapshot.aiAttendantEnabled ? 'ATIVO' : 'IA_DESATIVADA')} (send_message funciona mesmo pausado)
-Produtos: ${snapshot.productsSummary.activeCount} ativos, ${snapshot.productsSummary.inactiveCount} paus., ${snapshot.productsSummary.unpricedCount} s/preço, ${snapshot.productsSummary.soldOutCount} esgot.${snapshot.productsSummary.sample.length ? ` | Ex: ${snapshot.productsSummary.sample.slice(0, 6).map(p => `${p.name}(R$${p.price || '?'})`).join(', ')}` : ''}
+Produtos: ${snapshot.productsSummary.activeCount} ativos, ${snapshot.productsSummary.inactiveCount} paus., ${snapshot.productsSummary.unpricedCount} s/preço, ${snapshot.productsSummary.soldOutCount} esgot.${snapshot.productsSummary.sample.length ? ` | Ex: ${snapshot.productsSummary.sample.slice(0, limits.productSample).map(p => `${p.name}(R$${p.price || '?'})`).join(', ')}` : ''}
 Clientes/Convênio: ${snapshot.clientsSummary.total}(${snapshot.clientsSummary.convenioActiveCount} at., ${snapshot.clientsSummary.convenioInactiveCount} inat.) | Dív:R$${formatBrMoneyShort(snapshot.clientsSummary.totalDebt)}${snapshot.clientsSummary.topDebtors.length ? ` | Top: ${snapshot.clientsSummary.topDebtors.slice(0, 4).map(d => `${d.name}(R$${formatBrMoneyShort(d.debtBalance)}${d.convenioActive ? '' : ',INAT'})`).join(', ')}` : ''}
-Memória(${snapshot.learnedFaqCount}): ${snapshot.learnedFaq.length ? snapshot.learnedFaq.slice(-15).map(m => `#${m.index} ${m.label}->${m.value}`).join(' | ') : '(vazia)'}
+Memória(${snapshot.learnedFaqCount}): ${snapshot.learnedFaq.length ? snapshot.learnedFaq.slice(-limits.faqLimit).map(m => `#${m.index} ${m.label}->${m.value}`).join(' | ') : '(vazia)'}
 Ignorados(${snapshot.ignoredPhonesCount}): ${snapshot.ignoredPhones.length ? snapshot.ignoredPhones.slice(0, 10).map(i => `${i.phone}${i.label ? `(${i.label})` : ''}`).join(', ') : '(nenhum)'}
 Pendências<12h(${snapshot.pendingChecks.length}): ${snapshot.pendingChecks.length ? snapshot.pendingChecks.map(p => `#${p.code}[${p.convId}] ${p.customerName}(${p.customerPhone}):"${p.itemName}"`).join(' | ') : '(nenhuma)'}
-Conversas(${snapshot.conversations.length}): ${snapshot.conversations.length ? snapshot.conversations.slice(0, 10).map(c => `[${c.id}]${c.isOpenInScreen ? '[ABERTA]' : ''} ${c.name}(${c.phone}) ${c.leadStatus}${c.aiPaused ? '[IA_CHAT_OFF]' : ''}${c.unreadCount ? `[${c.unreadCount}nl]` : ''}${c.hasPending ? `[PEND:${c.pendingItem}]` : ''}`).join(' ; ') : '(nenhuma)'}
-Pedidos(${snapshot.ordersCount}): ${snapshot.recentOrders.length ? snapshot.recentOrders.slice(0, 6).map(o => `#${String(o.num || 1).padStart(3, '0')} ${o.customer} R$${formatBrMoneyShort(o.total)}(${o.payment})[${o.status}]`).join(' ; ') : '(nenhum)'}${compactPending ? `\nPENDENTE: ${JSON.stringify(compactPending)}` : ''}
+Conversas(${snapshot.conversations.length}): ${snapshot.conversations.length ? snapshot.conversations.slice(0, limits.convLimit).map(c => `[${c.id}]${c.isOpenInScreen ? '[ABERTA]' : ''} ${c.name}(${c.phone}) ${c.leadStatus}${c.aiPaused ? '[IA_CHAT_OFF]' : ''}${c.unreadCount ? `[${c.unreadCount}nl]` : ''}${c.hasPending ? `[PEND:${c.pendingItem}]` : ''}`).join(' ; ') : '(nenhuma)'}
+Pedidos(${snapshot.ordersCount}): ${snapshot.recentOrders.length ? snapshot.recentOrders.slice(0, limits.orderLimit).map(o => `#${String(o.num || 1).padStart(3, '0')} ${o.customer} R$${formatBrMoneyShort(o.total)}(${o.payment})[${o.status}]`).join(' ; ') : '(nenhum)'}${compactPending ? `\nPENDENTE: ${JSON.stringify(compactPending)}` : ''}
 
 JSON EXATO:
 {"analysis":"","mode":"direct_answer|delegate_to_bot","answer":"","clearPending":false,"claraMessageToBot":"","botDirective":null|{"action":"","targetConvId":"","targetQuery":"","useActiveChat":false,"messageText":"","productId":"","productQuery":"","newPrice":"","newPixPrice":"","decision":"","price":"","answerText":"","createOrder":false,"qty":null,"paymentMethod":"","paused":null,"aiPaused":null,"learnedKind":"faq","learnedQuestion":"","learnedAnswer":"","learnedItem":"","learnedAvailable":null,"memoryIndex":null,"memoryId":"","memoryQuery":"","orderId":"","orderNumber":null,"orderStatus":"","notifyWhatsApp":false,"clientId":"","convenioActive":null}}`;
@@ -2565,7 +2819,7 @@ JSON EXATO:
       apiKey: ws.apiKeys?.groqKey,
       messages: [
         { role: 'system', content: claraSystemPrompt },
-        ...sanitizeHistory(history).slice(-8),
+        ...sanitizeHistory(history, limits.historyLimit),
         { role: 'user', content: String(question).trim() }
       ],
       temperature: 0.3,
@@ -2686,29 +2940,18 @@ JSON EXATO:
   executedActions = botOutcome.executedActions || [];
   setPendingState(userId, botOutcome.pendingStateUpdate || null);
 
-  // Step 3: Skip 3rd synthesis LLM call when output is already clear/deterministic (saves latency & Groq 429s)
+  // Step 3: Natural LLM synthesis with exact facts grounded & deterministic fallback on error/fact-drop
   let finalAnswer = botOutcome.replyToClara;
   if (!botOutcome.skipSynthesis) {
-    try {
-      const synthRes = await callGroqChat({
-        apiKey: ws.apiKeys?.groqKey,
-        messages: [
-          {
-            role: 'system',
-            content: 'Você é a Clara respondendo ao dono em português curto e direto (2–3 frases, sem inventar). Se executou, confirme dados reais; se "discuss", repasse as opções reais. Nunca diga que enviou no WhatsApp se executedActions estiver vazio.'
-          },
-          {
-            role: 'user',
-            content: `Dono: "${question}"\nBot(${botOutcome.decision}): "${botOutcome.replyToClara}"\nAções: ${JSON.stringify(executedActions)}`
-          }
-        ],
-        temperature: 0.3,
-        maxTokens: 350
-      });
-      finalAnswer = String(synthRes.text || '').trim() || botOutcome.replyToClara;
-    } catch (_) {
-      finalAnswer = botOutcome.replyToClara;
-    }
+    const freshWs = loadDB().workspaces?.[userId] || currentWs;
+    finalAnswer = await runClaraSynthesis({
+      apiKey: ws.apiKeys?.groqKey,
+      question,
+      botOutcome,
+      executedActions,
+      ws: freshWs,
+      userId
+    });
   }
 
   return {
@@ -2726,6 +2969,9 @@ module.exports = {
   findProductCandidates,
   buildWorkspaceSnapshot,
   buildPendingChecksList,
+  buildOrderStatusWhatsAppMessage,
+  getClaraContextLimits,
+  isSynthesisFactuallySafe,
   phonesMatchBR,
   isFreshAwaitingOwnerCheck,
   isLongOrSensitiveMessage

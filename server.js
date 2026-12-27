@@ -22,7 +22,13 @@ const {
   canSyncToSupabase,
   flushSupabaseSync
 } = require('./services/db');
-const { transcribeAudioBuffer, extractEntitiesFromMultimodal, findOrderItemCatalogMatch } = require('./services/aiEngine');
+const {
+  transcribeAudioBuffer,
+  extractEntitiesFromMultimodal,
+  findOrderItemCatalogMatch,
+  getPublicProviderSummary,
+  hasEmojiForbidden
+} = require('./services/aiEngine');
 const { runClaraCoordinator } = require('./services/claraAgent');
 const { checkN8nHealth, dispatchN8nEvent, validateWebhookUrl } = require('./services/n8nBridge');
 const {
@@ -160,11 +166,17 @@ function sanitizeWorkspaceForClient(ws) {
     ...rawApiKeys,
     hasGroqKey: Boolean(rawApiKeys.groqKey && String(rawApiKeys.groqKey).trim()),
     groqKeyHint: maskSecretHint(rawApiKeys.groqKey),
+    hasGeminiKey: Boolean(rawApiKeys.geminiKey && String(rawApiKeys.geminiKey).trim()),
+    geminiKeyHint: maskSecretHint(rawApiKeys.geminiKey),
+    hasOpenaiKey: Boolean(rawApiKeys.openaiKey && String(rawApiKeys.openaiKey).trim()),
+    openaiKeyHint: maskSecretHint(rawApiKeys.openaiKey),
     personalApiKeys: Array.isArray(rawApiKeys.personalApiKeys)
       ? rawApiKeys.personalApiKeys.map(sanitizeApiKeyEntry).filter(Boolean)
       : []
   };
   delete safeApiKeys.groqKey;
+  delete safeApiKeys.geminiKey;
+  delete safeApiKeys.openaiKey;
 
   const safeWa = {
     ...rawWa,
@@ -716,6 +728,7 @@ app.get('/api/health', async (req, res) => {
       webhookEndpoint: `${stripeCfg.baseUrl}/api/webhook/stripe`
     },
     n8nOnline: n8n.online,
+    aiProviders: getPublicProviderSummary(),
     timestamp: new Date().toISOString()
   });
 });
@@ -3597,7 +3610,11 @@ app.post('/api/ai-register/commit', authMiddleware, async (req, res) => {
    ========================================================================= */
 const VALID_ORDER_STATUSES = ['novo', 'preparando', 'saiu_entrega', 'concluido', 'cancelado'];
 
-function buildOrderStatusWhatsAppMessage(ws, ord) {
+function buildOrderStatusWhatsAppMessage(ws, ord, opts = {}) {
+  const noEmoji = opts && typeof opts.noEmoji === 'boolean'
+    ? opts.noEmoji
+    : hasEmojiForbidden(ws?.business?.dontRules);
+  const e = (icon) => (noEmoji ? '' : `${icon} `);
   const numStr = `#${String(ord.orderNumber || 1).padStart(3, '0')}`;
   const bizName = ws.business?.name || 'nosso atendimento';
   const itemsText = (ord.items || []).map(it => {
@@ -3607,21 +3624,21 @@ function buildOrderStatusWhatsAppMessage(ws, ord) {
   const totalStr = Number(ord.total || 0).toFixed(2).replace('.', ',');
 
   const statusHeadlines = {
-    novo: `Oi *${ord.customerName}*! ✅ Recebemos o seu pedido *${numStr}* na *${bizName}*!`,
-    preparando: `Oi *${ord.customerName}*! 🍳 Seu pedido *${numStr}* já está sendo *preparado* aqui na *${bizName}*!`,
-    saiu_entrega: `Oi *${ord.customerName}*! 🛵 Boa notícia: seu pedido *${numStr}* acabou de *sair para entrega*!`,
-    concluido: `Oi *${ord.customerName}*! 💚 Seu pedido *${numStr}* foi *concluído*! Muito obrigado pela preferência na *${bizName}*!`,
+    novo: `Oi *${ord.customerName}*! ${e('✅')}Recebemos o seu pedido *${numStr}* na *${bizName}*!`,
+    preparando: `Oi *${ord.customerName}*! ${e('🍳')}Seu pedido *${numStr}* já está sendo *preparado* aqui na *${bizName}*!`,
+    saiu_entrega: `Oi *${ord.customerName}*! ${e('🛵')}Boa notícia: seu pedido *${numStr}* acabou de *sair para entrega*!`,
+    concluido: `Oi *${ord.customerName}*! ${e('💚')}Seu pedido *${numStr}* foi *concluído*! Muito obrigado pela preferência na *${bizName}*!`,
     cancelado: `Oi *${ord.customerName}*! Informamos que o pedido *${numStr}* na *${bizName}* foi cancelado. Se precisar de algo, estamos à disposição!`
   };
 
   const lines = [statusHeadlines[ord.status] || statusHeadlines.novo];
   if (itemsText) lines.push('', itemsText);
-  lines.push('', `💰 *Total:* ${ord.pricePending && Number(ord.total || 0) <= 0 ? 'Valor a confirmar' : `R$ ${totalStr}`} (${ord.paymentMethod || 'A combinar'})`);
+  lines.push('', `${e('💰')}*Total:* ${ord.pricePending && Number(ord.total || 0) <= 0 ? 'Valor a confirmar' : `R$ ${totalStr}`} (${ord.paymentMethod || 'A combinar'})`);
   if (isConvenioPayment(ord.paymentMethod)) {
     const holder = ord.convenioClientName || extractConvenioAccountName(ord.notes || '') || ord.customerName;
-    lines.push(`📒 *Convênio (Marcar):* registrado no débito da conta de *${holder}*.`);
+    lines.push(`${e('📒')}*Convênio (Marcar):* registrado no débito da conta de *${holder}*.`);
   }
-  if (ord.deliveryAddress) lines.push(`📍 *Entrega:* ${ord.deliveryAddress}`);
+  if (ord.deliveryAddress) lines.push(`${e('📍')}*Entrega:* ${ord.deliveryAddress}`);
   return lines.join('\n');
 }
 
