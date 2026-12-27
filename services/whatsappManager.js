@@ -11,9 +11,16 @@ const {
   isSuspiciousStockItemLabel,
   parseMoneyVal,
   canonicalizeQueryTokens,
-  getDistinctiveQueryTokens,
-  normalizeSearchText
+  getDistinctiveQueryTokens
 } = catalogSearch;
+const {
+  hasEmojiForbidden,
+  phonesMatchBR,
+  GROUPED_PHOTO_PROMISE_RE,
+  stripEmojisPreserveLines,
+  normalizeSearchText,
+  fuzzyTokenMatch
+} = require('./textMatcher');
 const { dispatchN8nEvent } = require('./n8nBridge');
 const { canonicalizePaymentMethod, isConvenioPayment, syncOrderConvenioDebt } = require('./convenioHelper');
 const { computeAccessStatus } = require('./accessControl');
@@ -270,7 +277,7 @@ function isOrderCorrectionOrCancelMsg(raw = '') {
   if (/\b(?:tira\s+(?:a\s+)?duvida|tira\s+gosto)\b/.test(norm) && !/\b(?:cancela|cancelar|deixa\s+quieto|mudei\s+de\s+ideia|na\s+verdade|na\s+vdd)\b/.test(norm)) {
     return false;
   }
-  if (/\b(?:nao|n)\s+esquece\b/.test(norm) && !/\b(?:cancela|cancelar|deixa\s+quieto|mudei\s+de\s+ideia)\b/.test(norm)) {
+  if (/\b(?:nao|n|num|nn|naum)\s+esquece\b/.test(norm) && !/\b(?:cancela|cancelar|deixa\s+quieto|mudei\s+de\s+ideia)\b/.test(norm)) {
     return false;
   }
   if (typeof catalogSearch.isOrderCorrectionOrCancelCue === 'function' && catalogSearch.isOrderCorrectionOrCancelCue(trimmed)) {
@@ -279,7 +286,7 @@ function isOrderCorrectionOrCancelMsg(raw = '') {
   if (/\b(?:deixa\s+quieto|deixa\s+pra\s+la|deixa\s+estar|mudei\s+de\s+ideia|cancela|cancelar|nao\s+quero\s+mais|n\s+quero\s+mais|desisti|desisto)\b/.test(norm)) {
     return true;
   }
-  if (/(?<!nao\s)(?<!n\s)\besquece\b|\besqueca\b/.test(norm)) {
+  if (/(?<!nao\s)(?<!n\s)(?<!num\s)(?<!nn\s)(?<!naum\s)\besquece\b|(?<!nao\s)(?<!n\s)(?<!num\s)(?<!nn\s)(?<!naum\s)\besqueca\b/.test(norm)) {
     return true;
   }
   if (/\b(?:na\s+verdade|na\s+vdd|remove\s+(?:a|o|as|os|isso|essa|esse)|troca\s+(?:por|pela|pelo|a|o)|muda\s+(?:pra|para|a|o)|bota\s+so|poe\s+so|coloca\s+so|deixa\s+so)\b/.test(norm)) {
@@ -507,20 +514,6 @@ function buildBrazilPhoneCandidates(raw = '') {
     candidates.add(digits.slice(0, 4) + '9' + digits.slice(4)); // 13-digit variant
   }
   return Array.from(candidates);
-}
-
-function phonesMatchBR(a = '', b = '') {
-  const rawA = String(a || '').trim();
-  const rawB = String(b || '').trim();
-  if (!rawA || !rawB) return false;
-  if (rawA.toLowerCase().endsWith('@lid') || rawB.toLowerCase().endsWith('@lid')) return false;
-  const candA = buildBrazilPhoneCandidates(rawA);
-  const candB = buildBrazilPhoneCandidates(rawB);
-  if (candA.length === 0 || candB.length === 0) return false;
-  // Require DDD + local number (at least 10 digits) to avoid cross-DDD or short-tail collisions
-  if (candA[0].length < 10 || candB[0].length < 10) return false;
-  const setB = new Set(candB);
-  return candA.some(c => setB.has(c));
 }
 
 function isPhoneIgnored(ws, rawPhoneOrJid = '') {
@@ -870,6 +863,60 @@ function normalizeLearnedKey(str = '') {
     .trim();
 }
 
+const LEARNED_STOPWORDS = new Set([
+  'o', 'a', 'os', 'as', 'um', 'uma', 'uns', 'umas', 'de', 'da', 'do', 'das', 'dos',
+  'em', 'no', 'na', 'nos', 'nas', 'e', 'ou', 'se', 'que', 'vc', 'vcs', 'voce', 'voces',
+  'me', 'te', 'por', 'pra', 'pro', 'para', 'ao', 'aos', 'com', 'sem', 'eh', 'ta', 'tem'
+]);
+
+function isMediaPlaceholderAnswer(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  const stripped = stripEmojisPreserveLines(s).replace(/^[\[\(\s]+|[\]\)\s]+$/g, '').trim();
+  if (!stripped) return true;
+  const norm = normalizeLearnedKey(stripped);
+  if (!norm) return true;
+  if (/^(?:audio|foto|imagem|video|figurinha|sticker|documento|midia|mensagem\s+de\s+(?:voz|audio|midia)|voice\s+note)$/.test(norm)) {
+    return true;
+  }
+  if (/^(?:audio|foto|imagem|video|figurinha|sticker|documento)\s+(?:recebid[oa]|enviad[oa])(?:\s+nao\s+transcrit[oa].*)?$/.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function getLearnedContentTokens(normKey = '') {
+  return Array.from(new Set(
+    String(normKey || '')
+      .split(' ')
+      .filter(t => t.length >= 3 && !LEARNED_STOPWORDS.has(t))
+  ));
+}
+
+function areLearnedKeysEquivalent(keyA = '', keyB = '') {
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+  const toksA = getLearnedContentTokens(keyA);
+  const toksB = getLearnedContentTokens(keyB);
+  if (toksA.length === 0 || toksB.length === 0) return false;
+  if (toksA.length !== toksB.length) return false;
+
+  const used = new Set();
+  for (const ta of toksA) {
+    let matchedIdx = -1;
+    for (let i = 0; i < toksB.length; i++) {
+      if (used.has(i)) continue;
+      if (ta === toksB[i] || fuzzyTokenMatch(ta, toksB[i])) {
+        matchedIdx = i;
+        break;
+      }
+    }
+    if (matchedIdx < 0) return false;
+    used.add(matchedIdx);
+  }
+  return true;
+}
+
 function saveLearnedKnowledge(ws, { kind = 'faq', q = '', a = '', itemName = '', available = null, price = '' }) {
   if (!ws.business || typeof ws.business !== 'object') ws.business = {};
   if (!Array.isArray(ws.business.learnedFaq)) ws.business.learnedFaq = [];
@@ -877,13 +924,23 @@ function saveLearnedKnowledge(ws, { kind = 'faq', q = '', a = '', itemName = '',
   const question = String(q || itemName || '').trim().slice(0, 240);
   const cleanItem = String(itemName || '').trim().slice(0, 120);
   if (!answer && available === null) return null;
+  if (kind !== 'stock' && isMediaPlaceholderAnswer(answer)) return null;
+  if (kind === 'stock' && answer && isMediaPlaceholderAnswer(answer)) return null;
 
   const keyNorm = normalizeLearnedKey(kind === 'stock' ? (cleanItem || question) : question);
   if (!keyNorm) return null;
 
-  const existingIdx = ws.business.learnedFaq.findIndex(it =>
+  let existingIdx = ws.business.learnedFaq.findIndex(it =>
     it && it.kind === kind && normalizeLearnedKey(kind === 'stock' ? (it.itemName || it.q) : it.q) === keyNorm
   );
+  if (existingIdx < 0) {
+    existingIdx = ws.business.learnedFaq.findIndex(it =>
+      it && it.kind === kind && areLearnedKeysEquivalent(
+        normalizeLearnedKey(kind === 'stock' ? (it.itemName || it.q) : it.q),
+        keyNorm
+      )
+    );
+  }
   const entry = {
     id: existingIdx >= 0 ? ws.business.learnedFaq[existingIdx].id : `lrn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
     kind,
@@ -1410,32 +1467,43 @@ async function runProcessIncomingMessage({
 
     if (recentOpen && (det.isUpdateToOpenOrder || det.items.length === 0)) {
       if (det.items.length > 0) {
-        if (!Array.isArray(recentOpen.items)) recentOpen.items = [];
-        for (const it of det.items) {
-          const itNormName = normalizeSearchText(it.product || '');
-          const existingIt = recentOpen.items.find(x =>
-            (it.productId && x.productId && x.productId === it.productId) ||
-            (itNormName && normalizeSearchText(x.product || '') === itNormName)
-          );
-          if (existingIt) {
-            const nextQty = Number(it.qty || existingIt.qty || 1);
-            const existingUnitVal = parseMoneyVal(existingIt.unitPrice);
-            const incomingUnitVal = parseMoneyVal(it.unitPrice);
-            existingIt.qty = nextQty;
-            if (it.productId && !existingIt.productId) existingIt.productId = it.productId;
-            if (incomingUnitVal > 0) {
-              existingIt.unitPrice = it.unitPrice;
-              existingIt.pricePending = false;
-              existingIt.subtotal = Number((incomingUnitVal * nextQty).toFixed(2));
-            } else if (existingUnitVal > 0) {
-              // NEVER overwrite a real unitPrice with '0,00'
-              existingIt.subtotal = Number((existingUnitVal * nextQty).toFixed(2));
+        if (det.replaceItems === true) {
+          recentOpen.items = det.items.map(it => {
+            const nextQty = Number(it.qty || 1);
+            const unitVal = parseMoneyVal(it.unitPrice);
+            const subtotal = unitVal > 0
+              ? Number((unitVal * nextQty).toFixed(2))
+              : Number(it.subtotal || 0);
+            return { ...it, qty: nextQty, subtotal };
+          });
+        } else {
+          if (!Array.isArray(recentOpen.items)) recentOpen.items = [];
+          for (const it of det.items) {
+            const itNormName = normalizeSearchText(it.product || '');
+            const existingIt = recentOpen.items.find(x =>
+              (it.productId && x.productId && x.productId === it.productId) ||
+              (itNormName && normalizeSearchText(x.product || '') === itNormName)
+            );
+            if (existingIt) {
+              const nextQty = Number(it.qty || existingIt.qty || 1);
+              const existingUnitVal = parseMoneyVal(existingIt.unitPrice);
+              const incomingUnitVal = parseMoneyVal(it.unitPrice);
+              existingIt.qty = nextQty;
+              if (it.productId && !existingIt.productId) existingIt.productId = it.productId;
+              if (incomingUnitVal > 0) {
+                existingIt.unitPrice = it.unitPrice;
+                existingIt.pricePending = false;
+                existingIt.subtotal = Number((incomingUnitVal * nextQty).toFixed(2));
+              } else if (existingUnitVal > 0) {
+                // NEVER overwrite a real unitPrice with '0,00'
+                existingIt.subtotal = Number((existingUnitVal * nextQty).toFixed(2));
+              } else {
+                existingIt.subtotal = Number(it.subtotal || existingIt.subtotal || 0);
+                if (it.pricePending) existingIt.pricePending = true;
+              }
             } else {
-              existingIt.subtotal = Number(it.subtotal || existingIt.subtotal || 0);
-              if (it.pricePending) existingIt.pricePending = true;
+              recentOpen.items.push(it);
             }
-          } else {
-            recentOpen.items.push(it);
           }
         }
         recentOpen.total = Number(
@@ -1579,8 +1647,9 @@ async function runProcessIncomingMessage({
 
   if (interestTargets.length > 0) {
     for (const target of interestTargets) {
+      const normTargetName = normalizeSearchText(target.name || '');
       const matchedProd = (ws.products || []).find(
-        p => (target.id && p.id === target.id) || (p.name && target.name && p.name.toLowerCase().includes(target.name.toLowerCase()))
+        p => (target.id && p.id === target.id) || (p.name && normTargetName && normalizeSearchText(p.name).includes(normTargetName))
       );
       if (matchedProd && !isSimulation) {
         matchedProd.interestCount = Number(matchedProd.interestCount || 0) + 1;
@@ -1692,26 +1761,6 @@ async function runProcessIncomingMessage({
   return aiResult;
 }
 
-function hasEmojiForbidden(dontRules = '') {
-  const raw = String(dontRules || '');
-  if (!raw.trim()) return false;
-  return raw
-    .split(/[\r\n.;]+/)
-    .some(clause => {
-      const norm = normalizeSearchText(clause);
-      return Boolean(norm) && /\b(nao|n|sem|nunca|evit\w*|proibid\w*|zero|jamais)\b.{0,30}\bemoj/.test(norm);
-    });
-}
-
-function stripEmojis(text = '') {
-  return String(text || '')
-    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]+/gu, '')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/ +\n/g, '\n')
-    .replace(/\n +/g, '\n')
-    .trim();
-}
-
 async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult, { onLastSent, noEmoji = false } = {}) {
   const sentIds = [];
   const notifyLastSent = (info) => {
@@ -1720,7 +1769,7 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
     }
   };
   const effectiveNoEmoji = Boolean(noEmoji || aiResult?.noEmoji);
-  const safeReplyText = effectiveNoEmoji ? stripEmojis(replyText) : replyText;
+  const safeReplyText = effectiveNoEmoji ? stripEmojisPreserveLines(replyText) : replyText;
   const isSuppressedIntent = MEDIA_SUPPRESSED_INTENTS.has(aiResult?.intentType) || Boolean(aiResult?.createdOrder);
   const matched = Array.isArray(aiResult?.matchedProducts) ? aiResult.matchedProducts : [];
 
@@ -1755,7 +1804,7 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
     aiResult?.isGroupedList === true ||
     ['category_list', 'brand_list'].includes(aiResult?.queryIntent) ||
     (Number(aiResult?.maxMediaCount) > 3) ||
-    (uniqueCount >= 4 && /foto de cada item|cada op[cç][aã]o|todas as fotos|em ordem logo abaixo/i.test(String(replyText || '')));
+    (uniqueCount >= 4 && GROUPED_PHOTO_PROMISE_RE.test(String(replyText || '')));
   const maxMediaCount = isGroupedList
     ? Math.min(10, Math.max(3, Number(aiResult?.maxMediaCount) || 10))
     : 3;
@@ -1793,7 +1842,7 @@ async function sendAiReplyWithProductMedia(sock, remoteJid, replyText, aiResult,
     try {
       await new Promise(r => setTimeout(r, 300));
       const rawCaption = formatProductCardCaption(item.product, { noEmoji: effectiveNoEmoji });
-      const caption = effectiveNoEmoji ? stripEmojis(rawCaption) : rawCaption;
+      const caption = effectiveNoEmoji ? stripEmojisPreserveLines(rawCaption) : rawCaption;
       const imgInfo = await sock.sendMessage(remoteJid, {
         image: fs.readFileSync(item.filePath),
         caption
@@ -2258,7 +2307,9 @@ async function startQrSession(userId, forceReset = false, { reconnectAttempt = 0
                   buffer: audioBuffer,
                   filename: `wa_${Date.now()}.ogg`,
                   mimeType: details.audioMessage.mimetype || 'audio/ogg',
-                  apiKey: ws.apiKeys?.groqKey
+                  apiKey: ws.apiKeys?.groqKey,
+                  products: ws.products,
+                  businessName: ws.business?.name
                 }) || '').trim();
               } catch (audioErr) {
                 console.warn('[Audio Transcribe Error]:', audioErr.message);
@@ -2912,9 +2963,13 @@ function parseOwnerStockReply(rawText = '') {
     .trim();
   if (!norm) return { decision: 'unknown', price: '' };
 
-  // Deferral / uncertainty guard FIRST (prevents "não sei" / "vou ver" from becoming available/unavailable)
-  const isUncertainOrDeferred = /\b(nao\s+sei|nao\s+tenho\s+certeza|ainda\s+nao\s+(?:vi|sei|olhei|conferi)|vou\s+(?:ver|checar|conferir|olhar)|deixa\s+eu\s+ver|ja\s+(?:vejo|olho|confiro|te\s+falo|retorno)|depois\s+(?:vejo|olho|confiro|te\s+falo)|espera|aguarda|um\s+momento|talvez|acho\s+que)\b/.test(norm);
+  // Deferral / uncertainty guard FIRST (prevents "não sei" / "n sei" / "vou ver" from becoming available/unavailable)
+  const isUncertainOrDeferred = /\b((?:nao|n|num|nn|naum)\s+sei|(?:nao|n|num|nn|naum)\s+tenho\s+certeza|ainda\s+(?:nao|n|num|nn|naum)\s+(?:vi|sei|olhei|conferi)|vou\s+(?:ver|checar|conferir|olhar)|deixa\s+eu\s+ver|ja\s+(?:vejo|olho|confiro|te\s+falo|retorno)|depois\s+(?:vejo|olho|confiro|te\s+falo)|espera|aguarda|um\s+momento|talvez|acho\s+que)\b/.test(norm);
   if (isUncertainOrDeferred) return { decision: 'unknown', price: '' };
+
+  // Negation check BEFORE positive check (prevents "n tenho" / "num tenho" / "tenho n" from inverting to available!)
+  const isNegative = /^(?:nao|n|num|nn|naum)[.!?,\s]*$|\b(?:nao|n|num|nn|naum)\s+(?:tenho|temos|tnho|tenhu|temo|tn|tem|ta|esta|trabalh\w*|vendo|vendemos|sobrou|disponiv\w*|mais|achei|encontrei|vai\s+ter|teremos)\b|\b(?:nao|naum)\b(?!\s+(?:sei|pausa\w*|para\w*|deslig\w*|manda\w*|envi\w*|esquec\w*|liga\w*|ativ\w*|retom\w*|despaus\w*|quero\s+pausar)\b)|\b(?:tenho|temos|tnho|tenhu|temo|tem)\s+(?:nao|n|num|nn|naum)\b|\b(?:sem\s+estoque|s\/\s*estoque|acabou|acabo|esgotado|esgotdo|esgotou|em\s+falta|falta|faltando|indisponivel|indisponivl|negativo|zerado|zero\s+estoque)\b/.test(norm);
+  if (isNegative) return { decision: 'unavailable', price: '' };
 
   // Mask out volumes, weights, dimensions, clock times, durations, and unit quantities before price parsing
   const priceScanTxt = txt
@@ -2922,8 +2977,12 @@ function parseOwnerStockReply(rawText = '') {
     .replace(/\b\d{1,2}h\d{0,2}\b/gi, ' ')
     .replace(/\b\d+(?:[.,]\d+)?\s*(?:ml|lt|lts|litros?|l|gr|kgs?|kg|mg|g|cm|mm|mts?|m2|m3|m|oz|cl)\b/gi, ' ')
     .replace(/\b\d+(?:[.,]\d+)?\s*(?:mins?|minutos?|hrs?|horas?|segs?|segundos?|dias?|semanas?|sem|mes(?:es)?|h)\b/gi, ' ')
-    .replace(/\b\d+(?:[.,]\d+)?\s*(?:un(?:d|id|idades?)?|cxs?|caixas?|fds?|fardos?|pct|pacotes?|packs?|garrafas?|latas?|latao|lat[oõ]es|gal[aã]o|gal[oõ]es|botij[aã]o|botij[oõ]es|pe[cç]as?|pares?|kits?|combos?|x)\b/gi, ' ')
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:un(?:ds?|idd?s?|idades?)?|cxs?|caix(?:a|inha)s?|fds?|fard(?:o|inho)s?|frds?|pcts?|pacot(?:e|inho)s?|packs?|pcks?|garraf(?:a|inha)s?|lat(?:a|inha)s?|latao|lat[oõ]es|gal[aã]o|gal[oõ]es|botij[aã]o|botij[oõ]es|pe[cç]as?|pares?|kits?|combos?|x)\b/gi, ' ')
     .replace(/\bx\s*\d+\b/gi, ' ');
+  const priceScanNorm = priceScanTxt
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
 
   let price = '';
   let hasCurrencyPrice = false;
@@ -2937,14 +2996,14 @@ function parseOwnerStockReply(rawText = '') {
     return false;
   };
 
-  // 1. Explicit R$ currency (supports "R$ 1.250,00", "R$ 15", "R$12,50")
-  const rMatch = priceScanTxt.match(/r\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i);
+  // 1. Explicit R$ (or typo "R2,50" / "R 15")
+  const rMatch = priceScanTxt.match(/\br\$?\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?=$|[^\d.,a-zA-Z])/i);
   if (rMatch) {
     assignPrice(rMatch[1], true);
   }
   // 2. Explicit "reais" / "real"
   if (!price) {
-    const reaisMatch = priceScanTxt.match(/(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*rea(?:l|is)\b/i);
+    const reaisMatch = priceScanNorm.match(/(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*rea(?:l|is)\b/);
     if (reaisMatch) assignPrice(reaisMatch[1], true);
   }
   // 3. Formatted BRL decimals / thousands ("1.250,00", "15,50", "15.50") not attached to letters
@@ -2952,45 +3011,55 @@ function parseOwnerStockReply(rawText = '') {
     const brlDecMatch = priceScanTxt.match(/(?:^|[^\d.,a-zA-Z])(\d{1,3}(?:\.\d{3})+,\d{1,2}|\d{1,6},\d{1,2}|\d{1,6}\.\d{2})(?=$|[^\d.,a-zA-Z])/);
     if (brlDecMatch) assignPrice(brlDecMatch[1], true);
   }
-  // 4. Price keywords + number ("por 15", "sai a 20", "valor 1250")
+  // 4. Price keywords + number ("por 15", "por prço 15", "por vlor 12", "tá 15", "fica 15", "é 15", "p/ 15", "a 15")
   if (!price) {
-    const kwMatch = priceScanTxt.match(/\b(?:por|sai|valor|custa|preco|pre[cç]o|fica)\s+(?:a\s+|de\s+|uns?\s+)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?=$|[^\d.,a-zA-Z])/i);
-    if (kwMatch) assignPrice(kwMatch[1], false);
+    const kwMatch = priceScanNorm.match(/(?:\b(?:por|sai|valor|vlor|vlr|custa|preco|precos|prco|fica|ta|e|a)\s+|\bp\/\s*)(?:a\s+|de\s+|por\s+|uns?\s+|(?:valor|vlor|vlr|preco|prco)\s+)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?=$|[^\d.,a-zA-Z])/);
+    if (kwMatch) {
+      const strongPriceCue = /\b(?:ta|fica|e|custa|sai|valor|vlor|vlr|preco|precos|prco)\s+(?:a\s+|de\s+|por\s+|uns?\s+)?\d|\bp\/\s*\d/.test(priceScanNorm);
+      assignPrice(kwMatch[1], strongPriceCue);
+    }
   }
-  // 5. Affirmative word directly followed by bare integer price ("SIM 15", "temos 20")
+  // 5. Affirmative word followed by space/comma/colon/dash and bare integer price ("SIM 15", "sim, 15", "tenhu 12")
   if (!price) {
-    const simNumMatch = priceScanTxt.match(/\b(?:sim|temos|tenho|dispon[ií]vel)\s+(\d{1,3}(?:\.\d{3})*|\d{1,5})(?=$|[^\d.,a-zA-Z])/i);
+    const simNumMatch = priceScanNorm.match(/\b(?:simm?|s|tem\s+sim|tem|temos?|tenh[ou]|tnho|tn|disponivel|disponivl)[\s,:;\-]+(\d{1,3}(?:\.\d{3})*|\d{1,5})(?=$|[^\d.,a-zA-Z])/);
     if (simNumMatch) assignPrice(simNumMatch[1], false);
   }
 
-  const isNegative = /\b(nao|n\s+tem|nao\s+tem|nao\s+temos|sem\s+estoque|acabou|esgotado|esgotou|em\s+falta|indisponivel|negativo|nao\s+trabalha|nao\s+trabalho|nao\s+vendo)\b/.test(norm);
-  const isPositive = /\b(sim|temos|tenho|disponivel|tem\s+sim|pode\s+vender|pode\s+fechar|pode\s+mandar)\b/.test(norm);
+  const isPositive = /\b(?:simm?|temos?|tenho|tenhu|tnho|temo|tn|tem|disponivel|disponivl|tem\s+sim|pode\s+vender|pode\s+fechar|pode\s+mandar)\b|(?<!\w)s(?!\/|\w)/.test(norm);
 
-  if (isNegative) return { decision: 'unavailable', price: '' };
   if (isPositive || (hasCurrencyPrice && norm.length <= 28)) return { decision: 'available', price };
   return { decision: 'unknown', price: '' };
 }
 
+const GENERIC_BRAND_SKIP_RE = /^(?:outros?|agua|cerveja|refrigerante|refri|gas|energetico|suco|kit|combo|pack|fardo|caixa|garrafa|lata|latao|litrao)$/i;
+
 function summarizeActiveCatalogBrands(ws, maxBrands = 8) {
-  const knownBrands = [
-    'Skol', 'Antarctica', 'Brahma', 'Heineken', 'Amstel',
-    'Coca-Cola', 'Fanta', 'Ecobier', 'Kaiser', 'Guaraná Antarctica'
-  ];
-  const activeNames = (ws.products || [])
-    .filter(p => p && p.active !== false)
-    .map(p => String(p.name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+  const activeProducts = (ws.products || []).filter(p => p && p.active !== false);
+  if (activeProducts.length === 0) return '';
 
-  const found = knownBrands.filter(b => {
-    const key = b.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace('antarctica', 'antart').replace('coca-cola', 'coca').replace('guarana antart', 'guarana');
-    return activeNames.some(n => n.includes(key) || (key === 'antart' && n.includes('antarct')));
-  });
-  if (found.length > 0) return found.slice(0, maxBrands).join(', ');
+  const counts = new Map();
+  if (typeof catalogSearch.detectDisplayBrand === 'function') {
+    for (const p of activeProducts) {
+      const brand = String(catalogSearch.detectDisplayBrand(p) || '').trim();
+      const brandNorm = normalizeSearchText(brand);
+      if (!brand || GENERIC_BRAND_SKIP_RE.test(brandNorm)) continue;
+      counts.set(brand, (counts.get(brand) || 0) + 1);
+    }
+  }
 
-  const sample = (ws.products || [])
-    .filter(p => p && p.active !== false)
+  if (counts.size > 0) {
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR'))
+      .slice(0, maxBrands)
+      .map(([brand]) => brand)
+      .join(', ');
+  }
+
+  return activeProducts
     .slice(0, 5)
-    .map(p => p.name);
-  return sample.join(', ');
+    .map(p => String(p.name || '').trim())
+    .filter(Boolean)
+    .join(', ');
 }
 
 function formatBrPriceStr(raw = '') {
@@ -3244,17 +3313,38 @@ async function handleOwnerWhatsAppMessage({ userId, text = '', quotedMsgId = '' 
   if (!Array.isArray(ws.business.learnedFaq)) ws.business.learnedFaq = [];
 
   // 1. Owner commands directly via WhatsApp (zero panel needed!)
-  if (['pausar', 'pausar bot', 'pause'].includes(norm)) {
+  const PAUSE_COMMANDS = new Set([
+    'pausar', 'pausar bot', 'pausar o bot', 'pause', 'pausa', 'pausaa',
+    'pausa bot', 'pausa o bot', 'paus', 'para o bot', 'parar o bot',
+    'desliga o bot', 'desligar o bot'
+  ]);
+  const RESUME_COMMANDS = new Set([
+    'retomar', 'retoma', 'retomar bot', 'retomar o bot', 'retoma bot', 'retoma o bot',
+    'ativar bot', 'ativar o bot', 'ativar', 'ativa', 'ativa o bot',
+    'despausar', 'despausa', 'despausar bot', 'despausar o bot', 'despausa bot', 'despausa o bot',
+    'voltar', 'volta', 'volta o bot', 'liga', 'ligar', 'liga bot', 'liga o bot', 'ligar o bot',
+    'resume'
+  ]);
+  const MEMORY_COMMANDS = new Set([
+    'memoria', 'memorias', 'memora', 'memoras',
+    'ver memoria', 'ver memorias', 'aprendidos',
+    'listar memoria', 'listar memorias', 'faq'
+  ]);
+
+  if (/^(?:nao|n|num|nn|naum)\s+(?:pausa\w*|para\w*|deslig\w*|retom\w*|ativ\w*|despaus\w*|lig\w*)(?:\s+(?:o\s+)?bot)?$/.test(norm)) {
+    return { handled: true, command: 'bot_command_negated', ackText: '👍 Beleza, mantive o status atual do bot sem alterações.' };
+  }
+  if (PAUSE_COMMANDS.has(norm)) {
     ws.botPaused = true;
     saveDB(db);
     return { handled: true, command: 'pause', ackText: '⏸️ Bot *PAUSADO*! As mensagens não serão respondidas automaticamente até você enviar *retomar*.' };
   }
-  if (['retomar', 'ativar bot', 'ativar', 'despausar', 'voltar'].includes(norm)) {
+  if (RESUME_COMMANDS.has(norm)) {
     ws.botPaused = false;
     saveDB(db);
     return { handled: true, command: 'resume', ackText: '▶️ Bot *ATIVO* novamente! Já estou atendendo os clientes.' };
   }
-  if (['memoria', 'ver memoria', 'aprendidos', 'listar memoria', 'faq'].includes(norm)) {
+  if (MEMORY_COMMANDS.has(norm)) {
     const items = ws.business.learnedFaq;
     if (items.length === 0) {
       return { handled: true, command: 'list_memory', ackText: '🧠 Sua memória aprendida ainda está vazia.\nQuando você responder dúvidas que eu te enviar (ou mandar *aprender: pergunta = resposta*), salvo aqui!' };
@@ -3268,7 +3358,7 @@ async function handleOwnerWhatsAppMessage({ userId, text = '', quotedMsgId = '' 
     });
     return { handled: true, command: 'list_memory', ackText: `🧠 *Memória aprendida (${items.length}):*\n\n${lines.join('\n')}\n\nPara remover: *esquecer 1*` };
   }
-  const forgetMatch = raw.match(/^(?:esquecer|apagar|remover)\s+#?(\d+)$/i);
+  const forgetMatch = raw.match(/^(?:esquecer|esquec|esqecer|esqueser|esqueci|apagar|apaga|remover|remove|rm|deletar|deleta)\s+#?\s*(\d+)$/i);
   if (forgetMatch) {
     const idx = parseInt(forgetMatch[1], 10) - 1;
     if (idx < 0 || idx >= ws.business.learnedFaq.length) {
@@ -3278,15 +3368,20 @@ async function handleOwnerWhatsAppMessage({ userId, text = '', quotedMsgId = '' 
     saveDB(db);
     return { handled: true, command: 'forget', ackText: `🗑️ Esqueci *${removed.itemName || removed.q}*! Da próxima vez te pergunto de novo.` };
   }
-  const learnMatch = raw.match(/^(?:aprender|salvar|lembrar)\s*[:=]\s*([\s\S]+)$/i);
+  const learnMatch =
+    raw.match(/^(?:aprender|aprend|aprende|salvar|salva|lembrar|lembra)\s*[:=]\s*([\s\S]+)$/i) ||
+    raw.match(/^(?:aprender|aprend|aprende|salvar|salva|lembrar|lembra)\s+([\s\S]+?(?:=|->|=>)[\s\S]+)$/i);
   if (learnMatch) {
     const body = learnMatch[1].trim();
     const eqSplit = body.split(/\s*(?:=|->|=>)\s*/);
     const q = eqSplit.length >= 2 ? eqSplit[0].trim() : body;
     const a = eqSplit.length >= 2 ? eqSplit.slice(1).join(' = ').trim() : body;
     const saved = saveLearnedKnowledge(ws, { kind: 'faq', q, a });
+    if (!saved) {
+      return { handled: true, command: 'learn_rejected', ackText: '⚠️ Não salvei na memória porque a resposta está vazia ou é apenas mídia.' };
+    }
     saveDB(db);
-    return { handled: true, command: 'learn', ackText: `✅ Salvo na memória *#${saved?.index || 1}*!\n• *Pergunta:* ${q}\n• *Resposta:* ${a}` };
+    return { handled: true, command: 'learn', ackText: `✅ Salvo na memória *#${saved.index}*!\n• *Pergunta:* ${q}\n• *Resposta:* ${a}` };
   }
 
   // 2. Prune expired (>12h) checks first and gather ALL active awaiting_owner checks across pendingChecks[] + legacy mirror
@@ -3307,8 +3402,8 @@ async function handleOwnerWhatsAppMessage({ userId, text = '', quotedMsgId = '' 
   let answerBody = raw;
   let matchedExplicitly = false;
 
-  // (a) Explicit #N prefix — NEVER fall back to pendingConvs[0] on mismatch!
-  const codeMatch = raw.match(/^#(\d+)\b([\s\S]*)$/);
+  // (a) Explicit #N prefix (allows "# 1 sim") — NEVER fall back to pendingConvs[0] on mismatch!
+  const codeMatch = raw.match(/^#\s*(\d+)\b([\s\S]*)$/);
   if (codeMatch) {
     const wantCode = Number(codeMatch[1]);
     const bodyAfter = String(codeMatch[2] || '').replace(/^[:\-\s]+/, '').trim();
@@ -3340,12 +3435,31 @@ async function handleOwnerWhatsAppMessage({ userId, text = '', quotedMsgId = '' 
     }
   }
 
-  // (c) Explicit "resp" / "responder" prefix (with optional #N)
+  // (b2) Bare leading active check code ("1 sim", "1 nao") — only when matching an active check and not a unit/currency
+  if (!targetEntry && activeEntries.length > 0) {
+    const bareCodeMatch = raw.match(/^(\d{1,4})(?:\s*[:\-]\s*|\s+)([\s\S]+)$/);
+    if (bareCodeMatch) {
+      const wantCode = Number(bareCodeMatch[1]);
+      const bodyAfter = String(bareCodeMatch[2] || '').trim();
+      const startsWithUnitOrMoney = /^(?:un(?:ds?|idd?s?|idades?)?|cxs?|caix(?:a|inha)s?|fds?|fard(?:o|inho)s?|pcts?|pacot(?:e|inho)s?|packs?|l|lt|lts|litros?|ml|kg|kgs|g|gr|reais|real|h|hrs?|horas?|mins?|minutos?|dias?|x)\b/i.test(bodyAfter);
+      const matchedActive = !startsWithUnitOrMoney
+        ? activeEntries.find(e => Number(e.check.code) === wantCode) || null
+        : null;
+      if (matchedActive && bodyAfter) {
+        targetEntry = matchedActive;
+        answerBody = bodyAfter;
+        matchedExplicitly = true;
+      }
+    }
+  }
+
+  // (c) Explicit "resp" / "responder" / "responda" / "r #N" prefix (require "#" after bare "r" so "R$ 15" never matches!)
   if (!targetEntry) {
-    const respMatch = raw.match(/^(?:resp|responder)\b\s*(?:#(\d+)\b)?\s*[:\-]?\s*([\s\S]+)$/i);
+    const respMatch = raw.match(/^(?:(?:resp|responder|responda)\b\s*(?:#\s*(\d+)\b)?|r\s*#\s*(\d+)\b)\s*[:\-]?\s*([\s\S]+)$/i);
     if (respMatch) {
-      const wantCode = respMatch[1] ? Number(respMatch[1]) : null;
-      const bodyAfter = String(respMatch[2] || '').trim();
+      const wantCodeStr = respMatch[1] || respMatch[2];
+      const wantCode = wantCodeStr ? Number(wantCodeStr) : null;
+      const bodyAfter = String(respMatch[3] || '').trim();
       if (wantCode !== null) {
         targetEntry = activeEntries.find(e => Number(e.check.code) === wantCode) || null;
         if (!targetEntry) {

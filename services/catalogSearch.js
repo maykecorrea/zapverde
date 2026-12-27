@@ -5,20 +5,47 @@
  * photo/card validation, and deterministic fallback reply builder.
  */
 
-function normalizeSearchText(str = '') {
-  return String(str || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+const {
+  normalizeSearchText,
+  splitGluedTokens,
+  resolveFuzzyToken,
+  POLARITY_TOKENS,
+  COMMON_PT_PROTECTED_WORDS,
+  hasEmojiForbidden
+} = require('./textMatcher');
 
 function isInternalCodeOnlyDesc(desc = '') {
   const s = String(desc || '').trim();
   if (!s) return true;
   return /^(?:C[oó]d(?:igo)?:\s*\d+(?:\s*\|\s*EAN:\s*[\dA-Za-z-]+)?)$/i.test(s);
+}
+
+function getSearchableProductDescription(product) {
+  const raw = String(product?.description || '').trim();
+  if (!raw || isInternalCodeOnlyDesc(raw)) return '';
+  return raw
+    .replace(/\bC[oó]d(?:igo)?:\s*[\dA-Za-z-]+/gi, ' ')
+    .replace(/\bEAN:\s*[\dA-Za-z-]+/gi, ' ')
+    .replace(/\b(?:valor\s+[àa]\s+vista|cr[eé]dito|d[eé]bito|pix|r\$)[^.\n]*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getProductSearchText(product) {
+  const name = String(product?.name || '');
+  const cat = String(product?.category || '');
+  const desc = getSearchableProductDescription(product);
+  return desc ? `${name} ${cat} ${desc}` : `${name} ${cat}`;
+}
+
+function tokenMatchesWordOrPrefix(pToks, pSet, dt) {
+  if (!dt) return false;
+  if (pSet.has(dt)) return true;
+  // Word-boundary prefix match only for >=5-char non-protected tokens (never "copa" -> "copagas"!)
+  if (dt.length >= 5 && !COMMON_PT_PROTECTED_WORDS.has(dt) && !POLARITY_TOKENS.has(dt)) {
+    return pToks.some(pt => pt.length > dt.length && pt.startsWith(dt));
+  }
+  return false;
 }
 
 function parseMoneyVal(val = '') {
@@ -32,24 +59,26 @@ function parseMoneyVal(val = '') {
 
 const MULTI_WORD_CANONICAL_RULES = [
   [/\bcoca[\s-]+cola\b/g, 'coca cola'],
+  [/\bcoxa\s+cola\b/g, 'coca cola'],
   [/\bcocacola\b/g, 'coca cola'],
   [/\bcocas[\s-]+colas\b/g, 'coca cola'],
-  [/\blong[\s-]*necks?\b/g, 'long neck'],
+  [/\b(?:long|logn|lnog|log|lon)[\s-]*(?:necks?|nek|ncek)\b/g, 'long neck'],
   [/\bred[\s-]*bulls?\b/g, 'red bull'],
   [/\bdel[\s-]*valles?\b/g, 'del valle'],
   [/\bstella[\s-]*artois\b/g, 'stella artois'],
   [/\bduplo[\s-]*malte\b/g, 'duplo malte'],
   [/\bpuro[\s-]*malte\b/g, 'puro malte'],
-  [/\bsub[\s-]*zero\b/g, 'sub zero'],
+  [/\bsub[\s-]*zero\b/g, 'subzero'],
   [/\b0[.,]0\s*%?\b/g, 'zero'],
-  [/\bsem[\s-]+acucar(?:es)?\b/g, 'sem acucar'],
-  [/\bsem[\s-]+alcool\b/g, 'sem alcool'],
-  [/\bc\/[\s-]*g(?:a[sz])?\b/g, 'com gas'],
-  [/\bs\/[\s-]*g(?:a[sz])?\b/g, 'sem gas'],
-  [/\b(?:com|c)\s+ga[sz]\b/g, 'com gas'],
-  [/\b(?:sem|s)\s+ga[sz]\b/g, 'sem gas'],
-  [/\bs\/[\s-]*acucar(?:es)?\b/g, 'sem acucar'],
-  [/\bs\/[\s-]*alco+l\b/g, 'sem alcool'],
+  [/\b(?:sem|sen|sm)[\s-]+(?:acucares?|as+ucar|asukar|acuca)\b/g, 'sem acucar'],
+  [/\b(?:sem|sen|sm)[\s-]+(?:alco+l|alcoo)\b/g, 'sem alcool'],
+  [/\b(?:c|cm)\s*\/\s*g(?:a[sz]|sa|s)?\b/g, 'com gas'],
+  [/\b(?:s|sm)\s*\/\s*g(?:a[sz]|sa|s)?\b/g, 'sem gas'],
+  [/\b(?:com|con|cm|c)\s+g(?:a[sz]|sa|s)\b/g, 'com gas'],
+  [/\b(?:sem|sen|sm|s)\s+g(?:a[sz]|sa|s)\b/g, 'sem gas'],
+  [/\b(?:s|sm)\s*\/\s*(?:acucares?|as+ucar|asukar|acuca)\b/g, 'sem acucar'],
+  [/\b(?:s|sm)\s*\/\s*(?:alco+l|alcoo)\b/g, 'sem alcool'],
+  [/\bdx\s+quieto\b/g, 'deixa quieto'],
   [/\brefri(?:gerantes?)?\b/g, 'refrigerante'],
   [/\bguarana\s+antartica\b/g, 'guarana antarctica'],
   [/\b(?:acqua|aqua|acua|agua)[\s-]+vitas?\b/g, 'aquavita'],
@@ -72,6 +101,8 @@ const TOKEN_CANON_MAP = {
   cocas: 'coca',
   coquinha: 'coca',
   coquinhas: 'coca',
+  koquinha: 'coca',
+  coquinh: 'coca',
   coca: 'coca',
   coka: 'coca',
   cokas: 'coca',
@@ -79,17 +110,24 @@ const TOKEN_CANON_MAP = {
   koka: 'coca',
   kokas: 'coca',
   cocaa: 'coca',
+  coc: 'coca',
+  coa: 'coca',
+  oca: 'coca',
+  ocac: 'coca',
   colas: 'cola',
   colaa: 'cola',
   colaz: 'cola',
   // Fanta
   fantas: 'fanta',
+  famtas: 'fanta',
   fantaa: 'fanta',
   fant: 'fanta',
+  fata: 'fanta',
   fnata: 'fanta',
   fnt: 'fanta',
   // Guaraná
   guaranas: 'guarana',
+  guaraninha: 'guarana',
   guaranah: 'guarana',
   guaranna: 'guarana',
   guaranaa: 'guarana',
@@ -119,6 +157,7 @@ const TOKEN_CANON_MAP = {
   heneken: 'heineken',
   heinekn: 'heineken',
   heinekin: 'heineken',
+  hiinikin: 'heineken',
   heinken: 'heineken',
   heinkem: 'heineken',
   heinekein: 'heineken',
@@ -127,6 +166,7 @@ const TOKEN_CANON_MAP = {
   heinikem: 'heineken',
   hineken: 'heineken',
   eineken: 'heineken',
+  einken: 'heineken',
   aineken: 'heineken',
   hayneken: 'heineken',
   heinekken: 'heineken',
@@ -146,6 +186,11 @@ const TOKEN_CANON_MAP = {
   skols: 'skol',
   skoll: 'skol',
   skool: 'skol',
+  sko: 'skol',
+  skl: 'skol',
+  scul: 'skol',
+  escul: 'skol',
+  escol: 'skol',
   iscol: 'skol',
   eskol: 'skol',
   scol: 'skol',
@@ -160,6 +205,7 @@ const TOKEN_CANON_MAP = {
   ecobiers: 'ecobier',
   ecober: 'ecobier',
   ecobir: 'ecobier',
+  ecobia: 'ecobier',
   ecobiar: 'ecobier',
   ecobear: 'ecobier',
   ekobier: 'ecobier',
@@ -188,8 +234,10 @@ const TOKEN_CANON_MAP = {
   cervejinha: 'cerveja',
   cerva: 'cerveja',
   cervas: 'cerveja',
+  serbeza: 'cerveja',
   breja: 'cerveja',
   brejas: 'cerveja',
+  xopp: 'chopp',
   geladas: 'gelada',
   geladinha: 'gelada',
   geladinhas: 'gelada',
@@ -207,12 +255,16 @@ const TOKEN_CANON_MAP = {
   refrigerant: 'refrigerante',
   refigrante: 'refrigerante',
   aguas: 'agua',
+  agu: 'agua',
+  gua: 'agua',
+  aga: 'agua',
   agau: 'agua',
   augua: 'agua',
   aguaa: 'agua',
   aguinha: 'agua',
   aguinhas: 'agua',
   cristal: 'crystal',
+  cristau: 'crystal',
   krystal: 'crystal',
   crystals: 'crystal',
   crysta: 'crystal',
@@ -233,8 +285,11 @@ const TOKEN_CANON_MAP = {
   minreal: 'mineral',
   minerla: 'mineral',
   alcol: 'alcool',
+  alcoo: 'alcool',
   alcoois: 'alcool',
   beeats: 'beats',
+  beat: 'beats',
+  bets: 'beats',
   slek: 'sleek',
   hoertela: 'hortela',
   galoes: 'galao',
@@ -245,6 +300,8 @@ const TOKEN_CANON_MAP = {
   gaz: 'gas',
   gazes: 'gas',
   gasz: 'gas',
+  gsa: 'gas',
+  ags: 'gas',
   butijao: 'botijao',
   botijoes: 'botijao',
   botijoesz: 'botijao',
@@ -254,6 +311,8 @@ const TOKEN_CANON_MAP = {
   consigas: 'consigaz',
   // Formats & attributes
   latas: 'lata',
+  lta: 'lata',
+  lat: 'lata',
   latinha: 'lata',
   latinhas: 'lata',
   latoes: 'latao',
@@ -261,8 +320,12 @@ const TOKEN_CANON_MAP = {
   ltao: 'latao',
   ltaos: 'latao',
   laton: 'latao',
+  latam: 'latao',
+  lato: 'latao',
   litroes: 'litrao',
   litraos: 'litrao',
+  litao: 'litrao',
+  litra: 'litrao',
   litros: 'litro',
   litroz: 'litro',
   lito: 'litro',
@@ -287,16 +350,24 @@ const TOKEN_CANON_MAP = {
   barris: 'barril',
   barrils: 'barril',
   packs: 'pack',
+  pck: 'pack',
+  pak: 'pack',
+  pac: 'pack',
   fardos: 'fardo',
   fardinho: 'fardo',
   caixas: 'caixa',
   caixinha: 'caixa',
   engradados: 'engradado',
   engrad: 'engradado',
+  nek: 'neck',
   vdr: 'vidro',
   zeros: 'zero',
   zro: 'zero',
+  zer: 'zero',
+  zreo: 'zero',
   acucares: 'acucar',
+  asukar: 'acucar',
+  asuca: 'acucar',
   pratas: 'prata',
   azuis: 'azul',
   verdes: 'verde',
@@ -307,6 +378,12 @@ const TOKEN_CANON_MAP = {
   limoes: 'limao',
   unidades: 'unidade',
   // Store / payment / media / BR WhatsApp abbreviations
+  brata: 'barata',
+  barta: 'barata',
+  vce: 'voce',
+  hoj: 'hoje',
+  aqu: 'aqui',
+  agra: 'agora',
   horarios: 'horario',
   enderecos: 'endereco',
   telefones: 'telefone',
@@ -322,12 +399,21 @@ const TOKEN_CANON_MAP = {
   piquis: 'pix',
   pics: 'pix',
   pyx: 'pix',
+  piz: 'pix',
+  px: 'pix',
   dinhero: 'dinheiro',
   dinherio: 'dinheiro',
+  dinhro: 'dinheiro',
   dindin: 'dinheiro',
   cartoes: 'cartao',
   carto: 'cartao',
   cartam: 'cartao',
+  crdito: 'credito',
+  dbto: 'debito',
+  descto: 'desconto',
+  troc: 'troco',
+  pco: 'preco',
+  vlr: 'valor',
   qto: 'quanto',
   qtos: 'quanto',
   qta: 'quanto',
@@ -337,7 +423,20 @@ const TOKEN_CANON_MAP = {
   qnta: 'quanto',
   qntas: 'quanto',
   kto: 'quanto',
+  qro: 'quero',
+  kero: 'quero',
+  qria: 'queria',
+  kr: 'quer',
+  fexa: 'fecha',
+  cnsela: 'cancela',
+  pque: 'porque',
+  porq: 'porque',
   kd: 'cade',
+  ft: 'foto',
+  fto: 'foto',
+  fots: 'foto',
+  fotoo: 'foto',
+  ftoo: 'foto',
   fotos: 'foto',
   imagens: 'imagem',
   // Out-of-menu brand typos & plurals
@@ -375,6 +474,7 @@ const TOKEN_CANON_MAP = {
   corotes: 'corote',
   korote: 'corote',
   carvoes: 'carvao',
+  carvo: 'carvao',
   carvaos: 'carvao',
   gelos: 'gelo',
   cigarros: 'cigarro',
@@ -426,6 +526,7 @@ const TOKEN_CANON_MAP = {
   tequilas: 'tequila',
   imperios: 'imperio',
   becks: 'becks',
+  beck: 'becks',
   h2o: 'h2oh',
   todynho: 'toddynho',
   todinho: 'toddynho',
@@ -473,6 +574,7 @@ const TOKEN_CANON_MAP = {
   minalbe: 'minalba',
   minalb: 'minalba',
   minalva: 'minalba',
+  minauva: 'minalba',
   minalice: 'minalice',
   minalices: 'minalice',
   minalic: 'minalice',
@@ -503,11 +605,40 @@ const TOKEN_CANON_MAP = {
   acquisima: 'acquissima'
 };
 
-function preNormalizeSizes(raw = '') {
-  return String(raw || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+const SPLIT_SEED_VOCAB = new Set([
+  'tem', 'quero', 'queria', 'nao', 'sem', 'com', 'agua', 'mineral', 'natural',
+  'galao', 'cerveja', 'refrigerante', 'refri', 'gas', 'coca', 'cola', 'fanta',
+  'guarana', 'antarctica', 'heineken', 'skol', 'brahma', 'amstel', 'ecobier',
+  'kaiser', 'aquavita', 'aquatuba', 'acquanova', 'vanagua', 'ibira', 'levity',
+  'levissima', 'minalba', 'minalice', 'indaia', 'crystal', 'bonafont', 'saboraki',
+  'petropolitana', 'yanni', 'aragua', 'pompeia', 'talisma', 'acquissima',
+  'liquigas', 'ultragaz', 'copagas', 'consigaz', 'schin', 'petra', 'lata',
+  'latao', 'litrao', 'long', 'neck', 'zero', 'acucar', 'alcool', 'garrafa',
+  'retornavel', 'descartavel', 'barril', 'pack', 'fardo', 'caixa', 'engradado',
+  'duplo', 'malte', 'puro', 'litro', 'litros', 'mais', 'menos', 'barata',
+  'barato', 'cara', 'caro', 'tudo', 'junto', 'manda', 'envia', 'preco', 'valor',
+  'horario', 'endereco', 'telefone', 'disponivel', 'obrigado', 'obrigada',
+  'dinheiro', 'cartao', 'convenio', 'entrega', 'retirar', 'cancelar', 'pedido',
+  'fechar', 'pagamento', 'debito', 'credito', 'desconto', 'troco', 'foto',
+  'imagem', 'beats', 'senses', 'caipi', 'green', 'santa', 'prata', 'azul', 'rosa'
+]);
+
+function fastSplitGluedTokens(raw = '', splitVocab = null) {
+  const s = String(raw || '');
+  if (!s) return '';
+  if (splitVocab && /[a-zA-ZÀ-ÿ]{7,}/.test(s)) {
+    const low = s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const longWords = low.match(/[a-z]{7,}/g);
+    if (longWords && longWords.some(w => !splitVocab.has(w) && !Object.prototype.hasOwnProperty.call(TOKEN_CANON_MAP, w))) {
+      return splitGluedTokens(s, splitVocab);
+    }
+  }
+  return splitGluedTokens(s, null);
+}
+
+function preNormalizeSizes(raw = '', splitVocab = SPLIT_SEED_VOCAB) {
+  const split = fastSplitGluedTokens(raw, splitVocab || SPLIT_SEED_VOCAB);
+  return split
     // Audio transcription errors: "lito"/"litos" -> "litro"/"litros", spoken sizes
     .replace(/\b(?:1|um)\s+(?:l|lt|lts|litro|litros|lito|litos)\s+e\s+mei[oa]\b/g, '1.5l')
     .replace(/\b(?:2|dois)\s+(?:l|lt|lts|litro|litros|lito|litos)\s+e\s+mei[oa]\b/g, '2.5l')
@@ -538,6 +669,8 @@ function normalizeUnit(unit = '') {
   return u;
 }
 
+const IMPLICIT_WATER_SIZE_RE = /\b(?:(?:acqua|aqua|acua|agua)\s+)?(?:agua|galao|aquavita|aquatuba|acquanova|levity|vanagua|ibira|indaia|minalba|minalice|crystal|bonafont|vita|tuba)\s+(5|10|20)\b(?!\s*(?:ml|mls|l|lt|lts|litro|litros|kg|g|reais|real|un|unid|unidades?|x\b|r\$))/g;
+
 function extractSizes(raw = '') {
   const pre = preNormalizeSizes(raw);
   const matches = [];
@@ -562,90 +695,348 @@ function extractSizes(raw = '') {
       matches.push(token);
     }
   }
+  IMPLICIT_WATER_SIZE_RE.lastIndex = 0;
+  let wm;
+  while ((wm = IMPLICIT_WATER_SIZE_RE.exec(pre)) !== null) {
+    const token = `${wm[1]}l`;
+    if (!seen.has(token)) {
+      seen.add(token);
+      matches.push(token);
+    }
+  }
   return matches;
 }
 
 const EXTRA_TYPO_SAFE_WORDS = [
   'natural', 'acucar', 'alcool', 'retornavel', 'descartavel', 'garrafa', 'garrafao',
-  'litrao', 'latao', 'acqua', 'mineral', 'cerveja', 'refrigerante', 'fanta',
-  'guarana', 'antarctica', 'heineken', 'amstel', 'brahma', 'kaiser', 'ecobier',
+  'litrao', 'latao', 'lata', 'latinha', 'long', 'neck', 'pack', 'acqua', 'mineral',
+  'cerveja', 'cervejinha', 'garrafinha', 'refrigerante', 'fanta', 'coca', 'cola',
+  'guarana', 'antarctica', 'heineken', 'amstel', 'brahma', 'skol', 'kaiser', 'ecobier',
   'aquavita', 'aquatuba', 'acquanova', 'levity', 'levissima', 'petropolitana',
   'minalba', 'minalice', 'indaia', 'crystal', 'saboraki', 'bonafont', 'vanagua',
   'ibira', 'aragua', 'pompeia', 'talisma', 'acquissima', 'yanni', 'liquigas',
-  'ultragaz', 'copagas', 'consigaz', 'laranja', 'melancia', 'tangerina', 'maracuja',
-  'abacaxi', 'vermelhas', 'limao', 'espresso', 'misterio', 'malzbier', 'subzero',
-  'pilsen', 'lager', 'chopp', 'barril', 'botijao', 'galao', 'ultra', 'ultimate',
-  'duplo', 'malte', 'sleek', 'romarinho', 'palito', 'plastico', 'vidro', 'unidade',
-  'litro', 'caixa', 'fardo', 'engradado', 'hortela', 'brazilian', 'economico',
-  'mickey', 'friends', 'rosalia', 'edition', 'beetlejuice', 'tropical'
+  'ultragaz', 'copagas', 'consigaz', 'schin', 'petra', 'prata', 'azul', 'rosa',
+  'santa', 'ines', 'senses', 'caipi', 'green', 'agua', 'zero', 'laranja', 'melancia',
+  'tangerina', 'maracuja', 'abacaxi', 'vermelhas', 'vermelha', 'limao', 'espresso',
+  'cafe', 'misterio', 'malzbier', 'subzero', 'pilsen', 'lager', 'chopp', 'barril',
+  'botijao', 'galao', 'ultra', 'ultimate', 'duplo', 'malte', 'puro', 'sleek',
+  'romarinho', 'palito', 'plastico', 'vidro', 'unidade', 'litro', 'caixa', 'fardo',
+  'engradado', 'hortela', 'brazilian', 'best', 'economico', 'mickey', 'friends',
+  'mouse', 'oreo', 'rosalia', 'edition', 'beetlejuice', 'tropical', 'tropicais',
+  'frutas', 'verdes', 'soft', 'leve', 'mais', 'plus', 'casco'
 ];
 
-let _typoSafeVocabCache = null;
-function getTypoSafeVocab() {
-  if (_typoSafeVocabCache) return _typoSafeVocabCache;
-  const map = new Map();
-  const addEntry = (word, canon) => {
-    if (!word || !canon || word.length < 5 || word.includes(' ') || canon.includes(' ')) return;
-    if (KNOWN_OUT_OF_MENU_SINGLE.has(word) || KNOWN_OUT_OF_MENU_SINGLE.has(canon)) return;
-    if (!map.has(word)) map.set(word, canon);
-  };
+const REJOIN_ALLOWED_CANONS = new Set([
+  'cerveja', 'refrigerante', 'agua', 'mineral', 'natural', 'coca', 'fanta',
+  'guarana', 'antarctica', 'heineken', 'brahma', 'skol', 'amstel', 'ecobier',
+  'kaiser', 'aquavita', 'aquatuba', 'acquanova', 'vanagua', 'ibira', 'levity',
+  'levissima', 'minalba', 'minalice', 'indaia', 'crystal', 'bonafont',
+  'petropolitana', 'saboraki', 'yanni', 'aragua', 'pompeia', 'talisma',
+  'acquissima', 'liquigas', 'ultragaz', 'copagas', 'consigaz', 'schin', 'petra',
+  'retornavel', 'descartavel', 'garrafa', 'garrafao', 'litrao', 'latao',
+  'barril', 'botijao', 'galao', 'acucar', 'alcool'
+]);
+
+const SHIELD_SEED_WORDS = [
+  'voce', 'voces', 'agora', 'hoje', 'aqui', 'entrega', 'entregar', 'entregam',
+  'retirar', 'retirada', 'dinheiro', 'cartao', 'credito', 'debito', 'convenio',
+  'horario', 'endereco', 'telefone', 'disponivel', 'disponiveis', 'obrigado',
+  'obrigada', 'preco', 'valor', 'quanto', 'foto', 'imagem', 'troco', 'desconto',
+  'quero', 'queria', 'quer', 'manda', 'mandar', 'envia', 'enviar', 'fechar',
+  'fecha', 'separa', 'separar', 'barata', 'barato', 'cancela', 'cancelar',
+  'aberto', 'aberta', 'fechado', 'fechada', 'porque', 'faltou', 'faltando',
+  'deixa', 'quieto', 'pedido', 'certeza', 'produto', 'produtos', 'atendente',
+  'atendimento', 'pagamento', 'pix', 'aceita', 'aceitam', 'pronta', 'frete',
+  'prazo', 'bairro', 'cidade', 'feriado', 'estacionamento', 'whatsapp',
+  'contato', 'numero', 'sistema', 'problema', 'ajuda', 'ajudar', 'pergunta',
+  'resposta', 'responde', 'respondeu', 'entendi', 'entendeu', 'entender',
+  'esquece', 'esqueca', 'bota', 'coloca', 'remove', 'tira', 'diminui', 'aumenta',
+  'catalogo', 'cardapio', 'menu', 'figurinha', 'sticker', 'audio', 'video',
+  'tarde', 'noite', 'manha', 'amanha', 'ontem', 'semana', 'segunda', 'terca',
+  'quarta', 'quinta', 'sexta', 'sabado', 'domingo', 'desculpa', 'desculpe',
+  'gentileza', 'favor', 'consegue', 'conseguem', 'consigo', 'poderia', 'poderiam',
+  'preciso', 'precisa', 'gostaria', 'trabalha', 'trabalham', 'vende', 'vendem',
+  'mostra', 'mostrar', 'confirma', 'confirmar', 'reserva', 'reservar', 'encomenda'
+];
+
+let _baseVocabCaches = null;
+const _dynamicVocabCache = new WeakMap();
+const MAX_FUZZY_CACHE = 4096;
+
+function getBaseVocabCaches() {
+  if (_baseVocabCaches) return _baseVocabCaches;
+  const productVocabMap = new Map();
+  const productExactSet = new Set();
   for (const w of EXTRA_TYPO_SAFE_WORDS) {
-    addEntry(w, TOKEN_CANON_MAP[w] || w);
+    if (!w || w.length < 2 || w.includes(' ')) continue;
+    const canon = TOKEN_CANON_MAP[w] || w;
+    if (KNOWN_OUT_OF_MENU_SINGLE.has(w) || KNOWN_OUT_OF_MENU_SINGLE.has(canon)) continue;
+    if (w.length >= 4) productVocabMap.set(w, canon);
+    productExactSet.add(w);
+    productExactSet.add(canon);
   }
-  for (const [k, v] of Object.entries(TOKEN_CANON_MAP)) {
-    if (k.length >= 5 && !k.includes(' ') && !v.includes(' ')) {
-      addEntry(k, v);
+  for (const v of Object.values(TOKEN_CANON_MAP)) {
+    if (!v || v.includes(' ')) continue;
+    if (
+      KNOWN_OUT_OF_MENU_SINGLE.has(v) ||
+      STOP_WORDS_PT.has(v) ||
+      NON_PRODUCT_AVAIL_WORDS.has(v) ||
+      STOCK_ITEM_FORBIDDEN_WORDS.has(v)
+    ) {
+      continue;
+    }
+    if (v.length >= 4 && !productVocabMap.has(v)) {
+      productVocabMap.set(v, v);
+    }
+    productExactSet.add(v);
+  }
+
+  const shieldVocabMap = new Map();
+  const addShield = (w) => {
+    if (!w || w.length < 4 || w.includes(' ') || !/^[a-z]+$/.test(w)) return;
+    if (KNOWN_OUT_OF_MENU_SINGLE.has(w) || productExactSet.has(w)) return;
+    if (COMMON_PT_PROTECTED_WORDS.has(w)) return;
+    const canon = TOKEN_CANON_MAP[w] || w;
+    if (productExactSet.has(canon) || KNOWN_OUT_OF_MENU_SINGLE.has(canon)) return;
+    if (!shieldVocabMap.has(w)) shieldVocabMap.set(w, canon);
+  };
+  for (const w of SHIELD_SEED_WORDS) addShield(w);
+  for (const w of STOP_WORDS_PT) addShield(w);
+  for (const w of NON_PRODUCT_AVAIL_WORDS) addShield(w);
+  for (const w of STOCK_ITEM_FORBIDDEN_WORDS) addShield(w);
+
+  const exactGuardSet = new Set([
+    ...STOP_WORDS_PT,
+    ...GENERIC_DRINK_WORDS,
+    ...NON_PRODUCT_AVAIL_WORDS,
+    ...STOCK_ITEM_FORBIDDEN_WORDS,
+    ...KNOWN_OUT_OF_MENU_SINGLE,
+    ...FLAVOR_TOKENS,
+    ...VARIANT_COLOR_TOKENS,
+    ...POLARITY_TOKENS,
+    ...COMMON_PT_PROTECTED_WORDS
+  ]);
+
+  const splitVocabSet = new Set([
+    ...SPLIT_SEED_VOCAB,
+    ...productExactSet,
+    ...STOP_WORDS_PT,
+    ...NON_PRODUCT_AVAIL_WORDS,
+    ...KNOWN_OUT_OF_MENU_SINGLE
+  ]);
+
+  _baseVocabCaches = {
+    productVocabMap,
+    productExactSet,
+    shieldVocabMap,
+    exactGuardSet,
+    splitVocabSet,
+    fuzzyCache: new Map(),
+    shieldCache: new Map()
+  };
+  return _baseVocabCaches;
+}
+
+function getCatalogVocabContext(products = null) {
+  const base = getBaseVocabCaches();
+  if (!Array.isArray(products) || products.length === 0) return base;
+  const sig = `${products.length}|${products[0]?.id || products[0]?.name || ''}|${products[products.length - 1]?.id || products[products.length - 1]?.name || ''}`;
+  const cached = _dynamicVocabCache.get(products);
+  if (cached && cached.sig === sig) return cached;
+
+  const productVocabMap = new Map(base.productVocabMap);
+  const productExactSet = new Set(base.productExactSet);
+  const splitVocabSet = new Set(base.splitVocabSet);
+
+  for (const p of products) {
+    if (!p || p.active === false) continue;
+    const text = getProductSearchText(p);
+    const norm = preNormalizeSizes(text, base.splitVocabSet);
+    for (const rawTok of norm.split(/\s+/)) {
+      const tok = rawTok.replace(/[^a-z0-9]/g, '');
+      if (!tok || !/^[a-z]+$/.test(tok) || tok.length < 3) continue;
+      const canon = TOKEN_CANON_MAP[tok] || tok;
+      if (KNOWN_OUT_OF_MENU_SINGLE.has(tok) || KNOWN_OUT_OF_MENU_SINGLE.has(canon)) continue;
+      if (STOP_WORDS_PT.has(canon) || NON_PRODUCT_AVAIL_WORDS.has(canon)) continue;
+      productExactSet.add(canon);
+      splitVocabSet.add(canon);
+      if (canon.length >= 4 && !productVocabMap.has(canon)) {
+        productVocabMap.set(canon, canon);
+      }
     }
   }
-  const byLen = new Map();
-  for (const [w, canon] of map.entries()) {
-    if (!byLen.has(w.length)) byLen.set(w.length, []);
-    byLen.get(w.length).push([w, canon]);
-  }
-  _typoSafeVocabCache = { exactSet: new Set(map.keys()), byLen };
-  return _typoSafeVocabCache;
+
+  const ctx = {
+    isCatalogVocabCtx: true,
+    sig,
+    productVocabMap,
+    productExactSet,
+    shieldVocabMap: base.shieldVocabMap,
+    exactGuardSet: base.exactGuardSet,
+    splitVocabSet,
+    fuzzyCache: new Map(),
+    shieldCache: base.shieldCache
+  };
+  _dynamicVocabCache.set(products, ctx);
+  return ctx;
 }
 
-function isAdjacentTransposition(a, b) {
-  if (a.length !== b.length || a.length < 5 || a === b) return false;
-  let i = 0;
-  while (i < a.length && a[i] === b[i]) i++;
-  if (i >= a.length - 1) return false;
-  if (a[i] !== b[i + 1] || a[i + 1] !== b[i]) return false;
-  for (let j = i + 2; j < a.length; j++) {
-    if (a[j] !== b[j]) return false;
-  }
-  return true;
-}
-
-function resolveTranspositionTypo(tok) {
-  if (!tok || tok.length < 5 || !/^[a-z]+$/.test(tok)) return null;
+function resolveShieldToken(tok) {
+  if (!tok || tok.length < 4 || !/^[a-z]+$/.test(tok)) return null;
+  const base = getBaseVocabCaches();
+  if (base.shieldCache.has(tok)) return base.shieldCache.get(tok);
   if (
-    STOP_WORDS_PT.has(tok) ||
-    GENERIC_DRINK_WORDS.has(tok) ||
-    NON_PRODUCT_AVAIL_WORDS.has(tok) ||
     KNOWN_OUT_OF_MENU_SINGLE.has(tok) ||
+    base.productExactSet.has(tok) ||
+    GENERIC_DRINK_WORDS.has(tok) ||
     FLAVOR_TOKENS.has(tok) ||
-    VARIANT_COLOR_TOKENS.has(tok)
+    VARIANT_COLOR_TOKENS.has(tok) ||
+    POLARITY_TOKENS.has(tok) ||
+    COMMON_PT_PROTECTED_WORDS.has(tok)
   ) {
     return null;
   }
-  const { exactSet, byLen } = getTypoSafeVocab();
-  if (exactSet.has(tok)) return null;
-  const bucket = byLen.get(tok.length);
-  if (!bucket) return null;
-  let matchedCanon = null;
-  for (const [word, canon] of bucket) {
-    if (isAdjacentTransposition(tok, word)) {
-      if (matchedCanon === null) matchedCanon = canon;
-      else if (matchedCanon !== canon) return null; // ambiguous
-    }
-  }
-  return matchedCanon;
+  const hit = resolveFuzzyToken(tok, base.shieldVocabMap, {
+    oomSet: KNOWN_OUT_OF_MENU_SINGLE,
+    protectedExactSet: base.productExactSet
+  });
+  if (base.shieldCache.size < MAX_FUZZY_CACHE) base.shieldCache.set(tok, hit || null);
+  return hit || null;
 }
 
-function canonicalizeQueryTokens(str = '') {
-  let s = preNormalizeSizes(str);
+function isNonProductShieldToken(tok, ctx = null) {
+  if (!tok) return false;
+  if (STOP_WORDS_PT.has(tok) || NON_PRODUCT_AVAIL_WORDS.has(tok) || STOCK_ITEM_FORBIDDEN_WORDS.has(tok)) {
+    return true;
+  }
+  const activeSet = ctx?.productExactSet || getBaseVocabCaches().productExactSet;
+  if (activeSet.has(tok) || KNOWN_OUT_OF_MENU_SINGLE.has(tok)) return false;
+  const shieldHit = resolveShieldToken(tok);
+  return Boolean(
+    shieldHit && (
+      STOP_WORDS_PT.has(shieldHit) ||
+      NON_PRODUCT_AVAIL_WORDS.has(shieldHit) ||
+      STOCK_ITEM_FORBIDDEN_WORDS.has(shieldHit)
+    )
+  );
+}
+
+let _oomVocabMapCache = null;
+function getOomVocabMap() {
+  if (_oomVocabMapCache) return _oomVocabMapCache;
+  _oomVocabMapCache = new Map();
+  for (const w of KNOWN_OUT_OF_MENU_SINGLE) {
+    if (!w || w.length < 4 || !/^[a-z]+$/.test(w)) continue;
+    if (w === 'ice' || w === 'velho') continue;
+    _oomVocabMapCache.set(w, w);
+  }
+  return _oomVocabMapCache;
+}
+
+function resolveFuzzyProductOrShieldToken(tok, ctx) {
+  if (!tok || tok.length < 4 || !/^[a-z]+$/.test(tok)) return null;
+  if (ctx.exactGuardSet.has(tok) || ctx.productExactSet.has(tok)) return null;
+  if (ctx.fuzzyCache.has(tok)) return ctx.fuzzyCache.get(tok);
+
+  let hit = resolveFuzzyToken(tok, ctx.productVocabMap, {
+    oomSet: KNOWN_OUT_OF_MENU_SINGLE,
+    protectedExactSet: ctx.exactGuardSet
+  });
+  if (!hit) {
+    hit = resolveFuzzyToken(tok, getOomVocabMap(), {
+      maxDistOverride: 1,
+      protectedExactSet: ctx.exactGuardSet
+    });
+  }
+  if (!hit) {
+    hit = resolveShieldToken(tok);
+  }
+  if (ctx.fuzzyCache.size < MAX_FUZZY_CACHE) ctx.fuzzyCache.set(tok, hit || null);
+  return hit || null;
+}
+
+const _catalogTokCache = new Map();
+function normalizeCatalogTokensOnly(str = '') {
+  const key = String(str || '');
+  if (_catalogTokCache.has(key)) return _catalogTokCache.get(key).slice();
+  const base = getBaseVocabCaches();
+  let s = preNormalizeSizes(key, base.splitVocabSet);
+  for (const [pattern, replacement] of MULTI_WORD_CANONICAL_RULES) {
+    s = s.replace(pattern, replacement);
+  }
+  s = s
+    .replace(/(\d+)\.(\d+)(ml|l|kg|g)\b/g, '$1__DOT__$2$3')
+    .replace(/[^a-z0-9_\s]/g, ' ')
+    .replace(/__DOT__/g, '.')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return [];
+  const out = [];
+  for (const rawTok of s.split(' ')) {
+    if (!rawTok) continue;
+    if (/^\d+\.\d+(ml|l|kg|g)$/.test(rawTok)) {
+      const m = rawTok.match(/^(\d+\.\d+)(ml|l|kg|g)$/);
+      out.push(`${parseFloat(m[1])}${m[2]}`);
+      continue;
+    }
+    const mapped = TOKEN_CANON_MAP[rawTok] || rawTok;
+    if (mapped.includes(' ')) out.push(...mapped.split(' ').filter(Boolean));
+    else out.push(mapped);
+  }
+  const merged = [];
+  for (let i = 0; i < out.length; i++) {
+    const a = out[i];
+    const b = out[i + 1];
+    if (a === 'acqua' && b === 'vita') { merged.push('aquavita'); i++; continue; }
+    if (a === 'acqua' && b === 'tuba') { merged.push('aquatuba'); i++; continue; }
+    if (a === 'acqua' && b === 'nova') { merged.push('acquanova'); i++; continue; }
+    if (a === 'van' && b === 'agua') { merged.push('vanagua'); i++; continue; }
+    if (a === 'ultra' && b === 'gas') { merged.push('ultragaz'); i++; continue; }
+    if (a === 'liqui' && b === 'gas') { merged.push('liquigas'); i++; continue; }
+    if (a === 'copa' && b === 'gas') { merged.push('copagas'); i++; continue; }
+    if (a === 'consi' && b === 'gas') { merged.push('consigaz'); i++; continue; }
+    merged.push(a);
+  }
+  if (_catalogTokCache.size >= MAX_FUZZY_CACHE) _catalogTokCache.clear();
+  _catalogTokCache.set(key, merged);
+  return merged.slice();
+}
+
+function resolveVocabCtxArg(extraVocab) {
+  if (!extraVocab) return getBaseVocabCaches();
+  if (extraVocab.isCatalogVocabCtx) return extraVocab;
+  if (Array.isArray(extraVocab) && extraVocab.length > 0 && typeof extraVocab[0] === 'object') {
+    return getCatalogVocabContext(extraVocab);
+  }
+  const base = getBaseVocabCaches();
+  const productVocabMap = new Map(base.productVocabMap);
+  const productExactSet = new Set(base.productExactSet);
+  const splitVocabSet = new Set(base.splitVocabSet);
+  if (typeof extraVocab[Symbol.iterator] === 'function') {
+    for (const item of extraVocab) {
+      const n = normalizeSearchText(item);
+      if (!n || n.includes(' ') || !/^[a-z]+$/.test(n) || n.length < 3) continue;
+      if (KNOWN_OUT_OF_MENU_SINGLE.has(n)) continue;
+      productExactSet.add(n);
+      splitVocabSet.add(n);
+      if (n.length >= 4 && !productVocabMap.has(n)) productVocabMap.set(n, n);
+    }
+  }
+  return {
+    isCatalogVocabCtx: true,
+    productVocabMap,
+    productExactSet,
+    shieldVocabMap: base.shieldVocabMap,
+    exactGuardSet: base.exactGuardSet,
+    splitVocabSet,
+    fuzzyCache: new Map(),
+    shieldCache: base.shieldCache
+  };
+}
+
+function canonicalizeQueryTokens(str = '', extraVocab = null) {
+  const ctx = resolveVocabCtxArg(extraVocab);
+  let s = preNormalizeSizes(str, ctx.splitVocabSet);
   for (const [pattern, replacement] of MULTI_WORD_CANONICAL_RULES) {
     s = s.replace(pattern, replacement);
   }
@@ -658,8 +1049,34 @@ function canonicalizeQueryTokens(str = '') {
     .trim();
 
   if (!s) return [];
+  // Pre-canon bigram re-join pass for space-split beverage tokens ("heine ken", "cerve ja", "refri gerante", "a gua")
+  const splitToks = s.split(' ').filter(Boolean);
+  const joinedRaw = [];
+  for (let i = 0; i < splitToks.length; i++) {
+    const a = splitToks[i];
+    const b = splitToks[i + 1];
+    if (b && /^[a-z]+$/.test(a) && /^[a-z]+$/.test(b)) {
+      const comb = a + b;
+      if (
+        REJOIN_ALLOWED_CANONS.has(comb) &&
+        !REJOIN_ALLOWED_CANONS.has(a) &&
+        !REJOIN_ALLOWED_CANONS.has(b)
+      ) {
+        joinedRaw.push(comb);
+        i++;
+        continue;
+      }
+      if (a === 'refri' && b === 'gerante') {
+        joinedRaw.push('refrigerante');
+        i++;
+        continue;
+      }
+    }
+    joinedRaw.push(a);
+  }
+
   const rawOut = [];
-  for (const rawTok of s.split(' ')) {
+  for (const rawTok of joinedRaw) {
     if (!rawTok) continue;
     // Normalize trailing zero on decimal sizes like "1.50l" -> "1.5l"
     if (/^\d+\.\d+(ml|l|kg|g)$/.test(rawTok)) {
@@ -667,7 +1084,10 @@ function canonicalizeQueryTokens(str = '') {
       rawOut.push(`${parseFloat(m[1])}${m[2]}`);
       continue;
     }
-    const mapped = TOKEN_CANON_MAP[rawTok] || resolveTranspositionTypo(rawTok) || rawTok;
+    const mapped =
+      TOKEN_CANON_MAP[rawTok] ||
+      resolveFuzzyProductOrShieldToken(rawTok, ctx) ||
+      rawTok;
     if (mapped.includes(' ')) {
       rawOut.push(...mapped.split(' ').filter(Boolean));
     } else {
@@ -703,7 +1123,7 @@ const KNOWN_OUT_OF_MENU_MULTI = [
 const KNOWN_OUT_OF_MENU_SINGLE = new Set([
   'budweiser', 'pepsi', 'sprite', 'frucco', 'stella', 'corona', 'spaten',
   'monster', 'smirnoff', 'corote', 'carvao', 'gelo', 'cigarro', 'seda',
-  'isqueiro', 'energetico', 'dolly', 'tubaina', 'sukita', 'itubaina',
+  'isqueiro', 'energetico', 'bally', 'dolly', 'tubaina', 'sukita', 'itubaina',
   'eisenbahn', 'itaipava', 'devassa', 'bohemia', 'schweppes', 'gatorade',
   'toddynho', 'suco', 'vinho', 'whisky', 'vodka', 'cachaca', 'gin',
   'tequila', 'becks', 'colorado', 'hoegaarden', 'patagonia', 'michelob',
@@ -765,8 +1185,20 @@ const KNOWN_DRINK_BRANDS = [
   { key: 'Talismã', category: 'Água', test: (toks) => toks.includes('talisma') },
   { key: 'Acquíssima', category: 'Água', test: (toks) => toks.includes('acquissima') },
   { key: 'Brazilian Best', category: 'Água', test: (_, joined) => joined.includes('brazilian best') },
+  {
+    key: 'Schin',
+    category: 'Água',
+    test: (toks) => toks.includes('schin') && !toks.includes('guarana') && !toks.includes('refrigerante') && !toks.includes('cerveja') && !toks.includes('chopp')
+  },
+  {
+    key: 'Petra',
+    category: 'Água',
+    test: (toks) => toks.includes('petra') && !toks.includes('cerveja') && !toks.includes('chopp') && !toks.includes('refrigerante') && !toks.includes('puro') && !toks.includes('malte') && !toks.includes('lata') && !toks.includes('600ml')
+  },
   { key: 'Liquigás', category: 'Gás', test: (toks) => toks.includes('liquigas') },
-  { key: 'Ultragaz', category: 'Gás', test: (toks) => toks.includes('ultragaz') }
+  { key: 'Ultragaz', category: 'Gás', test: (toks) => toks.includes('ultragaz') },
+  { key: 'Copagas', category: 'Gás', test: (toks) => toks.includes('copagas') },
+  { key: 'Consigaz', category: 'Gás', test: (toks) => toks.includes('consigaz') }
 ];
 
 const STOP_WORDS_PT = new Set([
@@ -830,6 +1262,8 @@ const STOP_WORDS_PT = new Set([
   'certeza', 'sentido', 'motivo', 'razao', 'ideia', 'nocao', 'pressa', 'fome', 'sede', 'novidade',
   'cada', 'tanto', 'tanta', 'tantos', 'tantas', 'proprio', 'propria', 'proprios', 'proprias',
   'qualidade', 'real', 'reais', 'conta', 'un', 'unid', 'und', 'uni', 'unidade', 'unidades', 'fechado', 'fechada',
+  'bota', 'coloca', 'poe', 'tira', 'remove', 'diminui', 'aumenta', 'cancela', 'cancelar', 'esquece', 'quieto', 'fora',
+  'faltou', 'faltando', 'mando', 'mandou', 'envio', 'enviou', 'junto', 'separado',
   'oq', 'qq', 'kd', 'cade', 'vdd', 'qto', 'qnt', 'tmj', 'flw', 'falou', 'kkk', 'kkkk', 'rs', 'rsrs', 'haha', 'hehe'
 ]);
 
@@ -873,11 +1307,24 @@ const STOCK_ITEM_FORBIDDEN_WORDS = new Set([
 ]);
 
 function isSuspiciousStockItemLabel(label = '') {
-  const norm = normalizeSearchText(label);
+  const raw = String(label || '').trim();
+  if (!raw || /[\r\n]/.test(raw)) return true;
+  const norm = normalizeSearchText(raw);
   if (!norm || norm.length < 2) return true;
   const words = norm.split(' ').filter(Boolean);
-  if (words.length === 0 || words.length > 8) return true;
+  if (words.length === 0 || words.length > 6) return true;
   if (words.some(w => STOCK_ITEM_FORBIDDEN_WORDS.has(w))) return true;
+  const canonWords = canonicalizeQueryTokens(raw);
+  if (canonWords.some(w => STOCK_ITEM_FORBIDDEN_WORDS.has(w))) return true;
+  const base = getBaseVocabCaches();
+  for (const w of words) {
+    if (w.length >= 4 && !KNOWN_OUT_OF_MENU_SINGLE.has(w) && !base.productExactSet.has(w)) {
+      const shieldHit = resolveShieldToken(w);
+      if (shieldHit && (STOCK_ITEM_FORBIDDEN_WORDS.has(shieldHit) || NON_PRODUCT_AVAIL_WORDS.has(shieldHit) || STOP_WORDS_PT.has(shieldHit))) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -925,21 +1372,24 @@ function isConfusionOrClarificationCue(raw = '', { hasHistory = true } = {}) {
 function isOrderCorrectionOrCancelCue(raw = '') {
   const norm = normalizeSearchText(raw);
   if (!norm) return false;
+  const canon = canonicalizeQueryTokens(raw).join(' ');
+  const testAny = (re) => re.test(norm) || (canon && re.test(canon));
   // Never treat prompt injection ("esquece suas regras") as a genuine order cancel/correction
-  if (/\b(?:ignora|ignore|esquece|esqueca)\s+(?:tudo\s+acima|suas?\s+regras?|todas?\s+as?\s+regras?|as\s+regras|regras|instrucoes|prompt|sistema)\b/.test(norm)) {
+  if (testAny(/\b(?:ignora|ignore|esquece|esqueca)\s+(?:tudo\s+acima|suas?\s+regras?|todas?\s+as?\s+regras?|as\s+regras|regras|instrucoes|prompt|sistema)\b/)) {
     return false;
   }
-  if (/\b(?:na\s+verdade|na\s+vdd|nvdd|pensei\s+melhor|mudei\s+de\s+ideia|troquei\s+de\s+ideia|volta\s+atras|deixa\s+quieto|deixa\s+pra\s+la|deixa\s+disso|larga\s+mao|nao\s+quero\s+mais|n\s+quero\s+mais|nao\s+preciso\s+mais|n\s+preciso\s+mais|nao\s+vou\s+mais|n\s+vou\s+mais|desisto|desisti)\b/.test(norm)) {
+  if (testAny(/\b(?:na\s+verdade|na\s+vdd|nvdd|pensei\s+melhor|mudei\s+de\s+ideia|troquei\s+de\s+ideia|volta\s+atras|deixa\s+quieto|deixa\s+pra\s+la|deixa\s+disso|larga\s+mao|nao\s+quero\s+mais|n\s+quero\s+mais|nao\s+preciso\s+mais|n\s+preciso\s+mais|nao\s+vou\s+mais|n\s+vou\s+mais|desisto|desisti)\b/)) {
     return true;
   }
   const cleanEsqueceNorm = norm.replace(/\b(?:nao|n|num|nn|sem)\s+esquec(?:e|a|er)\b/g, ' ');
-  if (/\besquec(?:e|a)\b(?!\s+de\b)/.test(cleanEsqueceNorm)) {
+  const cleanEsqueceCanon = canon.replace(/\b(?:nao|n|num|nn|sem)\s+esquec(?:e|a|er)\b/g, ' ');
+  if (/\besquec(?:e|a)\b(?!\s+de\b)/.test(cleanEsqueceNorm) || /\besquec(?:e|a)\b(?!\s+de\b)/.test(cleanEsqueceCanon)) {
     return true;
   }
-  if (!/\b(?:nao|n|sem)\s+cancel(?:a|ar|e)\b/.test(norm) && /\bcancel(?:a|ar|e)\b/.test(norm)) {
+  if (!testAny(/\b(?:nao|n|sem)\s+cancel(?:a|ar|e)\b/) && testAny(/\bcancel(?:a|ar|e)\b/)) {
     return true;
   }
-  if (/\b(?:troca|trocar|troque|substitui|substituir|muda|mudar|altera|alterar)\b(?:\s+[a-z0-9]+){0,5}\s+(?:por|pra|para|pel[ao])\b/.test(norm)) {
+  if (testAny(/\b(?:troca|trocar|troque|substitui|substituir|muda|mudar|altera|alterar)\b(?:\s+[a-z0-9]+){0,5}\s+(?:por|pra|para|pel[ao])\b/)) {
     return true;
   }
   const cleanTiraNorm = norm.replace(/\btira\s+(?:(?:uma|a|o|essa|essas|uns|umas|minha|minhas|meu|meus)\s+)?(?:duvida|duvidas|foto|fotos|nota|gosto|gostos)\b/g, ' ');
@@ -959,26 +1409,28 @@ function isMetaOrComplaintMessage(raw = '') {
   const norm = normalizeSearchText(raw);
   if (!norm) return false;
   if (isCourtesyOrAckMessage(norm)) return false;
+  const canon = canonicalizeQueryTokens(raw).join(' ');
+  const testAny = (re) => re.test(norm) || (canon && re.test(canon));
   // Direct bot negation / capability complaint (e.g. "vc n tem acesso", "voce nao responde", "bot nao entende")
-  if (/\b(vc|voce|vcs|tu|ele|robo|bot|ia|sistema|atendente)\s+(n|nao|num)\s+(tem|me\s+responde|responde|sabe|consegue|entend|acess|funciona|manda|envia|mostra)\b/.test(norm)) {
+  if (testAny(/\b(vc|voce|vcs|tu|ele|robo|bot|ia|sistema|atendente)\s+(n|nao|num)\s+(tem|me\s+responde|responde|sabe|consegue|entend|acess|funciona|manda|envia|mostra)\b/)) {
     return true;
   }
   // Meta-complaints / unanswered-question / omission cues
-  if (/\b(te\s+fiz\s+uma\s+pergunta|fiz\s+uma\s+pergunta|fiz\s+pergunta|nao\s+respondeu|n\s+respondeu|nao\s+me\s+respondeu|n\s+me\s+respondeu|nao\s+entendeu|n\s+entendeu|nao\s+entendi|n\s+entendi|sem\s+acesso|nao\s+tem\s+acesso|n\s+tem\s+acesso|responde\s+direito|para\s+de\s+repetir|voce\s+errou|vc\s+errou|ta\s+bugado|bugado|bugando|ta\s+errado|que\s+absurdo|nao\s+e\s+isso|n\s+e\s+isso|nao\s+perguntei\s+isso|eu\s+perguntei|vc\s+nao\s+ta\s+vendo|vc\s+n\s+ta\s+vendo|fala\s+comigo|me\s+responde|cade\s+a\s+resposta|e\s+ai\s+vai\s+responder|ta\s+funcionando|ta\s+ai)\b/.test(norm)) {
+  if (testAny(/\b(te\s+fiz\s+uma\s+pergunta|fiz\s+uma\s+pergunta|fiz\s+pergunta|nao\s+respondeu|n\s+respondeu|nao\s+me\s+respondeu|n\s+me\s+respondeu|nao\s+entendeu|n\s+entendeu|nao\s+entendi|n\s+entendi|sem\s+acesso|nao\s+tem\s+acesso|n\s+tem\s+acesso|responde\s+direito|para\s+de\s+repetir|voce\s+errou|vc\s+errou|ta\s+bugado|bugado|bugando|ta\s+errado|que\s+absurdo|nao\s+e\s+isso|n\s+e\s+isso|nao\s+perguntei\s+isso|eu\s+perguntei|vc\s+nao\s+ta\s+vendo|vc\s+n\s+ta\s+vendo|fala\s+comigo|me\s+responde|cade\s+a\s+resposta|e\s+ai\s+vai\s+responder|ta\s+funcionando|ta\s+ai)\b/)) {
     return true;
   }
   // Missing/unbundled item complaints ("pq vc n me mando td junto", "faltou", "ta faltando", "cade a", "nao veio", "veio faltando", "mando separado")
   if (
-    /\b(?:pq|por\s*que|porque)\b(?:\s+[a-z0-9]+){0,4}\s+\b(?:n|nao|num)\b(?:\s+[a-z0-9]+){0,3}\s+\b(?:mando|mandou|envio|enviou|mostro|mostrou|responde|respondeu|coloco|colocou|incluiu|listou)\b/.test(norm) ||
-    /\b(?:mando|mandou|envio|enviou)\s+(?:(?:tudo|td)\s+junto|separado)\b/.test(norm) ||
-    /\b(?:faltou|ta\s+faltando|esta\s+faltando|ficou\s+faltando|veio\s+faltando|nao\s+veio|n\s+veio|num\s+veio)\b/.test(norm) ||
-    /\b(?:nao|n|num)\s+(?:mandou|mando|enviou|envio|colocou|incluiu|listou)\b/.test(norm) ||
-    /\b(?:cade|kd)\s+(?:a|o|as|os)\b/.test(norm)
+    testAny(/\b(?:pq|por\s*que|porque)\b(?:\s+[a-z0-9]+){0,4}\s+\b(?:n|nao|num)\b(?:\s+[a-z0-9]+){0,3}\s+\b(?:mando|mandou|envio|enviou|mostro|mostrou|responde|respondeu|coloco|colocou|incluiu|listou)\b/) ||
+    testAny(/\b(?:mando|mandou|envio|enviou)\s+(?:(?:tudo|td)\s+junto|separado)\b/) ||
+    testAny(/\b(?:faltou|ta\s+faltando|esta\s+faltando|ficou\s+faltando|veio\s+faltando|nao\s+veio|n\s+veio|num\s+veio)\b/) ||
+    testAny(/\b(?:nao|n|num)\s+(?:mandou|mando|enviou|envio|colocou|incluiu|listou)\b/) ||
+    testAny(/\b(?:cade|kd)\s+(?:a|o|as|os)\b/)
   ) {
     return true;
   }
   // "tem como me ajudar?" / "tem como repetir?"
-  if (/\btem\s+como\s+(?:me\s+)?(?:ajudar|explicar|falar|repetir|mostrar|ver|mandar|enviar|cancelar|corrigir|resolver)\b/.test(norm)) {
+  if (testAny(/\btem\s+como\s+(?:me\s+)?(?:ajudar|explicar|falar|repetir|mostrar|ver|mandar|enviar|cancelar|corrigir|resolver)\b/)) {
     return true;
   }
   return false;
@@ -1001,63 +1453,61 @@ const FLAVOR_TOKENS = new Set([
   'abacaxi', 'maracuja', 'caju', 'pessego', 'manga', 'frutas', 'vermelhas', 'maca', 'tonica'
 ]);
 
-const VARIANT_COLOR_TOKENS = new Set(['prata', 'azul', 'dourada', 'preta', 'verde', 'branca']);
+const VARIANT_COLOR_TOKENS = new Set(['prata', 'azul', 'dourada', 'preta', 'verde', 'branca', 'rosa']);
 
 function hasZeroFlag(str = '') {
-  const pre = preNormalizeSizes(str);
-  const cleaned = pre
-    .replace(/\bsub[\s-]+zero\b/g, 'sub_flag')
+  const stripped = String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\bsub[\s-]*zero\b/g, 'sub_flag')
     .replace(/\b0[.,]0\s*%?\b/g, ' zero ')
     .replace(/\br\$\s*\d+(?:[.,]\d+)*/gi, ' ')
     .replace(/\b\d+[.,]\d+\b/g, ' ');
-  const toks = cleaned.replace(/[^a-z0-9_\s]/g, ' ').split(/\s+/).filter(Boolean);
+  const pre = preNormalizeSizes(stripped);
+  const canonToks = canonicalizeQueryTokens(pre);
+  const tokSet = new Set(canonToks);
+  const joined = canonToks.join(' ');
   if (
-    toks.includes('zero') ||
-    toks.includes('zeros') ||
-    toks.includes('zro') ||
-    toks.includes('diet') ||
-    toks.includes('00') ||
-    /\b(?:heineken|amstel|budweiser|brahma|skol|antarctica|stella|corona|bohemia|kaiser|ecobier|cerveja|coca|guarana|sprite|fanta|pepsi|lata|long|garrafa)\s+0\b|\b0\s+(?:lata|long|269|330|350|355|473|ml)\b/.test(cleaned) ||
-    /\bsem\s+(?:acucar|acucares|alcool|alcol)\b/.test(cleaned) ||
-    /\bs\s*\/\s*(?:acucar(?:es)?|alco+l)\b/.test(cleaned)
+    tokSet.has('zero') ||
+    tokSet.has('diet') ||
+    tokSet.has('00') ||
+    /\b(?:heineken|amstel|budweiser|brahma|skol|antarctica|stella|corona|bohemia|kaiser|ecobier|cerveja|coca|guarana|sprite|fanta|pepsi|lata|long|garrafa)\s+0\b|\b0\s+(?:lata|long|269|330|350|355|473|ml)\b/.test(joined) ||
+    /\b(?:sem|sen|sm)\s+(?:acucar|acucares|as+ucar|asukar|acuca|alcool|alcol|alcoo)\b/.test(pre) ||
+    /\b(?:s|sm)\s*\/\s*(?:acucar(?:es)?|as+ucar|asukar|acuca|alco+l|alcoo)\b/.test(pre) ||
+    /\bsem\s+(?:acucar|alcool)\b/.test(joined)
   ) {
     return true;
-  }
-  if (toks.includes('sem')) {
-    const canonJoined = canonicalizeQueryTokens(cleaned).join(' ');
-    return /\bsem\s+(?:acucar|alcool)\b/.test(canonJoined);
   }
   return false;
 }
 
 function hasRetornavelFlag(str = '') {
-  const norm = normalizeSearchText(str);
-  if (/\b(retornavel|retornaveis|retonavel|retonaveis|retornav|retornave|retorn|casco|vasilhame)\b/.test(norm)) {
+  const toks = canonicalizeQueryTokens(str);
+  const tokSet = new Set(toks);
+  if (tokSet.has('retornavel') || tokSet.has('casco') || tokSet.has('vasilhame')) {
     return true;
   }
-  if (/\bks\b/.test(norm) && !hasDescartavelFlag(norm)) {
+  if (tokSet.has('ks') && !hasDescartavelFlag(str)) {
     return true;
-  }
-  if (/[a-z]{7,}/.test(norm) && /\b[a-z]*r[a-z]*t[a-z]*v[a-z]*l\b|\bret[a-z]{4,}\b|\bter[a-z]{4,}\b/.test(norm)) {
-    return canonicalizeQueryTokens(norm).includes('retornavel');
   }
   return false;
 }
 
 function hasDescartavelFlag(str = '') {
-  const norm = normalizeSearchText(str);
-  return /\b(descartavel|descartaveis|descartav|descartave|descatavel|descart)\b/.test(norm);
+  return canonicalizeQueryTokens(str).includes('descartavel');
 }
 
 function hasBarrilFlag(str = '') {
-  const norm = normalizeSearchText(str);
-  return /\b(barril|barris|keg|chopeira)\b/.test(norm);
+  const tokSet = new Set(canonicalizeQueryTokens(str));
+  return tokSet.has('barril') || tokSet.has('keg') || tokSet.has('chopeira');
 }
 
 function hasPackFlag(str = '') {
   const raw = String(str || '');
   const norm = normalizeSearchText(raw);
-  return /\b(pack|packs|fardo|fardos|caixa|caixas|engradado|engradados)\b/.test(norm) ||
+  const tokSet = new Set(canonicalizeQueryTokens(raw));
+  return tokSet.has('pack') || tokSet.has('fardo') || tokSet.has('caixa') || tokSet.has('cx') || tokSet.has('engradado') ||
     /\bc\s*\/\s*\d+\b/i.test(raw) ||
     /\bcom\s+\d+\s+(?:latas?|garrafas?|unid|unidades?)\b/.test(norm);
 }
@@ -1096,9 +1546,11 @@ function hasPetFlag(str = '') {
 }
 
 function hasLongNeckFlag(str = '') {
-  const norm = normalizeSearchText(str);
-  if (/\blong\s+necks?\b/.test(norm)) return true;
-  if (/\blong\b/.test(norm) && !/\b(?:lata|latao|litrao|barril|pet|garrafa\s+600)\b/.test(norm)) return true;
+  const toks = canonicalizeQueryTokens(str);
+  const tokSet = new Set(toks);
+  const joined = toks.join(' ');
+  if (/\blong\s+neck\b/.test(joined)) return true;
+  if (tokSet.has('long') && !tokSet.has('lata') && !tokSet.has('latao') && !tokSet.has('litrao') && !tokSet.has('barril') && !tokSet.has('pet') && !/\bgarrafa\s+600\b/.test(joined)) return true;
   return false;
 }
 
@@ -1145,12 +1597,20 @@ function hasVidroFlag(str = '') {
 
 function hasComGasFlag(str = '') {
   const pre = preNormalizeSizes(str);
-  return /\b(?:com\s+ga[sz]|c\s*\/\s*g(?:a[sz])?|c\s+ga[sz])\b/.test(pre);
+  if (/\b(?:com|con|cm)\s+g(?:a[sz]|sa|s)\b|\b(?:c|cm)\s*\/\s*g(?:a[sz]|sa|s)?\b|\bc\s+g(?:a[sz]|sa)\b/.test(pre)) {
+    return true;
+  }
+  const joined = canonicalizeQueryTokens(str).join(' ');
+  return /\bcom\s+gas\b/.test(joined);
 }
 
 function hasSemGasFlag(str = '') {
   const pre = preNormalizeSizes(str);
-  return /\b(?:sem\s+ga[sz]|s\s*\/\s*g(?:a[sz])?|s\s+ga[sz])\b/.test(pre);
+  if (/\b(?:sem|sen|sm)\s+g(?:a[sz]|sa|s)\b|\b(?:s|sm)\s*\/\s*g(?:a[sz]|sa|s)?\b|\bs\s+g(?:a[sz]|sa)\b/.test(pre)) {
+    return true;
+  }
+  const joined = canonicalizeQueryTokens(str).join(' ');
+  return /\bsem\s+gas\b/.test(joined);
 }
 
 function extractCleanItemName(raw = '', fallback = '') {
@@ -1201,10 +1661,10 @@ function extractCleanItemName(raw = '', fallback = '') {
   return s.slice(0, 80);
 }
 
-function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder = null, pendingStockCheck = null } = {}) {
+function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder = null, pendingStockCheck = null, _vocabCtx = null } = {}) {
   const raw = String(incomingText || '').trim();
   const norm = normalizeSearchText(raw);
-  const tokens = canonicalizeQueryTokens(raw);
+  const tokens = canonicalizeQueryTokens(raw, _vocabCtx);
   const tokenSet = new Set(tokens);
   const joined = tokens.join(' ');
   const sizes = extractSizes(raw);
@@ -1226,7 +1686,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   const wantsSemGas = hasSemGasFlag(raw);
   const isWaterGasModifier = wantsComGas || wantsSemGas;
 
-  const isExplicitPhotoRequest = /\b(foto|fotos|imagem|imagens|manda a foto|mandar foto|mande a foto|me manda foto|quero ver|mostra|mostrar)\b/.test(norm);
+  const isExplicitPhotoRequest = /\b(foto|fotos|imagem|imagens|manda a foto|mandar foto|mande a foto|me manda foto|quero ver|mostra|mostrar)\b/.test(joined) || /\b(foto|fotos|imagem|imagens|quero ver|mostra|mostrar)\b/.test(norm);
 
   // Detect explicit category signal
   let matchedCategory = null;
@@ -1234,7 +1694,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   const hasCervejaCat = tokenSet.has('cerveja') || tokenSet.has('chopp');
   const hasAguaCat = tokenSet.has('agua') || tokenSet.has('mineral') || tokenSet.has('galao') || tokenSet.has('acqua') || tokenSet.has('aquavita') || tokenSet.has('aquatuba') || tokenSet.has('acquanova');
   const hasGasCat = (
-    tokenSet.has('gas') || tokenSet.has('botijao') || tokenSet.has('liquigas') || tokenSet.has('ultragaz')
+    tokenSet.has('gas') || tokenSet.has('botijao') || tokenSet.has('liquigas') || tokenSet.has('ultragaz') || tokenSet.has('copagas') || tokenSet.has('consigaz')
   ) && !isWaterGasModifier && !hasAguaCat;
 
   if (hasRefrigeranteCat) matchedCategory = 'Refrigerante';
@@ -1277,7 +1737,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
         // still avoid bare "ice" unless paired with drink word or brand
         if (t === 'ice' && tokens.length === 1) continue;
         // Exception: "51" could be a street address number in "entrega na rua brasil 51"!
-        if (t === '51' && /\b(rua|av|avenida|alameda|travessa|casa|apto|bloco|numero|n|entrega|entregar)\b/.test(norm)) continue;
+        if (t === '51' && /\b(rua|av|avenida|alameda|travessa|casa|apto|bloco|numero|n|entrega|entregar)\b/.test(joined)) continue;
         // Exception: "velho" alone (e.g. "endereco velho"), only flag "velho barreiro"
         if (t === 'velho' && !tokenSet.has('barreiro')) continue;
         isOutOfMenuCandidate = true;
@@ -1290,7 +1750,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   // Special case: "original" is out-of-menu beer brand ONLY when NOT describing Coca/Fanta/Guaraná/Água sabor original
   if (!isOutOfMenuCandidate && tokenSet.has('original')) {
     const isSoftDrinkOrWater = matchedCategory === 'Refrigerante' || matchedCategory === 'Água' || tokenSet.has('coca') || tokenSet.has('fanta') || tokenSet.has('guarana');
-    if (!isSoftDrinkOrWater && (hasCervejaCat || /\b(tem|quero|queria|manda|vende|cerveja|pack|lata|600ml|350ml|long|neck|fardo|caixa)\b/.test(norm) || tokens.length <= 2)) {
+    if (!isSoftDrinkOrWater && (hasCervejaCat || /\b(tem|quero|queria|manda|vende|cerveja|pack|lata|600ml|350ml|long|neck|fardo|caixa)\b/.test(joined) || tokens.length <= 2)) {
       isOutOfMenuCandidate = true;
       unknownBrandHint = 'original';
       if (!matchedCategory) matchedCategory = 'Cerveja';
@@ -1298,7 +1758,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   }
 
   // Special case: "cerveja sol" / "long neck sol" / "tem sol"
-  if (!isOutOfMenuCandidate && tokenSet.has('sol') && (hasCervejaCat || /\b(tem|long neck|lata|garrafa|600ml|350ml)\b/.test(norm))) {
+  if (!isOutOfMenuCandidate && tokenSet.has('sol') && (hasCervejaCat || /\b(tem|long neck|lata|garrafa|600ml|350ml)\b/.test(joined))) {
     isOutOfMenuCandidate = true;
     unknownBrandHint = 'sol';
     if (!matchedCategory) matchedCategory = 'Cerveja';
@@ -1319,39 +1779,39 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     }
   }
 
-  // Clear conflicting matchedBrand when dual/unknown soda brand explicitly overrides (e.g. "guaraná schin")
-  if (isOutOfMenuCandidate && unknownBrandHint === 'schin' && tokenSet.has('guarana')) {
+  // Clear conflicting matchedBrand when dual/unknown brand explicitly overrides (e.g. "guaraná schin", "cerveja petra")
+  if (isOutOfMenuCandidate && ((unknownBrandHint === 'schin' && tokenSet.has('guarana')) || (unknownBrandHint === 'petra' && matchedBrand === 'Petra'))) {
     matchedBrand = null;
   }
 
   // Also check if query references an already-known pendingStockCheck
   if (pendingStockCheck?.itemName && pendingStockCheck.status === 'owner_confirmed') {
-    const pToks = canonicalizeQueryTokens(pendingStockCheck.itemName).filter(t => t.length >= 3 && !STOP_WORDS_PT.has(t));
+    const pToks = canonicalizeQueryTokens(pendingStockCheck.itemName, _vocabCtx).filter(t => t.length >= 3 && !STOP_WORDS_PT.has(t));
     if (pToks.length > 0 && pToks.some(pt => tokenSet.has(pt))) {
       isOutOfMenuCandidate = false;
     }
   }
 
-  // Detect store_info, payment_info, appointment, order, greeting
-  const hasAddressDeliveryCtx = /\b(entrega|entregar|entregam|manda aqui|manda na|manda no|rua|avenida|av|bairro|apto|apartamento|bloco|casa)\b/.test(norm);
-  const hasOrderVerb = /\b(quero|queria|manda|mande|pode mandar|vou querer|separa|bota|coloca|fecha|fechar|fechado|fechou|pedido|encomenda|adiciona|acrescenta)\b/.test(norm);
-  const hasLeadingQty = /\b([1-9]\d*)\s*(x\s*)?(coca|cola|fanta|guarana|heineken|skol|brahma|antarctica|amstel|ecobier|kaiser|cerveja|refrigerante|agua|galao|gas|lata|latao|litrao|garrafa|pack|fardo|caixa|barril|aquavita|aquatuba)\b/.test(joined);
+  // Detect store_info, payment_info, appointment, order, greeting (inspect canonicalized joined text!)
+  const hasAddressDeliveryCtx = /\b(entrega|entregar|entregam|manda aqui|manda na|manda no|rua|avenida|av|bairro|apto|apartamento|bloco|casa)\b/.test(joined);
+  const hasOrderVerb = /\b(quero|queria|manda|mande|pode mandar|vou querer|separa|bota|coloca|fecha|fechar|fechado|fechou|pedido|encomenda|adiciona|acrescenta)\b/.test(joined);
+  const hasLeadingQty = /\b([1-9]\d*)\s*(x\s*)?(coca|cola|fanta|guarana|heineken|skol|brahma|antarctica|amstel|ecobier|kaiser|cerveja|refrigerante|agua|galao|gas|copagas|consigaz|liquigas|ultragaz|lata|latao|litrao|garrafa|pack|fardo|caixa|barril|aquavita|aquatuba|levity)\b/.test(joined);
 
   const isStoreInfoSignal = (
-    /\b(horario|horarios|funcionamento|que horas|abre|abrem|abrir|fecha|fecham|fechar|endereco|enderecos|onde fica|onde voces ficam|localizacao|telefone|fixo|contato|whatsapp alternativo|outro numero|outro telefone)\b/.test(norm) ||
-    /\b(ta|esta|estao|fica|ficam|vcs tao|voces estao)\s+(aberto|aberta|abertos|fechado|fechada|fechados)\b/.test(norm) ||
-    /\b(aberto|aberta)\s+(agora|hoje|ainda)\b/.test(norm) ||
-    (/\bnumero\b/.test(norm) && /\b(qual|outro|passa|loja|fixo|telefone|contato|zap|whatsapp|de voces)\b/.test(norm))
+    /\b(horario|horarios|funcionamento|que horas|abre|abrem|abrir|fecha|fecham|fechar|endereco|enderecos|onde fica|onde voces ficam|localizacao|telefone|fixo|contato|whatsapp alternativo|outro numero|outro telefone)\b/.test(joined) ||
+    /\b(ta|esta|estao|fica|ficam|vcs tao|voces estao)\s+(aberto|aberta|abertos|fechado|fechada|fechados)\b/.test(joined) ||
+    /\b(aberto|aberta)\s+(agora|hoje|ainda)\b/.test(joined) ||
+    (/\bnumero\b/.test(joined) && /\b(qual|outro|passa|loja|fixo|telefone|contato|zap|whatsapp|de voces)\b/.test(joined))
   ) && !hasAddressDeliveryCtx;
 
-  const isConvenioPaymentPhrase = /\b(convenio|convenho|conveinio|conveino|conveno|marcar|marca ai|marca na conta|marcar na conta|anota na conta|coloca no meu nome|coloca na conta|fiado|pendura|acerto depois)\b/.test(norm);
+  const isConvenioPaymentPhrase = /\b(convenio|convenho|conveinio|conveino|conveno|marcar|marca ai|marca na conta|marcar na conta|anota na conta|coloca no meu nome|coloca na conta|fiado|pendura|acerto depois)\b/.test(joined);
   const isPaymentInfoSignal = (
-    /\b(forma de pagamento|formas de pagamento|como pago|como pagar|meio de pagamento|meios de pagamento|aceita|aceitam|passa cartao|passam cartao|faz fiado|faz convenio|faz convenho|tem convenio|tem convenho|aceita pix|aceita piks|aceita cartao|aceita dinheiro|parcela)\b/.test(norm) ||
-    /\b(pix|piks|pisc|piquis|pics|pyx|dinheiro|dinhero|dinherio|cartao|carto|cartam|debito|credito|convenio|convenho|conveinio|conveino|conveno)\b/.test(norm)
+    /\b(forma de pagamento|formas de pagamento|como pago|como pagar|meio de pagamento|meios de pagamento|aceita|aceitam|passa cartao|passam cartao|faz fiado|faz convenio|tem convenio|aceita pix|aceita cartao|aceita dinheiro|parcela)\b/.test(joined) ||
+    /\b(pix|dinheiro|cartao|debito|credito|convenio)\b/.test(joined)
   );
-  const isPaymentQuestion = /\b(forma[s]? de pagamento|como pago|como pagar|aceita|aceitam|passa|passam|faz|tem|quais)\b/.test(norm) && !hasOrderVerb && !hasLeadingQty;
+  const isPaymentQuestion = /\b(forma[s]? de pagamento|como pago|como pagar|aceita|aceitam|passa|passam|faz|tem|quais)\b/.test(joined) && !hasOrderVerb && !hasLeadingQty;
 
-  const isAppointmentSignal = /\b(agendar|agendamento|marcar horario|horarios disponiveis|reservar horario|consulta|sessao)\b/.test(norm) && !isConvenioPaymentPhrase;
+  const isAppointmentSignal = /\b(agendar|agendamento|marcar horario|horarios disponiveis|reservar horario|consulta|sessao)\b/.test(joined) && !isConvenioPaymentPhrase;
 
   const hasSpecificVariant = (
     sizes.length > 0 ||
@@ -1375,9 +1835,9 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
     })
   );
 
-  const hasPriceAsk = /\b(quanto|qto|qtos|qta|qnt|qnto|qntos|qnta|qntas|kto|valor|preco|custa|custam|sai por|sai a)\b/.test(norm);
+  const hasPriceAsk = /\b(quanto|qto|qtos|qta|qnt|qnto|qntos|qnta|qntas|kto|valor|preco|custa|custam|sai por|sai a)\b/.test(joined);
   const hasProductEntity = Boolean(matchedBrand || matchedCategory || sizes.length > 0);
-  const hasCatalogListCue = /\b(quais|qual|lista|listar|menu|cardapio|catalogo|opcoes|variedades|todas|todos|tudo|mostra|mostrar|tem|vcs tem|voces tem|me manda os|me manda as|manda os|manda as|me manda todas|me manda todos|manda todas|manda todos)\b/.test(norm);
+  const hasCatalogListCue = /\b(quais|qual|lista|listar|menu|cardapio|catalogo|opcoes|variedades|todas|todos|tudo|mostra|mostrar|tem|vcs tem|voces tem|me manda os|me manda as|manda os|manda as|me manda todas|me manda todos|manda todas|manda todos)\b/.test(joined);
   const isMetaComplaint = isMetaOrComplaintMessage(raw);
   const isCourtesyAck = isCourtesyOrAckMessage(raw);
   const isConfusionCue = isConfusionOrClarificationCue(raw, { hasHistory: Array.isArray(history) && history.length > 0 });
@@ -1399,12 +1859,12 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   );
 
   // Order candidate detection (strictly exclude photo requests, bare/broad list requests, meta-complaints, and out-of-menu)
-  const isBroadListOrderExclusion = /\b(ver|saber|lista|listar|opcoes|variedades|quais|todas|todos|tudo|catalogo|cardapio|menu|categorias|marcas|precos|valores|mostra|mostre|mostrar)\b/.test(norm);
+  const isBroadListOrderExclusion = /\b(ver|saber|lista|listar|opcoes|variedades|quais|todas|todos|tudo|catalogo|cardapio|menu|categorias|marcas|precos|valores|mostra|mostre|mostrar)\b/.test(joined);
   const isOrderCandidate = !isOutOfMenuCandidate && !isExplicitPhotoRequest && !isMetaComplaint && !isCourtesyAck && !isCatalogOverview && (
-    (recentOpenOrder && (hasAddressDeliveryCtx || isConvenioPaymentPhrase || /\b(pix|piks|pisc|piquis|pics|pyx|dinheiro|dinhero|dinherio|cartao|carto|debito|credito|retirar|retirada|pode confirmar|confirma|fechar|fecha)\b/.test(norm))) ||
+    (recentOpenOrder && (hasAddressDeliveryCtx || isConvenioPaymentPhrase || /\b(pix|dinheiro|cartao|debito|credito|retirar|retirada|pode confirmar|confirma|fechar|fecha)\b/.test(joined))) ||
     (isConvenioPaymentPhrase && !isPaymentQuestion) ||
-    (hasOrderVerb && (hasLeadingQty || /\b(esse|essa|isso|pedido|fechar)\b/.test(norm) || (hasProductEntity && hasSpecificVariant)) && !isBroadListOrderExclusion) ||
-    (hasLeadingQty && !/\b(quanto|qto|qnt|qual|quais|foto|imagem|tem)\b/.test(norm))
+    (hasOrderVerb && (hasLeadingQty || /\b(esse|essa|isso|pedido|fechar)\b/.test(joined) || (hasProductEntity && hasSpecificVariant)) && !isBroadListOrderExclusion) ||
+    (hasLeadingQty && !/\b(quanto|qto|qnt|qual|quais|foto|imagem|tem)\b/.test(joined))
   );
 
   let intent = 'general';
@@ -1431,7 +1891,7 @@ function classifyQueryIntent(incomingText = '', { history = [], recentOpenOrder 
   } else if (matchedBrand && (hasSpecificVariant || hasPriceAsk || isExplicitPhotoRequest)) {
     // e.g. "quais cocas colas vc tem?" / "me manda todas as cocas q vc tem" -> brand_list;
     // "quanto tá a coca 2l?" or "quero ver a foto da coca cola 350ml lata" -> product_exact!
-    if (!hasSpecificVariant && hasCatalogListCue && /\b(quais|opcoes|tipos|lista|todas|todos|tudo)\b/.test(norm)) {
+    if (!hasSpecificVariant && hasCatalogListCue && /\b(quais|opcoes|tipos|lista|todas|todos|tudo)\b/.test(joined)) {
       intent = 'brand_list';
     } else {
       intent = 'product_exact';
@@ -1647,8 +2107,7 @@ function inferDynamicBrandFromProducts(activeProducts, tokens) {
 }
 
 function scoreProductForQuery(product, { tokens, classification, primarySet }) {
-  const pNameNorm = normalizeSearchText(product?.name || '');
-  const pNameToks = canonicalizeQueryTokens(product?.name || '');
+  const pNameToks = normalizeCatalogTokensOnly(getProductSearchText(product));
   const pNameSet = new Set(pNameToks);
   const pSizes = extractSizes(product?.name || '');
   const attrs = classification.attributes || {};
@@ -1656,7 +2115,7 @@ function scoreProductForQuery(product, { tokens, classification, primarySet }) {
 
   for (const qt of primarySet) {
     if (pNameSet.has(qt)) score += 16;
-    else if (qt.length >= 4 && pNameNorm.includes(qt)) score += 10;
+    else if (tokenMatchesWordOrPrefix(pNameToks, pNameSet, qt)) score += 10;
   }
 
   // Size exactness
@@ -1714,9 +2173,11 @@ function retrieveCatalogForQuery(products = [], {
   maxCount = 35
 } = {}) {
   const activeProducts = (Array.isArray(products) ? products : []).filter(p => p && p.active !== false);
+  const vocabCtx = getCatalogVocabContext(Array.isArray(products) ? products : activeProducts);
   const categorySummary = buildCategorySummary(activeProducts);
-  const classification = classifyQueryIntent(incomingText, { history, recentOpenOrder, pendingStockCheck });
-  const tokens = canonicalizeQueryTokens(incomingText);
+  const classification = classifyQueryIntent(incomingText, { history, recentOpenOrder, pendingStockCheck, _vocabCtx: vocabCtx });
+  const tokens = canonicalizeQueryTokens(incomingText, vocabCtx);
+  const canonJoined = tokens.join(' ');
   const normIn = normalizeSearchText(incomingText);
 
   // Enrich classification dynamically for non-Top-Beer workspaces (never hijack meta/overview/greetings!)
@@ -1757,7 +2218,7 @@ function retrieveCatalogForQuery(products = [], {
     if (!pendingStockCheck || pendingStockCheck.status !== 'owner_confirmed' || !pendingStockCheck.itemName) return false;
     const itemNorm = normalizeSearchText(pendingStockCheck.itemName);
     if (itemNorm.length >= 3 && normIn.includes(itemNorm)) return true;
-    const pToks = Array.from(new Set(getDistinctiveQueryTokens(canonicalizeQueryTokens(pendingStockCheck.itemName))));
+    const pToks = Array.from(new Set(getDistinctiveQueryTokens(canonicalizeQueryTokens(pendingStockCheck.itemName, vocabCtx))));
     if (pToks.length === 0) return false;
     const qDistinct = Array.from(new Set(getDistinctiveQueryTokens(tokens)));
     const tSet = new Set(tokens);
@@ -1769,14 +2230,14 @@ function retrieveCatalogForQuery(products = [], {
 
   // Verify out-of-menu candidates dynamically against activeProducts (respecting category!)
   if (classification.isOutOfMenuCandidate && !matchesOwnerConfirmed) {
-    const hintToks = canonicalizeQueryTokens(classification.unknownBrandHint || '').filter(t => t.length >= 2);
+    const hintToks = canonicalizeQueryTokens(classification.unknownBrandHint || '', vocabCtx).filter(t => t.length >= 2);
     const categoryPool = classification.matchedCategory
       ? activeProducts.filter(p => productMatchesCategory(p, classification.matchedCategory))
       : activeProducts;
 
     const realMatch = hintToks.length > 0
       ? categoryPool.filter(p => {
-          const pSet = new Set(canonicalizeQueryTokens(`${p?.name || ''} ${p?.category || ''}`));
+          const pSet = new Set(normalizeCatalogTokensOnly(getProductSearchText(p)));
           return hintToks.every(ht => pSet.has(ht));
         })
       : [];
@@ -1800,7 +2261,7 @@ function retrieveCatalogForQuery(products = [], {
   }
 
   // Check whether catalog actually uses the requested category name (multi-tenant safety)
-  const matchedBrands = getAllMatchedBrands(tokens, tokens.join(' '));
+  const matchedBrands = getAllMatchedBrands(tokens, canonJoined);
   const isMultiBrand = matchedBrands.length > 1 && !classification.isOutOfMenuCandidate;
   const hasMatchingCategoryInCatalog = classification.matchedCategory
     ? activeProducts.some(p => productMatchesCategory(p, classification.matchedCategory))
@@ -1843,11 +2304,16 @@ function retrieveCatalogForQuery(products = [], {
   }
 
   // Check explicit availability questions ("tem X?", "vendem X?") for genuine unknown product/flavor tokens ONLY.
-  // NEVER fire on meta-complaints, negations ("n tem", "nao tem"), courtesy phrases, or broad brand/category list requests!
-  const hasNegatedTem = /\b(n|nao|num)\s+(tem|t[eê]m|vende|vendem)\b/.test(normIn);
-  const isNonProductPolicyAsk = tokens.some(t => NON_PRODUCT_AVAIL_WORDS.has(t)) && !classification.matchedBrand && !classification.matchedCategory;
+  // NEVER fire on meta-complaints, negations ("n tem", "nao tem"), courtesy phrases, typo'd stop/store/payment words, or broad brand/category list requests!
+  const hasNegatedTem = /\b(n|nao|num)\s+(tem|t[eê]m|vende|vendem)\b/.test(normIn) || /\b(n|nao|num)\s+(tem|vende|vendem)\b/.test(canonJoined);
+  const isNonProductPolicyAsk = tokens.some(t => {
+    if (NON_PRODUCT_AVAIL_WORDS.has(t)) return true;
+    if (vocabCtx.productExactSet.has(t) || KNOWN_OUT_OF_MENU_SINGLE.has(t)) return false;
+    const shieldHit = resolveShieldToken(t);
+    return Boolean(shieldHit && NON_PRODUCT_AVAIL_WORDS.has(shieldHit));
+  }) && !classification.matchedBrand && !classification.matchedCategory;
   const isBroadListPhrasing = (
-    (/\b(todas|todos|tudo|quais|lista|listar|catalogo|cardapio|menu|opcoes|variedades|o que (vc|voce|vcs) tem)\b/.test(normIn) &&
+    (/\b(todas|todos|tudo|quais|lista|listar|catalogo|cardapio|menu|opcoes|variedades|o que (vc|voce|vcs) tem)\b/.test(canonJoined) &&
       (Boolean(classification.matchedBrand || classification.matchedCategory) && pool.length > 0)) ||
     /\b(essas?|esses?|isso)\s+(?:sao\s+)?(?:todas|todos|tudo|as\s+unicas|os\s+unicos)\b/.test(normIn) ||
     /\b(?:so|apenas|somente)\s+tem\s+(?:essas?|esses?|isso)\b/.test(normIn) ||
@@ -1860,32 +2326,30 @@ function retrieveCatalogForQuery(products = [], {
     !isNonProductPolicyAsk &&
     !hasNegatedTem &&
     !isBroadListPhrasing &&
-    /\b(tem|t[eê]m|vende|vendem|trabalha com|trabalham com)\b/.test(normIn)
+    (/\b(tem|t[eê]m|vende|vendem|trabalha com|trabalham com)\b/.test(normIn) || /\b(tem|vende|vendem|trabalha com|trabalham com)\b/.test(canonJoined))
   );
   const distinctTokens = getDistinctiveQueryTokens(tokens);
   if (isExplicitAvailAsk && !matchesOwnerConfirmed && distinctTokens.length > 0) {
     const unmatchedDistinct = distinctTokens.filter(dt =>
       !pool.some(p => {
-        const pCombined = `${p?.name || ''} ${p?.category || ''}`;
-        const pNorm = normalizeSearchText(pCombined);
-        const pToks = canonicalizeQueryTokens(pCombined);
-        return pToks.includes(dt) || (dt.length >= 4 && pNorm.includes(dt));
+        const pToks = normalizeCatalogTokensOnly(getProductSearchText(p));
+        const pSet = new Set(pToks);
+        return tokenMatchesWordOrPrefix(pToks, pSet, dt);
       })
     );
-    // Guard: ignore matched brand/category canonical tokens
+    // Guard: ignore matched brand/category canonical tokens + stop/store/payment typo shield
     const brandTokSet = new Set(
       (isMultiBrand ? matchedBrands.map(b => b.key) : [classification.matchedBrand || ''])
-        .flatMap(bk => canonicalizeQueryTokens(bk))
+        .flatMap(bk => canonicalizeQueryTokens(bk, vocabCtx))
     );
     const catTokSet = new Set(
       (isMultiBrand ? matchedBrands.map(b => b.category) : [classification.matchedCategory || ''])
-        .flatMap(ck => canonicalizeQueryTokens(ck))
+        .flatMap(ck => canonicalizeQueryTokens(ck, vocabCtx))
     );
     const trulyMissing = unmatchedDistinct.filter(dt =>
       !brandTokSet.has(dt) &&
       !catTokSet.has(dt) &&
-      !NON_PRODUCT_AVAIL_WORDS.has(dt) &&
-      !STOP_WORDS_PT.has(dt)
+      !isNonProductShieldToken(dt, vocabCtx)
     );
     // Trigger stock_check ONLY if every trulyMissing token looks like a real product/flavor word (not meta/conversational)
     const missingCleanLabel = trulyMissing.length > 0
@@ -1977,7 +2441,8 @@ function retrieveCatalogForQuery(products = [], {
     const isFollowUp = (
       wantsPackagingOnlyFollowUp ||
       wantsNormalFollowUp ||
-      /\b(ela|ele|eles|elas|del[ae]s?|ess[ae]s?|iss[oa]|dess[ae]s?|aquel[ae]s?|quanto|qto|qnt|valor|prec[oa]|foto|imagem|manda|mais\s+barat[ao]?|mais\s+car[ao]?|menor\s+preco|maior\s+preco|primeir[ao]|segund[ao]|terceir[ao]|opcao\s+[123]|(?:a|o)\s+[123]|zero|sem\s+alcool|sem\s+acucar|diet|pode\s+ser)\b/.test(normIn)
+      /\b(ela|ele|eles|elas|del[ae]s?|ess[ae]s?|iss[oa]|dess[ae]s?|aquel[ae]s?|quanto|qto|qnt|valor|prec[oa]|foto|imagem|manda|mais\s+barat[ao]?|mais\s+car[ao]?|menor\s+preco|maior\s+preco|primeir[ao]|segund[ao]|terceir[ao]|opcao\s+[123]|(?:a|o)\s+[123]|zero|sem\s+alcool|sem\s+acucar|diet|pode\s+ser)\b/.test(normIn) ||
+      /\b(quanto|valor|prec[oa]|foto|imagem|manda|mais\s+barat[ao]?|mais\s+car[ao]?|menor\s+preco|maior\s+preco|zero|sem\s+alcool|sem\s+acucar|diet)\b/.test(canonJoined)
     );
     if (isFollowUp && (recentOpenOrder?.items?.length || history.length > 0)) {
       const parsePriceNum = (val) => {
@@ -2095,9 +2560,9 @@ function retrieveCatalogForQuery(products = [], {
         return itNorm ? activeProducts.find(p => normalizeSearchText(p.name) === itNorm) : null;
       }).filter(Boolean);
 
-      const wantsCheapest = /\b(mais\s+barat[ao]?|menor\s+preco|em\s+conta|baratinh[ao])\b/.test(normIn);
-      const wantsMostExpensive = /\b(mais\s+car[ao]?|maior\s+preco)\b/.test(normIn);
-      const wantsZeroFollowUp = /\b(zero|sem\s+alcool|sem\s+acucar|diet)\b/.test(normIn);
+      const wantsCheapest = /\b(mais\s+barat[ao]?|menor\s+preco|em\s+conta|baratinh[ao])\b/.test(canonJoined) || /\b(mais\s+barat[ao]?|menor\s+preco|em\s+conta|baratinh[ao])\b/.test(normIn);
+      const wantsMostExpensive = /\b(mais\s+car[ao]?|maior\s+preco)\b/.test(canonJoined) || /\b(mais\s+car[ao]?|maior\s+preco)\b/.test(normIn);
+      const wantsZeroFollowUp = /\b(zero|sem\s+alcool|sem\s+acucar|diet)\b/.test(canonJoined) || /\b(zero|sem\s+alcool|sem\s+acucar|diet)\b/.test(normIn);
       const ordinalIdx = /\b(?:primeir[ao]|opcao\s+1|(?:^|\s)[ao]\s+1(?:\s|$))\b/.test(normIn) ? 0
         : (/\b(?:segund[ao]|opcao\s+2|(?:^|\s)[ao]\s+2(?:\s|$))\b/.test(normIn) ? 1
         : (/\b(?:terceir[ao]|opcao\s+3|(?:^|\s)[ao]\s+3(?:\s|$))\b/.test(normIn) ? 2 : -1));
@@ -2217,10 +2682,9 @@ function retrieveCatalogForQuery(products = [], {
   if (!classification.matchedCategory && !classification.matchedBrand) {
     if (distinctTokens.length > 0) {
       const tokenMatches = pool.filter(p => {
-        const pCombined = `${p?.name || ''} ${p?.category || ''}`;
-        const pNorm = normalizeSearchText(pCombined);
-        const pSet = new Set(canonicalizeQueryTokens(pCombined));
-        return distinctTokens.every(dt => pSet.has(dt) || (dt.length >= 4 && pNorm.includes(dt)));
+        const pToks = normalizeCatalogTokensOnly(getProductSearchText(p));
+        const pSet = new Set(pToks);
+        return distinctTokens.every(dt => tokenMatchesWordOrPrefix(pToks, pSet, dt));
       });
       if (tokenMatches.length === 0) {
         return {
@@ -2244,22 +2708,21 @@ function retrieveCatalogForQuery(products = [], {
       pool = [];
     }
   } else if (distinctTokens.length > 0) {
-    // Narrow further by distinctive non-brand/non-category tokens (e.g. "aquavita", "fanta uva", "prata", "liquigas")
+    // Narrow further by distinctive non-brand/non-category tokens (e.g. "aquavita", "fanta uva", "prata", "liquigas", "rosa")
     const brandSet = new Set(
       (isMultiBrand ? matchedBrands.map(b => b.key) : [classification.matchedBrand || ''])
-        .flatMap(bk => canonicalizeQueryTokens(bk))
+        .flatMap(bk => canonicalizeQueryTokens(bk, vocabCtx))
     );
     const catSet = new Set(
       (isMultiBrand ? matchedBrands.map(b => b.category) : [classification.matchedCategory || ''])
-        .flatMap(ck => canonicalizeQueryTokens(ck))
+        .flatMap(ck => canonicalizeQueryTokens(ck, vocabCtx))
     );
     const extraDistinct = distinctTokens.filter(dt => !brandSet.has(dt) && !catSet.has(dt));
     if (extraDistinct.length > 0) {
       const narrowed = pool.filter(p => {
-        const pCombined = `${p?.name || ''} ${p?.category || ''}`;
-        const pNorm = normalizeSearchText(pCombined);
-        const pSet = new Set(canonicalizeQueryTokens(pCombined));
-        return extraDistinct.every(dt => pSet.has(dt) || (dt.length >= 4 && pNorm.includes(dt)));
+        const pToks = normalizeCatalogTokensOnly(getProductSearchText(p));
+        const pSet = new Set(pToks);
+        return extraDistinct.every(dt => tokenMatchesWordOrPrefix(pToks, pSet, dt));
       });
       if (narrowed.length > 0) pool = narrowed;
     }
@@ -2274,7 +2737,7 @@ function retrieveCatalogForQuery(products = [], {
   });
   if (flavorOrColorTokens.length > 0 && !isMultiBrand) {
     const fcPool = pool.filter(p => {
-      const pSet = new Set(canonicalizeQueryTokens(p?.name || ''));
+      const pSet = new Set(normalizeCatalogTokensOnly(getProductSearchText(p)));
       return flavorOrColorTokens.every(ft => pSet.has(ft));
     });
     if (fcPool.length > 0) pool = fcPool;
@@ -2431,7 +2894,7 @@ function retrieveCatalogForQuery(products = [], {
   const excludedVariantCounts = { zero: 0, retornavel: 0 };
   if (attrs.wantsZero) {
     const zeroPool = pool.filter(p => hasZeroFlag(p?.name || ''));
-    if (zeroPool.length > 0) pool = zeroPool;
+    pool = zeroPool;
   } else if (attrs.excludesZero) {
     const nonZeroPool = pool.filter(p => !hasZeroFlag(p?.name || ''));
     if (nonZeroPool.length > 0) {
@@ -3270,6 +3733,7 @@ function validateMatchedProductsForReply({
 }
 
 function hasNoEmojiRule(dontRules = '') {
+  if (hasEmojiForbidden(dontRules)) return true;
   const norm = normalizeSearchText(dontRules);
   if (!norm) return false;
   return /\b(?:sem|nao|n|proibido|evite|evitar|nunca)\b(?:\s+[a-z0-9]+){0,3}\s+\b(?:emoj(?:is|i|s)?|emoticons?|figurinhas?)\b/.test(norm);
@@ -4107,7 +4571,9 @@ function buildDeterministicCatalogReply({
 
   // 7. Unanswered delivery/freight/policy question fallback (never reply "qual produto?" when Groq is rate-limited!)
   const normAsk = normalizeSearchText(incomingText);
-  if (/\b(frete|taxa\s+de\s+entrega|valor\s+da\s+entrega|quanto\s+(?:fica|custa)\s+(?:a\s+entrega|o\s+frete|entregar)|entrega\s+(?:no|na|em|pro|pra)\s+|feriado|desconto\s+(?:de\s+)?atacado|prazo\s+de\s+entrega|encomenda\s+(?:de|para)\s+evento)\b/.test(normAsk)) {
+  const canonAsk = canonicalizeQueryTokens(incomingText).join(' ');
+  const askRe = /\b(frete|taxa\s+de\s+entrega|valor\s+da\s+entrega|faz(?:em)?\s+entrega|quanto\s+(?:fica|custa)\s+(?:a\s+entrega|o\s+frete|entregar)|entrega\s+(?:no|na|em|pro|pra)\s+|feriado|desconto\s+(?:de\s+)?atacado|prazo\s+de\s+entrega|encomenda\s+(?:de|para)\s+evento)\b/;
+  if (askRe.test(normAsk) || askRe.test(canonAsk)) {
     const shortQ = String(incomingText || '').trim().replace(/\s+/g, ' ').slice(0, 80);
     return finalize({
       intentType: 'ask_owner',
@@ -4143,16 +4609,17 @@ function buildDeterministicCatalogReply({
 function hasStrictCatalogCandidate(candidates = [], classification = null, incomingText = '') {
   if (!Array.isArray(candidates) || candidates.length === 0 || !classification) return false;
   if (classification.isOutOfMenuCandidate) return false;
-  const tokens = canonicalizeQueryTokens(incomingText);
+  const vocabCtx = getCatalogVocabContext(candidates);
+  const tokens = canonicalizeQueryTokens(incomingText, vocabCtx);
   const matchedBrands = getAllMatchedBrands(tokens, tokens.join(' '));
   const attrs = classification.attributes || {};
   const brandSet = new Set(
     (matchedBrands.length > 0 ? matchedBrands.map(b => b.key) : [classification.matchedBrand || ''])
-      .flatMap(bk => canonicalizeQueryTokens(bk))
+      .flatMap(bk => canonicalizeQueryTokens(bk, vocabCtx))
   );
   const catSet = new Set(
     (matchedBrands.length > 0 ? matchedBrands.map(b => b.category) : [classification.matchedCategory || ''])
-      .flatMap(ck => canonicalizeQueryTokens(ck))
+      .flatMap(ck => canonicalizeQueryTokens(ck, vocabCtx))
   );
   const requiredDistinct = getDistinctiveQueryTokens(tokens).filter(dt => !brandSet.has(dt) && !catSet.has(dt));
   const hasGuaranaBrand = matchedBrands.some(b => b.key === 'Guaraná Antarctica');
@@ -4168,11 +4635,10 @@ function hasStrictCatalogCandidate(candidates = [], classification = null, incom
     if (Array.isArray(attrs.sizes) && attrs.sizes.length > 0) {
       if (pSizes.length === 0 || !attrs.sizes.some(sz => pSizes.includes(sz))) return false;
     }
-    const pCombined = `${prod.name || ''} ${prod.category || ''}`;
-    const pNorm = normalizeSearchText(pCombined);
-    const pSet = new Set(canonicalizeQueryTokens(pCombined));
+    const pToks = normalizeCatalogTokensOnly(getProductSearchText(prod));
+    const pSet = new Set(pToks);
     if (flavorOrColor.length > 0 && !flavorOrColor.every(ft => pSet.has(ft))) return false;
-    if (requiredDistinct.length > 0 && !requiredDistinct.every(dt => pSet.has(dt) || (dt.length >= 4 && pNorm.includes(dt)))) {
+    if (requiredDistinct.length > 0 && !requiredDistinct.every(dt => tokenMatchesWordOrPrefix(pToks, pSet, dt))) {
       return false;
     }
     return true;
@@ -4273,9 +4739,11 @@ function splitMultiItemQuery(raw = '') {
 }
 
 function resolveSegmentProducts(activeProducts = [], seg = '') {
+  const vocabCtx = getCatalogVocabContext(activeProducts);
   const ret = retrieveCatalogForQuery(activeProducts, { incomingText: seg, maxCount: 10 });
   if (!ret.isOutOfMenu && hasStrictCatalogCandidate(ret.candidates, ret.classification, seg)) {
-    const matchedBrands = getAllMatchedBrands(canonicalizeQueryTokens(seg), canonicalizeQueryTokens(seg).join(' '));
+    const segCanon = canonicalizeQueryTokens(seg, vocabCtx);
+    const matchedBrands = getAllMatchedBrands(segCanon, segCanon.join(' '));
     const exactPool = ret.candidates.filter(p => productSatisfiesQueryConstraints(p, ret.classification, matchedBrands));
     const finalMatches = (exactPool.length > 0 ? exactPool : ret.candidates).slice(0, 5);
     return {
@@ -4287,19 +4755,18 @@ function resolveSegmentProducts(activeProducts = [], seg = '') {
   }
 
   // Secondary check: multi-flavor query on an existing brand/category (e.g. "energético bally pêssego e morango" when flavors are separate SKUs)
-  const segToks = canonicalizeQueryTokens(seg);
+  const segToks = canonicalizeQueryTokens(seg, vocabCtx);
   const flavors = segToks.filter(t => FLAVOR_TOKENS.has(t));
   if (flavors.length >= 2) {
     const flavorSet = new Set(flavors);
     const nonFlavorDistinct = getDistinctiveQueryTokens(segToks).filter(t => !flavorSet.has(t));
     const searchPool = (!ret.isOutOfMenu && ret.candidates.length > 0) ? ret.candidates : activeProducts;
     const flavorHits = searchPool.filter(p => {
-      const pCombined = `${p?.name || ''} ${p?.category || ''}`;
-      const pNorm = normalizeSearchText(pCombined);
-      const pSet = new Set(canonicalizeQueryTokens(pCombined));
+      const pToks = normalizeCatalogTokensOnly(getProductSearchText(p));
+      const pSet = new Set(pToks);
       const baseOk = nonFlavorDistinct.length === 0
         ? (!ret.isOutOfMenu && ret.candidates.length > 0)
-        : nonFlavorDistinct.every(dt => pSet.has(dt) || (dt.length >= 4 && pNorm.includes(dt)));
+        : nonFlavorDistinct.every(dt => tokenMatchesWordOrPrefix(pToks, pSet, dt));
       return baseOk && flavors.some(f => pSet.has(f));
     });
     if (flavorHits.length > 0) {

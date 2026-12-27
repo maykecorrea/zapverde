@@ -1993,7 +1993,9 @@ app.post('/api/simulator/audio', authMiddleware, upload.single('audio'), async (
       buffer: req.file.buffer,
       filename: req.file.originalname || 'audio.webm',
       mimeType: req.file.mimetype || 'audio/webm',
-      apiKey: ws.apiKeys?.groqKey
+      apiKey: ws.apiKeys?.groqKey,
+      products: ws.products,
+      businessName: ws.business?.name
     });
 
     if (!transcript) {
@@ -3433,7 +3435,9 @@ app.post('/api/ai-register/process', authMiddleware, aiRegisterUpload, async (re
         buffer: audioFile.buffer,
         filename: audioFile.originalname || 'cadastro_audio.webm',
         mimeType: audioFile.mimetype || 'audio/webm',
-        apiKey: ws.apiKeys?.groqKey
+        apiKey: ws.apiKeys?.groqKey,
+        products: ws.products,
+        businessName: ws.business?.name
       });
       if (!audioTranscript && !text && !imageFile) {
         return res.status(400).json({ error: 'Não consegui ouvir fala clara nesse áudio. Tente gravar um pouco mais perto do microfone!' });

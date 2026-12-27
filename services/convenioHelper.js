@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { normalizeSimple, parseMoneyVal, formatBrPhoneClean, phonesMatchBR } = require('./crmHelper');
+const { fuzzyTokenMatch, damerauLevenshtein, brLoosePhoneticKey, normalizeSearchText } = require('./textMatcher');
 
 /**
  * Helpers centralizados de Convênio / Marcar (Débito do Cliente)
@@ -27,20 +28,29 @@ const NON_NAME_LEADING_WORDS = new Set([
   'obs', 'nota', 'via', 'hoje', 'amanha', 'depois', 'semanal', 'mensal', 'quinzenal'
 ]);
 
+const CONVENIO_EXPLICIT_RE = /\b(?:convenio|convenho|conveio|conveinio|conveino|conveno|cnvenio|conveo|fiado|fido|pendura\w*|depois\s+pago|acerto\s+depois|pago\s+depois)\b/;
+const CONVENIO_MARCAR_RE = /\bmarcar\b(?!\s+(?:horario|consulta|visita|reuniao|sessao|atendimento|entrega|data|dia)\b)/;
+const CONVENIO_MARCA_RE = /^(?:marca)(?:\s+(?:ai|ae|aqui|la|na\s+conta|no\s+(?:meu\s+)?nome|no\s+conven\w*|no\s+conve\w*|pro|pra|p\/|mim|ele|ela)\b|$)|\bmarca\s+(?:ai|ae|aqui|na\s+conta|no\s+(?:meu\s+)?nome|no\s+conven\w*|no\s+conve\w*|pr[ao]|para\s+[oa]|p\/|mim)\b|\b(?:pode|vai|vou|quero|quer|bota|poe|deixa|para|pra)\s+marca\b(?!\s+(?:d[eoa]s?|cerveja|agua|refri|refrigerante)\b)/;
+const CONVENIO_ANOTA_BLOCK_RE = /\banota(?:r)?\s+(?:ai\s+|ae\s+|aqui\s+)?(?:o|a|os|as|meu|minha|esse|essa|este|esta)?\s*(?:endereco|rua|av|avenida|numero|telefone|zap|whatsapp|contato|cep|bairro|cpf|cnpj|email|troco|obs|observacao|recado|pedido)\b/;
+const CONVENIO_ANOTA_RE = /^(?:(?:para|pra|pode|vai|vou|quero)\s+)?anota(?:r)?$|\banota(?:r)?\s+(?:ai|ae|aqui|na\s+conta|no\s+(?:meu\s+)?nome|no\s+conven\w*|no\s+conve\w*|pr[ao]|para\s+[oa]|p\/|depois|mim)\b|\b(?:para|pra|pode|vai|vou)\s+anota(?:r)?\b/;
+const BANK_TRANSFER_CONTA_RE = /\b(?:pix|piks|piz|px|pics|pisc|pyx|piquis|transfer\w*|ted|doc|deposito|depositar|depositei|caiu|cair|mandei|mandar|enviei|enviar|paguei|pagar|estorno|estornar|devolve\w*|reembols\w*|comprovante|banco|chave|saldo)\b[^.;,]{0,25}\bna\s+(?:minha\s+|sua\s+|tua\s+|essa\s+)?conta\b/;
+const CONVENIO_NA_CONTA_RE = /\b(?:marcar|marca|anotar|anota|colocar|coloca|poe|por|botar|bota|deixar|deixa|lancar|lanca|jogar|joga|pendurar|pendura|debitar|debita|fica(?:r)?|pode\s+ser|vai\s+ser|quero)\s+(?:ai\s+|ae\s+|aqui\s+|isso\s+|ele\s+|ela\s+)?na\s+(?:minha\s+)?conta\b(?!\s+(?:bancaria|corrente|poupanca|salario|digital|pix|da\s+loja|da\s+empresa|de\s+voces)\b)|^(?:na\s+(?:minha\s+)?conta(?:\s+d[eoa]s?\s+[a-z]{2,})?|conta\s+d[eoa]s?\s+[a-z]{2,})$|\bna\s+(?:minha\s+conta|conta\s+d[eoa]s?\s+(?!(?:empresa|loja|luz|agua|gas|banco|pix|cartao|bancaria|corrente|poupanca)\b)[a-z]{2,})\b/;
+const NON_CONVENIO_PRAZO_RE = /\b(?:prazo\s+(?:de\s+)?(?:entrega|validade|chegada|envio|retorno|resposta|garantia|troca|pagamento|vencimento)|qual\s+(?:o\s+|e\s+o\s+)?prazo|quanto\s+(?:e\s+)?o\s+prazo|a\s+vista\s+ou\s+a\s+prazo|ou\s+a\s+prazo)\b/;
+const CONVENIO_PRAZO_RE = /\b(?:(?:compr\w*|pag\w*|acerto|acertar|marcar|marca|anotar|anota|deixar|deixa|fica(?:r)?|no|a)\s+prazo)\b|^prazo(?:\s+\d+\s*dias?)?$/;
+const NON_CONVENIO_NO_NOME_RE = /\b(?:no|em)\s+nome\s+(?:d[eoa]s?\s+)?(?:cartao|credito|debito|titular|banco|empresa|nota|nf|cnpj|cpf|pix|comprovante|pagador)\b|\b(?:cartao|pix|deposito|transferencia)\b[^.;,]{0,20}\b(?:no|em)\s+nome\b/;
+const CONVENIO_NO_NOME_RE = /\b(?:coloca(?:r)?|bota(?:r)?|poe|por|deixa(?:r)?|marca(?:r)?|anota(?:r)?|lanca(?:r)?|pendura(?:r)?|joga(?:r)?)\s+(?:no|em)\s+(?:meu\s+)?nome\b|\bno\s+meu\s+nome\b|\bno\s+nome\s+(?:d[eoa]s?\s+)?[a-z]{2,}\b|^no\s+nome$/;
+
 function isConvenioPayment(paymentMethod = '') {
   const n = normalizeSimple(paymentMethod);
   if (!n) return false;
-  return (
-    n.includes('convenio') ||
-    n.includes('marcar') ||
-    n.includes('fiado') ||
-    n.includes('na conta') ||
-    n.includes('pendura') ||
-    n.includes('prazo') ||
-    n.includes('no nome') ||
-    n.includes('depois pago') ||
-    n.includes('acerto depois')
-  );
+  if (CONVENIO_EXPLICIT_RE.test(n)) return true;
+  if (CONVENIO_MARCAR_RE.test(n)) return true;
+  if (CONVENIO_MARCA_RE.test(n)) return true;
+  if (CONVENIO_ANOTA_RE.test(n) && !CONVENIO_ANOTA_BLOCK_RE.test(n)) return true;
+  if (!BANK_TRANSFER_CONTA_RE.test(n) && CONVENIO_NA_CONTA_RE.test(n)) return true;
+  if (n.includes('prazo') && !NON_CONVENIO_PRAZO_RE.test(n) && CONVENIO_PRAZO_RE.test(n)) return true;
+  if (n.includes('nome') && !NON_CONVENIO_NO_NOME_RE.test(n) && CONVENIO_NO_NOME_RE.test(n)) return true;
+  return false;
 }
 
 function canonicalizePaymentMethod(paymentMethod = '') {
@@ -48,10 +58,10 @@ function canonicalizePaymentMethod(paymentMethod = '') {
   if (!raw) return 'A combinar';
   if (isConvenioPayment(raw)) return 'Convênio (Marcar)';
   const n = normalizeSimple(raw);
-  if (n.includes('pix')) return 'Pix';
-  if (n.includes('dinheiro') || n.includes('especie') || n.includes('cash')) return 'Dinheiro';
-  if (n.includes('cartao') || n.includes('credito') || n.includes('debito')) return 'Cartão';
-  if (n.includes('combinar')) return 'A combinar';
+  if (/\b(?:pix|piks|piz|px|pics|pisc|pyx|piquis)\b/.test(n)) return 'Pix';
+  if (/\b(?:dinheiro|dinhero|dinhiero|dinhro|dinherio|especie|espece|cash)\b/.test(n)) return 'Dinheiro';
+  if (/\b(?:cartao|carto|crtao|cartam|credito|credtio|debito|debto)\b/.test(n)) return 'Cartão';
+  if (/\bcombinar\b/.test(n)) return 'A combinar';
   return raw;
 }
 
@@ -81,8 +91,9 @@ function extractConvenioAccountName(notes = '') {
   const raw = String(notes || '').replace(/\r/g, ' ').replace(/\s+/g, ' ').trim();
   if (!raw) return '';
   const patterns = [
-    /(?:marcar|anotar|colocar|lancar|lançar|botar|pendurar|debitar)\s+(?:na\s+conta|no\s+conv[eê]nio|no\s+nome|em\s+nome)\s+d[eoa]s?\s+([^•|;\n,]+)/i,
-    /\bconv[eê]nio\s*(?::|-|–|\bd[eoa]s?\b)\s*([^•|;\n,]+)/i,
+    /(?:marcar?|anotar?|colocar?|lan[cç]ar?|botar?|pendurar?|debitar?|deixar?)\s+(?:a[ií]\s+|ae\s+|aqui\s+)?(?:na\s+conta|no\s+conv[eê]n(?:io|ho|o)|no\s+conve(?:io|inio|ino)|no\s+nome|em\s+nome)\s+(?:d[eoa]s?|pr[ao]s?|para\s+(?:o|a|os|as)?)\s+([^•|;\n,]+)/i,
+    /(?:marcar?|anotar?|colocar?|lan[cç]ar?|botar?|pendurar?|debitar?|deixar?)\s+(?:a[ií]\s+|ae\s+|aqui\s+)?(?:pr[ao]|para\s+[oa])\s+([^•|;\n,]+)/i,
+    /\b(?:conv[eê]n(?:io|ho|o)|conve(?:io|inio|ino))\s*(?::|-|–|\bd[eoa]s?\b|\bpr[ao]\b)\s*([^•|;\n,]+)/i,
     /(?:na\s+conta|no\s+nome|\bconta)\s+d[eoa]s?\s+([^•|;\n,]+)/i
   ];
   for (const pat of patterns) {
@@ -115,6 +126,113 @@ function extractConvenioAccountName(notes = '') {
   return '';
 }
 
+function isGenderVariantName(a = '', b = '') {
+  if (!a || !b || a === b) return false;
+  if (a.length >= 4 && a.length === b.length && a.slice(0, -1) === b.slice(0, -1)) {
+    const endA = a[a.length - 1];
+    const endB = b[b.length - 1];
+    if ((endA === 'a' && endB === 'o') || (endA === 'o' && endB === 'a')) return true;
+  }
+  const shorter = a.length < b.length ? a : b;
+  const longer = a.length < b.length ? b : a;
+  if (shorter.length >= 5 && longer === `${shorter}a` && !/[aeiou]$/.test(shorter)) {
+    return true;
+  }
+  return false;
+}
+
+function matchPersonToken(qTok = '', cTok = '', singleTokenQuery = false) {
+  if (!qTok || !cTok) return 0;
+  if (qTok === cTok) return 1.0;
+  if (qTok.length < 4 || cTok.length < 4) return 0;
+  if (isGenderVariantName(qTok, cTok)) return 0;
+  if (`${qTok}s` === cTok || `${cTok}s` === qTok) return 0;
+
+  const sameLoosePhon = brLoosePhoneticKey(qTok) === brLoosePhoneticKey(cTok);
+  const d = damerauLevenshtein(qTok, cTok, 2);
+  if (singleTokenQuery) {
+    // Single-token names require phonetic equivalence (e.g. Giovana/Giovanna, Mateus/Matheus)
+    // and edit distance <= 1 so distinct people (Maria/Mario, Marcos/Marcia) never merge
+    if (sameLoosePhon && d <= 1 && fuzzyTokenMatch(qTok, cTok, { protectExact: false, maxDistOverride: 1 })) {
+      return 0.9;
+    }
+    return 0;
+  }
+
+  if (d <= 1 && fuzzyTokenMatch(qTok, cTok, { protectExact: false, maxDistOverride: 1 })) {
+    return sameLoosePhon ? 0.95 : 0.85;
+  }
+  if (sameLoosePhon && d <= 2 && fuzzyTokenMatch(qTok, cTok, { protectExact: false })) {
+    return 0.8;
+  }
+  return 0;
+}
+
+function scoreNameMatch(queryToks, candToks) {
+  if (!queryToks.length || !candToks.length) return 0;
+  const singleTokenQuery = queryToks.length === 1;
+  const used = new Set();
+  let sum = 0;
+
+  for (const qt of queryToks) {
+    let bestScore = 0;
+    let bestIdx = -1;
+    for (let i = 0; i < candToks.length; i++) {
+      if (used.has(i)) continue;
+      // Single-token query only matches against the first name token (or sole token)
+      if (singleTokenQuery && i > 0) break;
+      const sc = matchPersonToken(qt, candToks[i], singleTokenQuery);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0 || bestScore <= 0) return 0;
+    used.add(bestIdx);
+    sum += bestScore;
+  }
+
+  const avg = sum / queryToks.length;
+  // Slightly prefer exact token count match when scores otherwise tie
+  const lengthBonus = candToks.length === queryToks.length ? 0.02 : 0;
+  return avg + lengthBonus;
+}
+
+function findUniqueFuzzyClientMatch(clients, rawTargetName = '') {
+  const normTarget = normalizeSearchText(rawTargetName);
+  if (!normTarget || normTarget.length < 4) return null;
+  const queryToks = Array.from(new Set(
+    normTarget.split(' ').filter(t => t.length >= 2 && !NAME_STOPWORDS.has(t))
+  ));
+  if (queryToks.length === 0) return null;
+
+  const matches = [];
+  for (const cl of clients) {
+    if (!cl || !Array.isArray(cl.names)) continue;
+    let bestClientScore = 0;
+    for (const rawName of cl.names) {
+      const candNorm = normalizeSearchText(rawName);
+      if (!candNorm) continue;
+      const candToks = candNorm.split(' ').filter(t => t.length >= 2 && !NAME_STOPWORDS.has(t));
+      const sc = scoreNameMatch(queryToks, candToks);
+      if (sc > bestClientScore) bestClientScore = sc;
+    }
+    if (bestClientScore > 0) {
+      matches.push({ client: cl, score: bestClientScore });
+    }
+  }
+
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0].client;
+
+  matches.sort((a, b) => b.score - a.score);
+  // Require a unique winner with clear margin so two distinct real clients never merge
+  if (matches[0].score - matches[1].score >= 0.05) {
+    return matches[0].client;
+  }
+  return null;
+}
+
 function findMatchingClientForOrder(ws, { customerPhone = '', customerName = '', notes = '', convenioAccountName = '' } = {}) {
   const clients = Array.isArray(ws?.clients) ? ws.clients : [];
 
@@ -140,6 +258,9 @@ function findMatchingClientForOrder(ws, { customerPhone = '', customerName = '',
       );
       if (partialAccount) return partialAccount;
     }
+
+    const fuzzyAccount = findUniqueFuzzyClientMatch(clients, explicitAccountName);
+    if (fuzzyAccount) return fuzzyAccount;
   }
 
   if (customerPhone) {
@@ -155,6 +276,9 @@ function findMatchingClientForOrder(ws, { customerPhone = '', customerName = '',
       (cl.names || []).some(n => normalizeSimple(n) === normName)
     );
     if (byName) return byName;
+
+    const fuzzyByName = findUniqueFuzzyClientMatch(clients, customerName);
+    if (fuzzyByName) return fuzzyByName;
   }
 
   return null;

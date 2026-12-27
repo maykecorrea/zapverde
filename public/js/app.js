@@ -346,6 +346,51 @@ function stripWaMarkdown(text = '', maxCodePoints = 0) {
   return clean;
 }
 
+function normalizeSearch(str = '') {
+  return String(str ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchesSearchTokens(haystack, query, phoneFields = null) {
+  const normQuery = normalizeSearch(query);
+  if (!normQuery) return true;
+  const hayList = (Array.isArray(haystack) ? haystack : [haystack])
+    .map(v => normalizeSearch(v))
+    .filter(Boolean);
+  const tokens = normQuery.split(' ').filter(Boolean);
+  if (tokens.every(tok => hayList.some(h => h.includes(tok)))) return true;
+
+  // Digits-only fallback for phone/CPF/CNPJ fields when query/token has >= 3 digits
+  const phoneList = (phoneFields !== null
+    ? (Array.isArray(phoneFields) ? phoneFields : [phoneFields])
+    : (Array.isArray(haystack) ? haystack : [haystack])
+  ).map(v => String(v ?? '').replace(/\D/g, '')).filter(Boolean);
+
+  if (phoneList.length) {
+    const matchesDigits = (qd) => {
+      if (qd.length < 3) return false;
+      const qdNo55 = (qd.startsWith('55') && qd.length >= 12) ? qd.slice(2) : '';
+      return phoneList.some(pd => pd.includes(qd) || (qdNo55 && pd.includes(qdNo55)));
+    };
+    const tokenMatch = tokens.every(tok => {
+      if (hayList.some(h => h.includes(tok))) return true;
+      const tokDigits = tok.replace(/\D/g, '');
+      return !/[a-z]/.test(tok) && matchesDigits(tokDigits);
+    });
+    if (tokenMatch) return true;
+    // Handle formatted multi-token phone queries like "(17) 98185-8726" where "(17)" has < 3 digits
+    if (!/[a-z]/.test(normQuery)) {
+      const queryDigits = normQuery.replace(/\D/g, '');
+      if (matchesDigits(queryDigits)) return true;
+    }
+  }
+  return false;
+}
+
 function formatWaBubbleText(text = '') {
   // 1. Escape raw HTML first so user/customer messages can never inject markup
   let safe = escapeHtml(String(text ?? ''));
@@ -1327,7 +1372,7 @@ function renderWhatsAppInboxUI() {
 
   syncWaSubtabUI();
 
-  const query = (document.getElementById('wa-inbox-search')?.value || '').trim().toLowerCase();
+  const query = normalizeSearch(document.getElementById('wa-inbox-search')?.value || '');
 
   // Render Unread ('chats') or All ('all') conversations
   const chatsBox = document.getElementById('wa-chats-list');
@@ -1340,10 +1385,7 @@ function renderWhatsAppInboxUI() {
     }
 
     const filteredChats = query
-      ? inboxConversations.filter(c =>
-          (c.customerName || '').toLowerCase().includes(query) ||
-          (c.customerPhone || '').toLowerCase().includes(query)
-        )
+      ? inboxConversations.filter(c => matchesSearchTokens([c.customerName, c.customerPhone], query, [c.customerPhone]))
       : baseList;
 
     if (!filteredChats.length) {
@@ -1412,10 +1454,7 @@ function renderWhatsAppInboxUI() {
   const contactsBox = document.getElementById('wa-contacts-list');
   if (contactsBox) {
     const filteredContacts = query
-      ? inboxContacts.filter(c =>
-          (c.name || '').toLowerCase().includes(query) ||
-          (c.phone || '').toLowerCase().includes(query)
-        )
+      ? inboxContacts.filter(c => matchesSearchTokens([c.name, c.phone], query, [c.phone]))
       : inboxContacts;
 
     if (!filteredContacts.length) {
@@ -1898,7 +1937,7 @@ function renderProducts() {
   const pagInfo = document.getElementById('products-pagination-info');
   if (!grid) return;
 
-  const query = (document.getElementById('prod-search-input')?.value || '').trim().toLowerCase();
+  const query = normalizeSearch(document.getElementById('prod-search-input')?.value || '');
   const selectedCat = document.getElementById('prod-category-filter')?.value || '';
 
   const filtered = products.filter(p => {
@@ -1907,10 +1946,7 @@ function renderProducts() {
     if (productsFilterMode === 'paused' && p.active !== false) return false;
     if (selectedCat && (p.category || 'Produto') !== selectedCat) return false;
     if (!query) return true;
-    return (p.name || '').toLowerCase().includes(query) ||
-      (p.category || '').toLowerCase().includes(query) ||
-      (p.description || '').toLowerCase().includes(query) ||
-      (p.price || '').toLowerCase().includes(query);
+    return matchesSearchTokens([p.name, p.category, p.description, p.price], query, []);
   });
 
   if (!filtered.length) {
@@ -3132,19 +3168,16 @@ function setupAppHandlers() {
   function renderWaChatProductOptions() {
     const opts = document.getElementById('wa-chat-product-options');
     if (!opts) return;
-    const q = (document.getElementById('wa-chat-product-search')?.value || '').trim().toLowerCase();
+    const rawQ = (document.getElementById('wa-chat-product-search')?.value || '').trim();
+    const q = normalizeSearch(rawQ);
     const prods = (currentWorkspace?.products || []).filter(p => p.active !== false);
     const matches = q
-      ? prods.filter(p =>
-          (p.name || '').toLowerCase().includes(q) ||
-          (p.category || '').toLowerCase().includes(q) ||
-          (p.description || '').toLowerCase().includes(q)
-        )
+      ? prods.filter(p => matchesSearchTokens([p.name, p.category, p.description], q, []))
       : prods;
     if (!prods.length) {
       opts.innerHTML = `<p class="text-xs text-slate-500 col-span-2">Cadastre produtos na aba "Produtos" primeiro!</p>`;
     } else if (!matches.length) {
-      opts.innerHTML = `<p class="text-xs text-slate-500 col-span-2">Nenhum produto encontrado para "${escapeHtml(q)}".</p>`;
+      opts.innerHTML = `<p class="text-xs text-slate-500 col-span-2">Nenhum produto encontrado para "${escapeHtml(rawQ)}".</p>`;
     } else {
       const slice = matches.slice(0, 30);
       opts.innerHTML = slice.map(p => `
@@ -3733,9 +3766,9 @@ window.deleteProduct = async function (id) {
 function renderSendProductContactsPicker() {
   const box = document.getElementById('send-product-contacts-list');
   if (!box) return;
-  const q = (document.getElementById('send-product-contact-search')?.value || '').trim().toLowerCase();
+  const q = normalizeSearch(document.getElementById('send-product-contact-search')?.value || '');
   const list = q
-    ? inboxContacts.filter(c => (c.name || '').toLowerCase().includes(q) || (c.phone || '').includes(q))
+    ? inboxContacts.filter(c => matchesSearchTokens([c.name, c.phone], q, [c.phone]))
     : inboxContacts;
 
   if (!list.length) {
@@ -4400,23 +4433,25 @@ function renderClients() {
   const pagInfo = document.getElementById('clients-pagination-info');
   if (!listBox) return;
 
-  const q = (document.getElementById('cl-search-input')?.value || '').trim().toLowerCase();
+  const q = normalizeSearch(document.getElementById('cl-search-input')?.value || '');
   const filtered = clients.filter(c => {
     if (clientsFilterMode === 'conv_active' && !isClientConvenioActive(c)) return false;
     if (clientsFilterMode === 'conv_inactive' && isClientConvenioActive(c)) return false;
     if (clientsFilterMode === 'debt' && Number(c.debtBalance || 0) <= 0) return false;
     if (clientsFilterMode === 'phone' && (c.phones || []).length === 0) return false;
     if (!q) return true;
-    return (c.names || []).some(n => n.toLowerCase().includes(q)) ||
-      (c.phones || []).some(p => p.toLowerCase().includes(q)) ||
-      (c.address || '').toLowerCase().includes(q) ||
-      (c.city || '').toLowerCase().includes(q) ||
-      (c.category || '').toLowerCase().includes(q) ||
-      (c.cpfCnpj || '').toLowerCase().includes(q) ||
-      (c.code || '').toLowerCase().includes(q) ||
-      (c.email || '').toLowerCase().includes(q) ||
-      (c.notes || '').toLowerCase().includes(q) ||
-      (c.items || []).some(it => (it.product || '').toLowerCase().includes(q));
+    return matchesSearchTokens([
+      ...(c.names || []),
+      ...(c.phones || []),
+      c.address,
+      c.city,
+      c.category,
+      c.cpfCnpj,
+      c.code,
+      c.email,
+      c.notes,
+      ...(c.items || []).map(it => it?.product)
+    ], q, [...(c.phones || []), c.cpfCnpj]);
   });
 
   if (!filtered.length) {
@@ -5003,18 +5038,18 @@ function renderSuppliers() {
   const pagInfo = document.getElementById('suppliers-pagination-info');
   if (!box) return;
 
-  const q = (document.getElementById('sup-search-input')?.value || '').trim().toLowerCase();
+  const q = normalizeSearch(document.getElementById('sup-search-input')?.value || '');
   const filtered = q
-    ? list.filter(s =>
-        (s.name || '').toLowerCase().includes(q) ||
-        (s.contactName || '').toLowerCase().includes(q) ||
-        (s.phone || '').toLowerCase().includes(q) ||
-        (s.category || '').toLowerCase().includes(q) ||
-        (s.productsSupplied || '').toLowerCase().includes(q) ||
-        (s.cnpj || '').toLowerCase().includes(q) ||
-        (s.paymentTerms || '').toLowerCase().includes(q) ||
-        (s.notes || '').toLowerCase().includes(q)
-      )
+    ? list.filter(s => matchesSearchTokens([
+        s.name,
+        s.contactName,
+        s.phone,
+        s.category,
+        s.productsSupplied,
+        s.cnpj,
+        s.paymentTerms,
+        s.notes
+      ], q, [s.phone, s.cnpj]))
     : list;
 
   if (!filtered.length) {
@@ -6062,9 +6097,9 @@ function renderIgnoredPhonesUI() {
 function renderIgnoredContactsPicker() {
   const box = document.getElementById('ign-contacts-picker');
   if (!box) return;
-  const q = (document.getElementById('ign-contact-search')?.value || '').trim().toLowerCase();
+  const q = normalizeSearch(document.getElementById('ign-contact-search')?.value || '');
   const filtered = q
-    ? inboxContacts.filter(c => (c.name || '').toLowerCase().includes(q) || (c.phone || '').toLowerCase().includes(q))
+    ? inboxContacts.filter(c => matchesSearchTokens([c.name, c.phone], q, [c.phone]))
     : inboxContacts;
 
   if (!filtered.length) {
@@ -6484,7 +6519,7 @@ function renderOrders(opts = {}) {
   const pagInfo = document.getElementById('orders-pagination-info');
   if (!grid) return;
 
-  const q = (document.getElementById('orders-search-input')?.value || '').trim().toLowerCase();
+  const q = normalizeSearch(document.getElementById('orders-search-input')?.value || '');
   const filtered = allOrders.filter(o => {
     if (ordersFilterStatus === 'convenio') {
       if (o.status === 'cancelado' || !isConvenioPay(o.paymentMethod)) return false;
@@ -6495,15 +6530,15 @@ function renderOrders(opts = {}) {
     }
     if (!q) return true;
     const numStr = `#${String(o.orderNumber || 1).padStart(3, '0')}`;
-    const convSearchName = isConvenioPay(o.paymentMethod) ? getOrderConvenioLabel(o).toLowerCase() : '';
-    return (
-      numStr.includes(q) ||
-      (o.customerName || '').toLowerCase().includes(q) ||
-      (o.customerPhone || '').toLowerCase().includes(q) ||
-      (o.deliveryAddress || '').toLowerCase().includes(q) ||
-      convSearchName.includes(q) ||
-      (o.items || []).some(it => (it.product || '').toLowerCase().includes(q))
-    );
+    const convSearchName = isConvenioPay(o.paymentMethod) ? getOrderConvenioLabel(o) : '';
+    return matchesSearchTokens([
+      numStr,
+      o.customerName,
+      o.customerPhone,
+      o.deliveryAddress,
+      convSearchName,
+      ...(o.items || []).map(it => it?.product)
+    ], q, [o.customerPhone]);
   });
 
   const visibleSlice = filtered.slice(0, ordersVisibleLimit);
@@ -7305,7 +7340,7 @@ function renderKpiModalContent(preserveSearchFocus = false) {
   const footer = document.getElementById('kpi-modal-footer');
   if (!body || !header) return;
 
-  const q = kpiModalSearch.trim().toLowerCase();
+  const q = normalizeSearch(kpiModalSearch);
 
   // -------------------------------------------------------------------------
   // 1. CENTRAL INTELIGENTE DE LEADS (MODO PRINCIPAL SUPER INTUITIVO!)
@@ -7342,12 +7377,12 @@ function renderKpiModalContent(preserveSearchFocus = false) {
       if (kpiLeadsFilter === 'all' && st === 'perdido') return false;
       if (kpiLeadsFilter !== 'all' && st !== kpiLeadsFilter) return false;
       if (!q) return true;
-      return (
-        (c.customerName || '').toLowerCase().includes(q) ||
-        (c.customerPhone || '').toLowerCase().includes(q) ||
-        (c.leadSummary || '').toLowerCase().includes(q) ||
-        (c.messages || []).some(m => (m.text || '').toLowerCase().includes(q))
-      );
+      return matchesSearchTokens([
+        c.customerName,
+        c.customerPhone,
+        c.leadSummary,
+        ...(c.messages || []).map(m => m?.text)
+      ], q, [c.customerPhone]);
     });
 
     const funnelTabs = [
@@ -7555,11 +7590,11 @@ function renderKpiModalContent(preserveSearchFocus = false) {
 
     const filtered = aiConvs.filter(c => {
       if (!q) return true;
-      return (
-        (c.customerName || '').toLowerCase().includes(q) ||
-        (c.customerPhone || '').toLowerCase().includes(q) ||
-        (c.messages || []).some(m => (m.text || '').toLowerCase().includes(q))
-      );
+      return matchesSearchTokens([
+        c.customerName,
+        c.customerPhone,
+        ...(c.messages || []).map(m => m?.text)
+      ], q, [c.customerPhone]);
     });
 
     const cardsHtml = filtered.length === 0
@@ -7712,11 +7747,11 @@ function renderKpiModalContent(preserveSearchFocus = false) {
 
     const filtered = audioEntries.filter(a => {
       if (!q) return true;
-      return (
-        a.customerName.toLowerCase().includes(q) ||
-        a.customerPhone.toLowerCase().includes(q) ||
-        a.transcript.toLowerCase().includes(q)
-      );
+      return matchesSearchTokens([
+        a.customerName,
+        a.customerPhone,
+        a.transcript
+      ], q, [a.customerPhone]);
     });
 
     const listHtml = filtered.length === 0

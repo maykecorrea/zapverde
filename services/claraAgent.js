@@ -24,6 +24,15 @@ const {
   isConvenioPayment,
   extractConvenioAccountName
 } = require('./convenioHelper');
+const {
+  splitGluedTokens,
+  weightedEditDistance,
+  damerauLevenshtein: tmDamerauLevenshtein,
+  brPhoneticKey,
+  SHORT_SAFE_ALIASES,
+  fuzzyTokenMatch,
+  phonesMatchBR
+} = require('./textMatcher');
 
 const PENDING_STATE_TTL_MS = 30 * 60 * 1000;
 const PENDING_CHECK_TTL_MS = 12 * 60 * 60 * 1000;
@@ -64,18 +73,6 @@ function escapeRegex(str = '') {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function buildBrPhoneCandidates(raw = '') {
-  const digits = normalizePhone(raw);
-  if (!digits) return [];
-  const candidates = new Set([digits]);
-  if (digits.startsWith('55') && digits.length === 13 && digits[4] === '9') {
-    candidates.add(digits.slice(0, 4) + digits.slice(5));
-  } else if (digits.startsWith('55') && digits.length === 12) {
-    candidates.add(digits.slice(0, 4) + '9' + digits.slice(4));
-  }
-  return Array.from(candidates);
-}
-
 function getCanonicalBrPhoneKey(raw = '') {
   const digits = normalizePhone(raw);
   if (!digits) return '';
@@ -83,18 +80,6 @@ function getCanonicalBrPhoneKey(raw = '') {
     return digits.slice(0, 4) + digits.slice(5);
   }
   return digits;
-}
-
-function phonesMatchBR(a = '', b = '') {
-  const candsA = buildBrPhoneCandidates(a);
-  const candsB = buildBrPhoneCandidates(b);
-  if (candsA.length === 0 || candsB.length === 0) return false;
-  const maxLenA = Math.max(...candsA.map(c => c.length));
-  const maxLenB = Math.max(...candsB.map(c => c.length));
-  if (maxLenA < 10 || maxLenB < 10) {
-    return candsA[0] === candsB[0];
-  }
-  return candsA.some(ca => candsB.includes(ca));
 }
 
 function phoneMatchesQueryDigits(storedPhoneRaw = '', queryDigits = '') {
@@ -112,7 +97,7 @@ const TARGET_FILLER_STOPWORDS = new Set([
   'o', 'a', 'os', 'as', 'um', 'uma', 'uns', 'umas',
   'de', 'da', 'do', 'das', 'dos', 'pro', 'pra', 'para', 'por', 'com', 'sem', 'sobre',
   'no', 'na', 'nos', 'nas', 'ao', 'aos', 'em', 'pelo', 'pela', 'que', 'qual', 'quem',
-  'cara', 'cliente', 'contato', 'pessoa', 'moca', 'moco', 'rapaz', 'homem', 'mulher',
+  'cara', 'mano', 'cliente', 'contato', 'pessoa', 'moca', 'moco', 'rapaz', 'homem', 'mulher',
   'senhor', 'senhora', 'sr', 'sra', 'dona', 'seu', 'alguem', 'fulano', 'ciclano',
   'pediu', 'quer', 'queria', 'mandou', 'falou', 'perguntou', 'comprou', 'precisa',
   'aguarda', 'aguardando', 'espera', 'esperando', 'chamou', 'chama', 'disse',
@@ -130,7 +115,7 @@ const PRODUCT_NOISE_WORDS = new Set([
 ]);
 
 const TOPIC_SYNONYM_GROUPS = {
-  agua: ['agua', 'aquavita', 'acqua', 'acua', 'aquatuba', 'acuatuba', 'galao', 'mineral', 'crystal', 'bonafont', 'levissima'],
+  agua: ['agua', 'aquavita', 'acqua', 'acua', 'aquatuba', 'acuatuba', 'vanagua', 'ibira', 'levity', 'galao', 'mineral', 'crystal', 'bonafont', 'levissima'],
   cerveja: ['cerveja', 'heineken', 'skol', 'brahma', 'amstel', 'kaiser', 'antarctica', 'ecobier', 'bavaria', 'budweiser', 'corona', 'spaten', 'sub', 'stella', 'bohemia', 'itaipava', 'lata', 'long'],
   refrigerante: ['refrigerante', 'refri', 'coca', 'guarana', 'fanta', 'pepsi', 'sprite', 'soda', 'kuat'],
   gas: ['gas', 'botijao', 'p13', 'p20', 'p45', 'liquigas', 'ultragaz', 'copagas', 'consigaz']
@@ -145,65 +130,29 @@ const MATCH_TYPE_BY_TIER = {
 };
 
 function phoneticKey(raw = '') {
-  let s = normalizeSearchText(raw).replace(/\s+/g, '');
-  if (!s) return '';
-  s = s
-    .replace(/ph/g, 'f')
-    .replace(/th/g, 't')
-    .replace(/ck/g, 'k')
-    .replace(/k(?=[aou]|$)/g, 'c')
-    .replace(/qu(?=[ei])/g, 'k')
-    .replace(/w/g, 'v')
-    .replace(/y/g, 'i')
-    .replace(/([a-z])\1+/g, '$1');
-  if (s.length >= 4 && s.startsWith('h')) s = s.slice(1);
-  return s;
+  return brPhoneticKey(raw);
 }
 
 function damerauLevenshtein(a = '', b = '') {
-  if (a === b) return 0;
-  const m = a.length;
-  const n = b.length;
-  if (!m) return n;
-  if (!n) return m;
-  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let val = Math.min(
-        dp[i - 1][j] + 1,
-        dp[i][j - 1] + 1,
-        dp[i - 1][j - 1] + cost
-      );
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        val = Math.min(val, dp[i - 2][j - 2] + 1);
-      }
-      dp[i][j] = val;
-    }
-  }
-  return dp[m][n];
+  return tmDamerauLevenshtein(String(a || ''), String(b || ''), 3);
 }
 
-function isTokenFuzzyMatch(rawA = '', rawB = '') {
-  const a = String(rawA || '');
-  const b = String(rawB || '');
+function isTokenFuzzyMatch(rawA = '', rawB = '', opts = {}) {
+  const a = normalizeSearchText(rawA).replace(/\s+/g, '');
+  const b = normalizeSearchText(rawB).replace(/\s+/g, '');
   if (!a || !b) return false;
   if (a === b) return true;
   // Never fuzzy-match numbers/sizes (prevents 269 vs 260, 10 vs 20, 001 vs 002)
   if (/\d/.test(a) || /\d/.test(b)) return false;
   if (a.length < 4 || b.length < 4) return false;
-  const sameStart = a[0] === b[0]
-    || (a[0] === b[1] && a[1] === b[0])
-    || (a[0] === 'h' && a[1] === b[0])
-    || (b[0] === 'h' && b[1] === a[0]);
-  if (!sameStart) return false;
-  const minLen = Math.min(a.length, b.length);
-  const maxLen = Math.max(a.length, b.length);
-  const maxDist = minLen >= 7 ? 2 : 1;
-  if (maxLen - minLen > maxDist) return false;
-  return damerauLevenshtein(a, b) <= maxDist;
+  // Allow 1st-char deletion/substitution when dist === 1 (e.g. hiovanna/iovanna/afael)
+  // while avoiding wild 1st-char drift when edit distance > 1
+  if (a[0] !== b[0] && tmDamerauLevenshtein(a, b, 1) > 1) return false;
+  return fuzzyTokenMatch(a, b, {
+    allowFirstCharMismatch: true,
+    allowLen3Alias: false,
+    protectExact: opts.protectExact !== undefined ? opts.protectExact : true
+  });
 }
 
 function cleanEntityQuery(raw = '') {
@@ -243,7 +192,7 @@ function scoreNameMatch(nameRaw = '', qNorm = '', qToks = []) {
         tokPhonetic = false;
         break;
       }
-      if (t.length >= 4 && phoneticKey(w) === phoneticKey(t)) {
+      if (t.length >= 4 && w.length >= 4 && phoneticKey(w) === phoneticKey(t)) {
         if (bestTokTier === -1 || bestTokTier > 1) {
           bestTokTier = 1;
           tokPhonetic = true;
@@ -254,7 +203,7 @@ function scoreNameMatch(nameRaw = '', qNorm = '', qToks = []) {
         if (bestTokTier === -1 || bestTokTier > 2) bestTokTier = 2;
         continue;
       }
-      if (isTokenFuzzyMatch(t, w)) {
+      if (isTokenFuzzyMatch(t, w, { protectExact: false })) {
         if (bestTokTier === -1 || bestTokTier > 3) bestTokTier = 3;
       }
     }
@@ -310,7 +259,7 @@ function findTopicMatchInConv(conv, ordersForConv = [], topicTokens = []) {
     const expanded = getTopicExpandedTerms(qt);
     return allToksNorm.some(entry => {
       const hit = entry.toks.some(mt => expanded.some(et => (
-        mt === et || (et.length >= 4 && phoneticKey(mt) === phoneticKey(et)) || isTokenFuzzyMatch(et, mt)
+        mt === et || (et.length >= 4 && mt.length >= 4 && phoneticKey(mt) === phoneticKey(et)) || isTokenFuzzyMatch(et, mt)
       )));
       if (hit && matchedSnippets.length < 2) matchedSnippets.push(entry.raw.slice(0, 90));
       return hit;
@@ -323,10 +272,10 @@ function findTopicMatchInConv(conv, ordersForConv = [], topicTokens = []) {
 function extractVagueTargetTopicFromOwnerMessage(ownerMessage = '') {
   const n = normalizeSearchText(ownerMessage);
   if (!n) return '';
-  const m = n.match(/\b(?:(?:o|a|pro|pra|para\s+o|para\s+a|ao)\s+)?(?:cara|cliente|pessoa|moca|moco|rapaz|homem|mulher|senhor|senhora|quem)\s+(?:(?:da|do|de|das|dos)\s+([a-z0-9\s]{3,32})|(?:que\s+(?:pediu|quer|queria|mandou|falou|perguntou|comprou|chamou|ta\s+pedindo|esta\s+pedindo|perguntou\s+sobre))\s+([a-z0-9\s]{3,32}))/);
+  const m = n.match(/\b(?:(?:(?:o|a|pro|pra|para\s+o|para\s+a|ao)\s+)?(?:cara|mano|cliente|pessoa|moca|moco|rapaz|homem|mulher|senhor|senhora|quem)\s+(?:(?:da|do|de|das|dos)\s+([a-z0-9\s]{3,32})|(?:que\s+(?:pediu|quer|queria|mandou|falou|perguntou|comprou|chamou|(?:ta|esta)\s+(?:pedindo|esperando|aguardando)|espera|esperando|aguarda|aguardando|perguntou\s+sobre))\s+([a-z0-9\s]{3,32}))|(?:pro|pra|para\s+o|para\s+a|ao)\s+(?:da|do|das|dos)\s+([a-z0-9\s]{3,32}))/);
   if (!m) return '';
-  const tail = String(m[1] || m[2] || '')
-    .replace(/\b(?:avisando|dizendo|falando|que|sobre|q|pra|pro|para|se|ja|chegou|tem|nao|ta|esta|ainda|qndo|quando)\b.*$/i, '')
+  const tail = String(m[1] || m[2] || m[3] || '')
+    .replace(/\b(?:avisando|dizendo|falando|que|sobre|q|pra|pro|para|se|ja|chegou|tem|nao|n|ta|esta|ainda|qndo|quando)\b.*$/i, '')
     .trim();
   const toks = extractTopicTokens(tail);
   return toks.join(' ');
@@ -358,7 +307,7 @@ function isTargetMentionedInOwnerMessage(ownerMessage = '', ws = null, { targetC
     const words = normalizeSearchText(rawName)
       .split(/\s+/)
       .filter(w => w.length >= 3 && !TARGET_FILLER_STOPWORDS.has(w) && !topicWordSet.has(w));
-    if (words.some(w => ownerWords.some(ow => ow === w || (w.length >= 4 && phoneticKey(ow) === phoneticKey(w)) || isTokenFuzzyMatch(ow, w)))) {
+    if (words.some(w => ownerWords.some(ow => ow === w || (w.length >= 4 && ow.length >= 4 && phoneticKey(ow) === phoneticKey(w)) || isTokenFuzzyMatch(ow, w, { protectExact: false })))) {
       return true;
     }
   }
@@ -391,22 +340,23 @@ function findTopicConversationCandidates(ws, topicPhrase = '') {
 function isCancelDraftCue(text = '') {
   const n = normalizeSearchText(text);
   if (!n) return false;
-  if (/\bpedido\b|\b#\s*\d/.test(n) || /\b\d{1,5}\b/.test(n)) return false;
-  return /^(?:pode\s+)?(?:cancel[ae]r?(?:\s+(?:isso|aquilo|tudo|esse|essa|o\s+envio|a\s+mensagem|por\s+agora))?|esquece(?:\s+(?:isso|aquilo))?|deixa\s+(?:quieto|pra\s+la|para\s+la)|deixa|aborta|abortar|mudei\s+de\s+ideia|nao\s+(?:manda|envia|faz|precisa)(?:\s+mais)?|para\s+com\s+isso)\b/.test(n);
+  if (/\b(?:pedido|peddo|pdd)\b|\b#\s*\d/.test(n) || /\b\d{1,5}\b/.test(n)) return false;
+  return /^(?:pode\s+)?(?:(?:cancel[ae]r?|cancl[ae]?r?)(?:\s+(?:isso|aquilo|tudo|esse|essa|o\s+envio|a\s+mensage[nm]?|a\s+msg|por\s+agora))?|(?:esquece|esqce)(?:\s+(?:isso|aquilo))?|deixa\s+(?:quieto|pra\s+la|para\s+la|assim)|deixa|aborta|abortar|mudei\s+de\s+ideia|(?:nao|n|nn|num)\s+(?:manda|envia|faz|precisa)(?:\s+mais)?|para\s+com\s+isso)\b/.test(n);
 }
 
 function isVaguePauseAllCommand(text = '') {
   const n = normalizeSearchText(text);
   if (!n) return false;
   if (/\b(bot|ia|robo|automatico|automatica|conversa|chat)\b/.test(n)) return false;
-  return /\b(pausa|pausar|para|parar|desliga|desligar|trava|travar)\s+(tudo|geral|todo\s+o\s+sistema|todas?\s+as?\s+coisas)\b/.test(n);
+  return /\b(pausa+|pausar|para|parar|desliga|desligar|trava|travar)\s+(tudo|td|tdo|geral|todo\s+o\s+sistema|todas?\s+as?\s+coisas)\b/.test(n);
 }
 
-function extractOwnerProductTokens(raw = '') {
+function extractOwnerProductTokens(raw = '', extraVocab = null) {
   const withoutMoney = String(raw || '')
     .replace(/\br\$\s*\d+(?:[.,]\d{1,2})?/gi, ' ')
     .replace(/\b(?:pra|pro|para|por)\s+\d+[.,]\d{1,2}\b/gi, ' ');
-  const toks = canonicalizeQueryTokens(withoutMoney);
+  const splitInput = splitGluedTokens(withoutMoney, extraVocab);
+  const toks = canonicalizeQueryTokens(splitInput || withoutMoney);
   const filtered = toks.filter(t => t && !PRODUCT_NOISE_WORDS.has(t));
   return filtered.length > 0 ? filtered : toks.filter(Boolean);
 }
@@ -446,29 +396,42 @@ function productTokenMatches(qTok, prodTokSet, prodTokList, prodName, allSizeTok
     return false;
   }
   if (prodTokSet.has(qTok)) return true;
-  if (qTok.length >= 4 && prodTokList.some(pt => phoneticKey(pt) === phoneticKey(qTok))) return true;
+  if (qTok.length >= 4 && prodTokList.some(pt => pt.length >= 4 && phoneticKey(pt) === phoneticKey(qTok))) return true;
   if (qTok.length >= 3 && prodTokList.some(pt => !/\d/.test(pt) && pt.startsWith(qTok))) return true;
   return false;
 }
 
 function expandTypoTokensAgainstPool(qToks = [], poolVocab = []) {
+  const vocabSet = new Set(poolVocab);
   return qToks.map(t => {
-    if (/\d/.test(t) || t.length < 4 || poolVocab.includes(t)) return t;
+    if (/\d/.test(t) || vocabSet.has(t)) return t;
+    const aliasTarget = SHORT_SAFE_ALIASES[t];
+    if (aliasTarget && vocabSet.has(aliasTarget)) return aliasTarget;
+    if (t.length < 4) return t;
     const tPhon = phoneticKey(t);
-    const phonHit = poolVocab.find(v => !/\d/.test(v) && v.length >= 4 && phoneticKey(v) === tPhon);
-    if (phonHit) return phonHit;
-    let best = '';
-    let bestDist = Infinity;
+    const scored = [];
     for (const v of poolVocab) {
-      if (isTokenFuzzyMatch(t, v)) {
-        const d = damerauLevenshtein(t, v);
-        if (d < bestDist) {
-          bestDist = d;
-          best = v;
-        }
-      }
+      if (!v || /\d/.test(v) || v.length < 4) continue;
+      const samePhon = phoneticKey(v) === tPhon;
+      const fuzzy = isTokenFuzzyMatch(t, v, { protectExact: true });
+      if (!samePhon && !fuzzy) continue;
+      const rawW = weightedEditDistance(t, v, 3.0);
+      const w = Number.isFinite(rawW) ? rawW : 99;
+      const d = tmDamerauLevenshtein(t, v, 3);
+      scored.push({ v, samePhon, w, d });
     }
-    return best || t;
+    if (scored.length === 0) return t;
+    scored.sort((a, b) => {
+      if (Math.abs(a.w - b.w) > 1e-9) return a.w - b.w;
+      if (a.samePhon !== b.samePhon) return a.samePhon ? -1 : 1;
+      if (a.d !== b.d) return a.d - b.d;
+      return Math.abs(a.v.length - t.length) - Math.abs(b.v.length - t.length);
+    });
+    // Keep raw token on ambiguous phonetic ties so productTokenMatches returns all matching candidates
+    if (scored.length > 1 && scored[0].samePhon && scored[1].samePhon && scored[1].w - scored[0].w < 0.15) {
+      return t;
+    }
+    return scored[0].v;
   });
 }
 
@@ -487,7 +450,7 @@ function isTargetIdGrounded(candidates, { explicitConvId = '', explicitQuery = '
   if (!explicitConvId) return false;
   const chosen = (candidates || []).find(c => c.convId === explicitConvId);
   if (!chosen) return false;
-  if (candidates.length === 1 && chosen.matchType !== 'topic' && chosen.matchType !== 'fuzzy') return true;
+  if (candidates.length === 1 && chosen.matchType !== 'topic' && chosen.matchType !== 'fuzzy' && chosen.matchType !== 'phonetic') return true;
   if (inheritsPendingTarget) return true;
   const rawQ = String(explicitQuery || '').trim();
   if (!rawQ) return true;
@@ -507,7 +470,7 @@ function isTargetIdGrounded(candidates, { explicitConvId = '', explicitQuery = '
   const chosenWords = normalizeSearchText(chosen.name || '').split(/\s+/).filter(w => w.length >= 3 && !TARGET_FILLER_STOPWORDS.has(w));
   return chosenWords.some(cw => ownerWords.has(cw) && !others.some(o => {
     const oWords = normalizeSearchText(o.name || '').split(/\s+/).filter(Boolean);
-    return oWords.some(ow => ow === cw || phoneticKey(ow) === phoneticKey(cw));
+    return oWords.some(ow => ow === cw || (ow.length >= 4 && cw.length >= 4 && phoneticKey(ow) === phoneticKey(cw)));
   }));
 }
 
@@ -593,23 +556,25 @@ function isLongOrSensitiveMessage(text = '') {
   return false;
 }
 
+const CLARA_NEGATION_RE = /\b(nao|n|nn|num|naum|nunca|negativo|jamas|jamais)\b/;
+
 function isAffirmativeConfirmation(text = '') {
   const n = normalizeSearchText(text);
   if (!n) return false;
-  if (/\b(nao|espera|calma|cancela|para|troca|muda|outro|outra|errado|errada|mas)\b/.test(n)) {
+  if (CLARA_NEGATION_RE.test(n) || /\b(espera|calma|cancela|para|troca|muda|outro|outra|errado|errada|mas)\b/.test(n)) {
     return false;
   }
-  return /^(sim|pode|pode enviar|pode mandar|envia|envia sim|enviar|manda|manda sim|mande|confirmo|confirma|confirmado|ok|isso|isso mesmo|perfeito|bora|vai|claro|positivo)\b/.test(n);
+  return /^(sim+|s|ss|sm|pode|pode enviar|pode mandar|pd|envia|envia sim|enviar|manda|manda sim|mande|mnda|confirmo|confirma|confirmado|confimo|ok+|isso|isso mesmo|perfeito|bora+|vai|claro|positivo)\b/.test(n);
 }
 
 function normalizeOrderStatus(raw = '') {
   const n = normalizeSearchText(raw).replace(/\s+/g, '_');
   if (VALID_ORDER_STATUSES.includes(n)) return n;
   if (/\b(novo|recebid|abert|pendent)/.test(n)) return 'novo';
-  if (/\b(prepar|produ[cç]|fazendo|separa)/.test(n)) return 'preparando';
-  if (/\b(saiu|entrega|motoboy|rota|enviad|caminho)/.test(n)) return 'saiu_entrega';
-  if (/\b(conclu|entregu|finaliz|pront)/.test(n)) return 'concluido';
-  if (/\b(cancel)/.test(n)) return 'cancelado';
+  if (/\b(prepar|prepr|produ[cç]|fazendo|separa)/.test(n)) return 'preparando';
+  if (/\b(saiu|entr[e]?ga|motoboy|rota|enviad|caminho)/.test(n)) return 'saiu_entrega';
+  if (/\b(conclu|entregu|finaliz|fializ|pront)/.test(n)) return 'concluido';
+  if (/\b(cancel|cancl)/.test(n)) return 'cancelado';
   return '';
 }
 
@@ -921,8 +886,8 @@ function findProductCandidates(ws, productQuery = '', { includeInactive = false 
 
   // Owner-safe inclusive token+size match: preserves ALL variants (e.g. Heineken lata 269ml, 350ml, 00 350ml)
   // so price edits or card sends never silently drop a sibling SKU.
-  const rawToks = extractOwnerProductTokens(q);
-  if (rawToks.length > 0 && pool.length > 0) {
+  let rawToks = [];
+  if (pool.length > 0) {
     const poolMeta = pool.map(p => {
       const nameToks = canonicalizeQueryTokens(p.name || '');
       const catToks = canonicalizeQueryTokens(p.category || '');
@@ -940,6 +905,11 @@ function findProductCandidates(ws, productQuery = '', { includeInactive = false 
       };
     });
     const poolVocab = Array.from(new Set(poolMeta.flatMap(m => m.searchToks)));
+    const splitVocab = new Set(poolVocab);
+    for (const [alias, target] of Object.entries(SHORT_SAFE_ALIASES || {})) {
+      if (splitVocab.has(target)) splitVocab.add(alias);
+    }
+    rawToks = extractOwnerProductTokens(q, splitVocab);
     const excludesZero = ownerExplicitlyExcludesZero(q);
     let effToks = rawToks.filter(t => !(excludesZero && ['normal', 'tradicional', 'regular', 'com', 'alcool', 'acucar'].includes(t)));
     if (excludesZero && effToks.includes('original') && !poolVocab.includes('original')) {
@@ -949,7 +919,7 @@ function findProductCandidates(ws, productQuery = '', { includeInactive = false 
     if (effToks.length > 0) {
       let strictHits = poolMeta.filter(m => effToks.every(qt => {
         if (productTokenMatches(qt, m.prodTokSet, m.searchToks, m.p.name, m.sizeToks)) return true;
-        if (qt === 'agua' && ['aquavita', 'acqua', 'aquatuba', 'acuatuba', 'galao', 'mineral'].some(w => m.prodTokSet.has(w))) return true;
+        if (qt === 'agua' && ['aquavita', 'acqua', 'aquatuba', 'acuatuba', 'vanagua', 'ibira', 'levity', 'crystal', 'galao', 'mineral'].some(w => m.prodTokSet.has(w))) return true;
         return false;
       }));
       if (excludesZero) {
@@ -966,6 +936,8 @@ function findProductCandidates(ws, productQuery = '', { includeInactive = false 
         return strictHits.slice(0, 8).map(m => m.p);
       }
     }
+  } else {
+    rawToks = extractOwnerProductTokens(q);
   }
 
   const explicitSizes = rawToks.map(t => parseNumericSizeFromToken(t)).filter(Boolean);
@@ -1041,7 +1013,7 @@ function findOrderCandidates(ws, { orderId = '', orderNumber = null, targetQuery
     }
   }
   if (!rawQ) return [];
-  const numInQuery = rawQ.match(/^(?:pedido|ord|n[º°o.]?)?\s*#?\s*(\d{1,5})$/i);
+  const numInQuery = rawQ.match(/^(?:pedido|peddo|pedid|ped|pdd|ord|n[º°o.]?)?\s*#?\s*(\d{1,5})$/i);
   if (numInQuery) {
     const num = parseInt(numInQuery[1], 10);
     const byNum = orders.filter(o => Number(o.orderNumber) === num);
@@ -1099,8 +1071,8 @@ function resolveUnambiguousTarget(candidates, { explicitConvId = '', explicitQue
   if (!Array.isArray(candidates) || candidates.length === 0) return null;
   if (candidates.length === 1) {
     const only = candidates[0];
-    // Never auto-execute on conversation-topic guesses or non-phonetic fuzzy typos without confirmation!
-    if (!inheritsPendingTarget && (only.matchType === 'topic' || only.matchType === 'fuzzy')) {
+    // Never auto-execute on conversation-topic guesses, fuzzy typos, or phonetic matches without confirmation!
+    if (!inheritsPendingTarget && (only.matchType === 'topic' || only.matchType === 'fuzzy' || only.matchType === 'phonetic')) {
       return null;
     }
     return only;
@@ -1477,7 +1449,7 @@ async function runBotReviewAndExecute({
     ? parseInt(String(directive.orderNumber).replace(/[^\d]/g, ''), 10)
     : NaN;
   const ownerMentionsDirectiveOrderNum = Number.isFinite(rawDirectiveOrderNum) && rawDirectiveOrderNum > 0
-    && new RegExp(`(?:#|\\bpedido\\b|^|\\s)0*${rawDirectiveOrderNum}(?:\\b|$)`, 'i').test(String(ownerMessage || ''));
+    && new RegExp(`(?:#|\\b(?:pedido|peddo|pedid|ped|pdd)\\b|^|\\s)0*${rawDirectiveOrderNum}(?:\\b|$)`, 'i').test(String(ownerMessage || ''));
   const orderCandidates = action === 'update_order_status'
     ? findOrderCandidates(ws, {
       orderId: explicitTargetQuery ? '' : (directive?.orderId || ''),
@@ -1660,7 +1632,7 @@ async function runBotReviewAndExecute({
       ? parseInt(String(directive.orderNumber).replace(/[^\d]/g, ''), 10)
       : NaN;
     const ownerHasOrderNum = Number.isFinite(expOrderNum) && expOrderNum > 0
-      && new RegExp(`(?:#|\\bpedido\\b|^|\\s)0*${expOrderNum}(?:\\b|$)`, 'i').test(String(ownerMessage || ''));
+      && new RegExp(`(?:#|\\b(?:pedido|peddo|pedid|ped|pdd)\\b|^|\\s)0*${expOrderNum}(?:\\b|$)`, 'i').test(String(ownerMessage || ''));
     const groundedOrder = orderCandidates.length === 1
       ? orderCandidates[0]
       : (expOrderId && isEntityIdGrounded(orderCandidates, {
@@ -2141,7 +2113,7 @@ JSON EXATO (omita campos vazios):
           ? parseInt(String(directive.orderNumber).replace(/[^\d]/g, ''), 10)
           : NaN;
         const ownerHasOrderNum = Number.isFinite(expNum) && expNum > 0
-          && new RegExp(`(?:#|\\bpedido\\b|^|\\s)0*${expNum}(?:\\b|$)`, 'i').test(String(ownerMessage || ''));
+          && new RegExp(`(?:#|\\b(?:pedido|peddo|pedid|ped|pdd)\\b|^|\\s)0*${expNum}(?:\\b|$)`, 'i').test(String(ownerMessage || ''));
         if (expId && isEntityIdGrounded(oMatches, {
           idKey: 'id',
           explicitId: expId,
@@ -2569,7 +2541,7 @@ AÇÕES ("botDirective.action"):
 
 REGRAS CRÍTICAS:
 - Novo nome/telefone ≠ contexto pendente: preencha "targetQuery" e deixe "targetConvId":"" (NUNCA reaproveite targetConvId antigo!).
-- Entenda erros/abreviações do dono ("convenho"=convênio, "piks"=pix, "msg"/"zap"=mensagem, "heinekn", "skoll", "brama", "giovana", "eli").
+- Entenda erros/abreviações do dono ("convenho"=convênio, "piks"=pix, "msg"/"zap"=mensagem, "tnho"/"n tenho", "vlor"/"prço", "peddo"/"ped", "esqecer", "pausa o bot"/"retoma"/"despausa", "heinekn", "skoll", "brama", "giovana", "eli").
 - Se houver ambiguidade ou descrição vaga (ex.: "joao" com >1 contato, "heineken lata" com várias versões, "cara da agua", "quem pediu cerveja"), deixe "targetConvId":"", "useActiveChat":false e IDs vazios; ponha só o termo em "targetQuery"/"productQuery" para o Bot confirmar!
 - "cancela aquilo"/"esquece"/"deixa quieto": se houver CONTEXTO PENDENTE use "cancel_pending" (ou "clearPending":true); senão pergunte qual pedido (#). Nunca chute o último pedido!
 - "pausa tudo"/"para tudo": esclareça o escopo (se é só pausar o bot global no WhatsApp) antes de agir; "pausa o bot" pode pausar direto.
@@ -2604,7 +2576,12 @@ JSON EXATO:
   } catch (err) {
     // Minimal deterministic fallback for simple direct operational commands even if LLM is down
     const qNorm = normalizeSearchText(question);
-    const hasNegation = /\bnao\b/.test(qNorm);
+    const hasNegation = CLARA_NEGATION_RE.test(qNorm);
+    const isOfflinePause = /\b(pausa+|pausar|desliga|desligar)\s+(o\s+)?bot\b/.test(qNorm)
+      || /^(?:(?:pode|pfv|pf)\s+)?(?:para|parar)\s+(o\s+)?bot\b/.test(qNorm)
+      || /^(?:pausa+|pausar)$/.test(qNorm);
+    const isOfflineResume = /\b(retoma+|retomar|despausa+|despausar|ativa+|ativar|volta|voltar|liga|ligar|reativa+|reativar)\s+(o\s+)?bot\b/.test(qNorm)
+      || /^(?:despausa+|despausar|retoma+|retomar|ativa+|ativar)$/.test(qNorm);
     if (pendingState && isCancelDraftCue(question)) {
       setPendingState(userId, null);
       return {
@@ -2618,7 +2595,7 @@ JSON EXATO:
         workspace: loadDB().workspaces?.[userId] || null
       };
     }
-    if (!hasNegation && /\b(pausa|pausar)\s+(o\s+)?bot\b/.test(qNorm)) {
+    if (!hasNegation && isOfflinePause) {
       const freshDb = loadDB();
       const freshWs = freshDb.workspaces?.[userId];
       if (!freshWs) throw new Error('Workspace não encontrado.');
@@ -2642,7 +2619,7 @@ JSON EXATO:
         workspace: loadDB().workspaces?.[userId] || freshWs
       };
     }
-    if (!hasNegation && /\b(retoma|retomar|ativa|ativar|volta|ligar)\s+(o\s+)?bot\b/.test(qNorm)) {
+    if (!hasNegation && isOfflineResume) {
       const freshDb = loadDB();
       const freshWs = freshDb.workspaces?.[userId];
       if (!freshWs) throw new Error('Workspace não encontrado.');

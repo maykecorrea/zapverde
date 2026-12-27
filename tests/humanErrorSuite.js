@@ -2128,37 +2128,33 @@ async function runSuite() {
           }
         ]
       });
-      let call = 0;
-      global.fetch = async () => {
-        call++;
-        if (call === 1) {
+      let callCount = 0;
+      global.fetch = async (url, opts) => {
+        callCount++;
+        const payload = opts?.body ? JSON.parse(opts.body) : {};
+        const msgs = Array.isArray(payload.messages) ? payload.messages : [];
+        const userText = msgs.filter(m => m && m.role === 'user').map(m => String(m.content || '')).join(' ');
+        if (/\beli\b/i.test(userText)) {
           return makeMockGroqResponse({
-            analysis: 'Enviar mensagem sensivel para Giovanna',
+            analysis: 'Consultar status de Elio',
             mode: 'delegate_to_bot',
-            claraMessageToBot: 'Mande mensagem para Giovanna sobre estorno.',
+            claraMessageToBot: 'Consulte o status do Elio.',
             botDirective: {
-              action: 'send_message',
-              targetConvId: 'conv_giovanna',
-              targetQuery: 'giovana',
-              messageText: 'Vamos cancelar e fazer o estorno.'
+              action: 'inspect_status',
+              targetConvId: '',
+              targetQuery: 'elio'
             }
           });
         }
-        if (call === 2) {
-          return makeMockGroqResponse({
-            decision: 'execute',
-            finalMessage: 'Vamos cancelar e fazer o estorno.',
-            replyToClara: 'Aguardando confirmacao...'
-          });
-        }
         return makeMockGroqResponse({
-          analysis: 'Consultar status de Elio',
+          analysis: 'Enviar mensagem sensivel para Giovanna',
           mode: 'delegate_to_bot',
-          claraMessageToBot: 'Consulte o status do Elio.',
+          claraMessageToBot: 'Mande mensagem para Giovanna sobre estorno.',
           botDirective: {
-            action: 'inspect_status',
-            targetConvId: '',
-            targetQuery: 'elio'
+            action: 'send_message',
+            targetConvId: 'conv_giovanna',
+            targetQuery: 'giovana',
+            messageText: 'Vamos cancelar e fazer o estorno.'
           }
         });
       };
@@ -2169,7 +2165,13 @@ async function runSuite() {
         activeChatId: 'conv_giovanna',
         history: []
       });
+      assert.strictEqual(callCount, 1, `Expected phonetic confirmation guard to stop Turn 1 pre-LLM (1 LLM call), got ${callCount}`);
       assert.strictEqual(t1.pendingClarification, true);
+      assert.strictEqual(t1.executedActions.length, 0, 'Turn 1 must send nothing before confirmation');
+      assert.ok(
+        t1.answer.includes('Giovanna da Silva') && /voc[eê] quis dizer/i.test(t1.answer),
+        `Expected confirmation asking about Giovanna da Silva, got: "${t1.answer}"`
+      );
 
       const t2 = await clara.runClaraCoordinator({
         userId: uid,
