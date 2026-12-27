@@ -14,7 +14,7 @@ const OPENAI_CHAT_URL = 'https://api.openai.com/v1/chat/completions';
 const DEFAULT_PROVIDER_ORDER = ['groq', 'gemini', 'openai'];
 const DEFAULT_GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 const DEFAULT_GROQ_VISION_MODELS = ['qwen/qwen3.8-27b'];
-const DEFAULT_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+const DEFAULT_GEMINI_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'];
 const DEFAULT_OPENAI_MODELS = ['gpt-4o-mini', 'gpt-4.1-mini'];
 const DEFAULT_TIMEOUT_MS = 20000;
 const DEFAULT_HISTORY_LIMIT = 18;
@@ -27,7 +27,7 @@ const DEFAULT_MODEL_MAX_TOKENS_CAPS = {
 };
 
 const SUPPORTED_PROVIDERS = new Set(['groq', 'gemini', 'openai']);
-const VALID_REASONING_EFFORTS = new Set(['low', 'medium', 'high']);
+const VALID_REASONING_EFFORTS = new Set(['minimal', 'low', 'medium', 'high']);
 
 function parseCsvList(raw, fallback) {
   const s = String(raw || '').trim();
@@ -91,6 +91,23 @@ function normalizeReasoningEffort(raw) {
   const v = String(raw || '').trim().toLowerCase();
   if (VALID_REASONING_EFFORTS.has(v)) return v;
   return 'low';
+}
+
+function resolveGeminiReasoningEffort(model, fallbackEffort) {
+  const envRaw = String(process.env.GEMINI_REASONING_EFFORT || '').trim().toLowerCase();
+  if (VALID_REASONING_EFFORTS.has(envRaw)) {
+    if (envRaw === 'minimal' && /^gemini-4-(?:hydrogen|neon|carbon|argon)/i.test(model)) {
+      return 'low';
+    }
+    return envRaw;
+  }
+  if (/^gemini-(?:helium|3\.5-flash-lite|3\.1-flash-lite)/i.test(model)) {
+    return 'minimal';
+  }
+  if (fallbackEffort === 'minimal' && /^gemini-4-(?:hydrogen|neon|carbon|argon)/i.test(model)) {
+    return 'low';
+  }
+  return VALID_REASONING_EFFORTS.has(fallbackEffort) ? fallbackEffort : 'low';
 }
 
 function getGroqVisionModels() {
@@ -194,6 +211,7 @@ function normalizeToolCalls(rawToolCalls) {
     }
 
     const normalized = { id, name, argumentsRaw, args };
+    if (tc.extra_content !== undefined) normalized.extraContent = tc.extra_content;
     if (parseError) normalized.parseError = parseError;
     out.push(normalized);
   }
@@ -446,7 +464,8 @@ async function callChatCompletion({
 
       let effectiveMaxTokens = Math.min(baseMaxTokens, getModelMaxTokensCap(model, providerMaxTokensCap));
       let useJsonFormat = allowJsonMode;
-      let useReasoningEffort = prov.provider === 'groq' && /gpt-oss/i.test(model);
+      let useReasoningEffort = (prov.provider === 'groq' && /gpt-oss/i.test(model))
+        || (prov.provider === 'gemini' && /^gemini-(?:4|3|helium)/i.test(model));
       let useParallelToolCalls = hasTools && parallelToolCalls !== false;
       let retried429 = false;
       let retriedNoJsonFormat = false;
@@ -469,7 +488,9 @@ async function callChatCompletion({
             max_tokens: effectiveMaxTokens
           };
           if (useReasoningEffort) {
-            payload.reasoning_effort = resolvedEffort;
+            payload.reasoning_effort = prov.provider === 'gemini'
+              ? resolveGeminiReasoningEffort(model, resolvedEffort)
+              : (resolvedEffort === 'minimal' ? 'low' : resolvedEffort);
           }
           if (useJsonFormat) {
             payload.response_format = { type: 'json_object' };

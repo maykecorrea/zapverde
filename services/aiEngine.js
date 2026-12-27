@@ -3863,7 +3863,8 @@ REGRAS DO ATENDENTE:
           function: {
             name: tc.name,
             arguments: tc.argumentsRaw || JSON.stringify(tc.args || {})
-          }
+          },
+          ...(tc.extraContent !== undefined ? { extra_content: tc.extraContent } : {})
         }))
       };
       messages.push(assistantMsg);
